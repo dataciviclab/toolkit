@@ -1052,3 +1052,33 @@ mart:
             resolve_support_payloads(
                 [_make_support_entry(config_path, years=[2022, 2023])], require_exists=True
             )
+
+
+class TestExternalSingleYearResolvedPath:
+    """Regressione: un support external a un anno non deve lasciare {year} nel path.
+
+    `{support.X.path}` viene reso con l'anno del run; se il support è a un anno
+    diverso (es. anac 2023 dentro un compose 2026), il template produrrebbe
+    l'URL dell'anno sbagliato.
+    """
+
+    def test_uri_single_year_resolves_path(self):
+        entry = {
+            "name": "anac",
+            "type": "external",
+            "uri": "gs://dataciviclab-clean/anac/{year}/anac_{year}_clean.parquet",
+            "years": [2023],
+        }
+        p = resolve_support_payloads([entry], require_exists=False)[0]
+        assert p["path"] == "gs://dataciviclab-clean/anac/2023/anac_2023_clean.parquet"
+        assert "{year}" not in p["path"]
+
+    def test_uri_multi_year_keeps_template(self):
+        entry = {
+            "name": "anac",
+            "type": "external",
+            "uri": "gs://dataciviclab-clean/anac/{year}/anac_{year}_clean.parquet",
+            "years": [2022, 2023],
+        }
+        p = resolve_support_payloads([entry], require_exists=False)[0]
+        assert "{year}" in p["path"]

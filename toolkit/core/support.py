@@ -294,7 +294,9 @@ def _resolve_external_entry(
             "mart": None,
             "mart_by_table": {},
             "clean": resolved_uris,  # lista URL per anno (read_parquet accetta liste)
-            "path": uri,  # template URI per {support.X.path} (single-anno)
+            # Con un solo anno il path è già risolto: {support.X.path} non deve
+            # ereditare l'anno del run (può differire dall'anno della fonte).
+            "path": resolved_uris[0] if len(resolved_uris) == 1 else uri,
         }
 
     # Single file (no {year} in uri, or no years configured)

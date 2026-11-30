@@ -343,6 +343,14 @@ Il flag governa il **contratto**, non il trasporto: un workflow che sincronizza
 tutta `out/data/mart/` (es. `gsutil rsync`) carica comunque il parquet. Per non
 pubblicarlo serve un sync a lista esplicita, come fa `legal-graph`.
 
+**Compose mart-only e colonne del catalogo.** Un dataset senza `clean` non ha
+un parquet da cui derivare lo schema. Il registry usa la **prima tabella mart
+non-`internal`** dichiarata in `mart.tables`: è la tabella-card del compose
+(`mart_hub`, `mart_legal_nodes`, `mart_partecipate_entities`). Le sue colonne
+diventano `datasets[].columns`, con `role`/`semantic_type`; le altre tabelle
+restano raggiungibili da `mart_refs`. Conseguenza: lo staging va sempre marcato
+`internal: true`, altrimenti diventerebbe la fonte dello schema del dataset.
+
 `MartValidate`:
 
 | Campo | Tipo | Default |
@@ -512,6 +520,14 @@ al template SQL come placeholder `{support.NAME.*}` (vedi ADR-005).
 | `support[].pattern` | `str` | — (solo `external`: pattern key da lab-connectors) |
 | `support[].prefix` | `str` | `""` (solo `external`: prefisso repo, es. `"eurostat/"`) |
 | `support[].table` | `str` | — (solo `external` layer mart: tabella; inferita se unica nel registry) |
+
+**Placeholder di path nel SQL.** Con `year` esplicito il support espone:
+- `{support.NOME.path}`: URL risolto. Con **un solo anno** è il file di
+  quell'anno; con più anni resta il template `{year}`, che il render sostituisce
+  con l'anno del **run** — possono essere diversi (es. compose 2026 che legge
+  ANAC 2023). Per il multi-anno usare `{support.NOME.clean}`, che è una lista
+  di URL resa come array DuckDB (`read_parquet({support.NOME.clean})`).
+- `{support.NOME.clean}`: lista degli URL risolti, anno per anno.
 
 ```yaml
 support:

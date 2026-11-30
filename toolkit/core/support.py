@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.config import load_config
-from toolkit.core.paths import layer_year_dir
+from toolkit.core.paths import layer_dataset_dir, layer_year_dir
 
 # Tipi di support (ADR-005): dataset, codelist, file, external.
 SUPPORT_TYPES = ("dataset", "codelist", "file", "external")
@@ -15,9 +15,21 @@ SUPPORT_LAYER = "support"
 
 
 def _support_expected_mart_outputs(cfg, year: int) -> list[Path]:
-    table_names = [t.name for t in cfg.mart.tables if t.name]
+    """Output MART attesi per un support dataset.
+
+    Le tabelle con ``years`` esplicite sono multi-anno: il runner le scrive
+    flat a livello dataset (``mart/<dataset>/<tabella>.parquet``), non nella
+    directory dell'anno. Le altre restano per-anno.
+    """
     mart_dir = layer_year_dir(cfg.root, "mart", cfg.dataset, year)
-    return [mart_dir / f"{name}.parquet" for name in table_names]
+    flat_dir = layer_dataset_dir(cfg.root, "mart", cfg.dataset)
+    outputs: list[Path] = []
+    for table in cfg.mart.tables:
+        if not table.name:
+            continue
+        base = flat_dir if table.years else mart_dir
+        outputs.append(base / f"{table.name}.parquet")
+    return outputs
 
 
 def _support_expected_clean_output(cfg, year: int) -> Path:
@@ -137,12 +149,14 @@ def _resolve_dataset_entry(
         all_outputs.extend(existing_paths if require_exists else output_paths)
 
     mart_by_table: dict[str, str] = {}
+    year = years[0] if years else 0
+    mart_dir = layer_year_dir(support_cfg.root, "mart", support_cfg.dataset, year)
+    flat_dir = layer_dataset_dir(support_cfg.root, "mart", support_cfg.dataset)
     for table in support_cfg.mart.tables or []:
         if not table.name:
             continue
-        year = years[0] if years else 0
-        mart_dir = layer_year_dir(support_cfg.root, "mart", support_cfg.dataset, year)
-        mart_by_table[table.name] = str(mart_dir / f"{table.name}.parquet")
+        base = flat_dir if table.years else mart_dir
+        mart_by_table[table.name] = str(base / f"{table.name}.parquet")
 
     # Build clean glob pattern to include all years (not just the first)
     # when the support dataset has multiple years configured.

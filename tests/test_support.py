@@ -982,3 +982,73 @@ def _load_local(reg_path: Path):
     from lab_connectors.registry.client import load_registry_local
 
     return load_registry_local(reg_path)
+
+
+class TestSupportMultiYearMart:
+    """Regressione: un support dataset con mart multi-anno scrive file flat.
+
+    Il runner multi-anno scrive ``mart/<dataset>/<tabella>.parquet`` (senza
+    directory dell'anno). Il resolver pretendeva il path per-anno per ogni
+    tabella e rendeva inutilizzabile come support qualsiasi dataset con una
+    tabella a ``years`` esplicite (es. mef_partecipazioni → participa_entities).
+    """
+
+    def _make(self, tmp_path: Path, create_flat_panel: bool = True) -> Path:
+        ds = tmp_path / "support_ds"
+        ds.mkdir()
+        (ds / "sql").mkdir()
+        (ds / "dataset.yml").write_text(
+            f"""root: {ds}
+dataset:
+  name: support_ds
+  years: [2022, 2023]
+clean:
+  sql: sql/clean.sql
+mart:
+  tables:
+    - name: panel
+      sql: sql/panel.sql
+      years: [2022, 2023]
+    - name: yearly
+      sql: sql/yearly.sql
+""",
+            encoding="utf-8",
+        )
+        for year in (2022, 2023):
+            clean = ds / "data" / "clean" / "support_ds" / str(year)
+            clean.mkdir(parents=True)
+            (clean / f"support_ds_{year}_clean.parquet").write_bytes(b"")
+            mart = ds / "data" / "mart" / "support_ds" / str(year)
+            mart.mkdir(parents=True)
+            (mart / "yearly.parquet").write_bytes(b"")
+        if create_flat_panel:
+            flat = ds / "data" / "mart" / "support_ds"
+            (flat / "panel.parquet").write_bytes(b"")
+        return ds / "dataset.yml"
+
+    def test_expected_outputs_mixed(self, tmp_path: Path):
+        from toolkit.core.config import load_config
+
+        cfg = load_config(self._make(tmp_path))
+        outputs = _support_expected_mart_outputs(cfg, 2022)
+        by_name = {p.name: p for p in outputs}
+        assert (
+            by_name["panel.parquet"] == cfg.root / "data" / "mart" / "support_ds" / "panel.parquet"
+        )
+        assert "2022" in str(by_name["yearly.parquet"])
+
+    def test_resolve_flat_multi_year(self, tmp_path: Path):
+        config_path = self._make(tmp_path)
+        payload = resolve_support_payloads(
+            [_make_support_entry(config_path, years=[2022, 2023])], require_exists=True
+        )[0]
+        assert payload["all_outputs_exist"] is True
+        assert payload["mart_by_table"]["panel"].endswith("mart/support_ds/panel.parquet")
+        assert "2022" in payload["mart_by_table"]["yearly"]
+
+    def test_missing_flat_multi_year_raises(self, tmp_path: Path):
+        config_path = self._make(tmp_path, create_flat_panel=False)
+        with pytest.raises(FileNotFoundError, match="panel.parquet"):
+            resolve_support_payloads(
+                [_make_support_entry(config_path, years=[2022, 2023])], require_exists=True
+            )

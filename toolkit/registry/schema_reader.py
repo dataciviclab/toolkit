@@ -208,3 +208,42 @@ def latest_clean_columns(
         if parquet is not None:
             return parquet_columns(parquet, alias_map), year
     return None, None
+
+
+def latest_mart_columns(
+    manifest: DatasetManifest,
+    alias_map: dict[str, str] | None = None,
+) -> list[dict[str, Any]] | None:
+    """Schema del primo mart pubblico, per i dataset mart-only.
+
+    Un compose mart-only non ha clean: senza questo, il dataset resta senza
+    colonne nel registry e ``join_suggestions`` non può usarlo (nessuna chiave
+    semantica). Si legge la **prima tabella mart non-interna** dichiarata, che
+    nei compose è la tabella-card (``mart_hub``, ``mart_legal_nodes``,
+    ``mart_partecipate_entities``).
+
+    Returns:
+        Colonne del catalogo, o None se nessun parquet mart è presente.
+    """
+    from toolkit.core.paths import layer_dataset_dir, layer_year_dir
+
+    root = getattr(manifest.cfg, "root", None)
+    dataset = getattr(manifest.cfg, "dataset", None)
+    if root is None or not dataset:
+        return None
+
+    for table in manifest.mart_tables:
+        name = table.get("name")
+        if not name or table.get("internal"):
+            continue
+        if table.get("years"):
+            path = layer_dataset_dir(root, "mart", dataset) / f"{name}.parquet"
+        else:
+            if not manifest.years:
+                return None
+            path = layer_year_dir(root, "mart", dataset, max(manifest.years)) / f"{name}.parquet"
+        if path.is_file():
+            columns = parquet_columns(path, alias_map)
+            if columns:
+                return columns
+    return None

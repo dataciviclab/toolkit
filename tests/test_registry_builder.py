@@ -1057,3 +1057,60 @@ def test_internal_mart_fuori_dal_contratto_pubblico(tmp_path: Path) -> None:
     marts_catalog, mart_errors = build_mart_catalog(layout, path_contract=contract)
     assert not mart_errors["derive"], mart_errors["derive"]
     assert [m["table"] for m in marts_catalog["marts"]] == ["mart_pubblico"]
+
+
+@pytest.mark.contract
+def test_mart_only_columns_dal_primo_mart_pubblico(tmp_path: Path) -> None:
+    """Compose mart-only: le colonne arrivano dal primo mart pubblico.
+
+    Regressione: il builder non derivava `columns` per i mart-only, quindi
+    `join_suggestions` non vedeva alcuna chiave semantica (pil-intelligence,
+    legal-graph e i compose di partecipate).
+    """
+    ds_dir = tmp_path / "datasets" / "compose-ds"
+    (ds_dir / "sql").mkdir(parents=True)
+    (ds_dir / "sql" / "stg.sql").write_text("SELECT 1", encoding="utf-8")
+    (ds_dir / "sql" / "mart_entities.sql").write_text("SELECT 1", encoding="utf-8")
+    (ds_dir / "dataset.yml").write_text(
+        """root: "../../out"
+schema_version: 1
+dataset:
+  name: compose_ds
+  source_id: composite
+  years: [2026]
+  time_coverage: {start_year: 2020, end_year: 2023}
+mart:
+  tables:
+    - name: stg_internal
+      sql: sql/stg.sql
+      internal: true
+    - name: mart_entities
+      sql: sql/mart_entities.sql
+  validate:
+    table_rules:
+      mart_entities:
+        primary_key: [cf]
+""",
+        encoding="utf-8",
+    )
+    mart_path = tmp_path / "out" / "data" / "mart" / "compose_ds" / "2026" / "mart_entities.parquet"
+    mart_path.parent.mkdir(parents=True, exist_ok=True)
+    write_parquet(
+        mart_path,
+        "CREATE TABLE t (cf VARCHAR, anno INTEGER, value DOUBLE); "
+        "INSERT INTO t VALUES ('05445891004', 2023, 1.5)",
+    )
+
+    layout = RepoLayout(
+        repo_root=tmp_path, dataset_dirs=("datasets",), source_repo="dataciviclab/test"
+    )
+    built = build_registry(layout)
+
+    ds = built["registry"]["datasets"][0]
+    assert ds["slug"] == "compose_ds"
+    assert [c["name"] for c in ds["columns"]] == ["cf", "anno", "value"]
+    semantic = {c["name"]: c.get("semantic_type") for c in ds["columns"]}
+    assert semantic["cf"] == "fiscal_code"
+    assert semantic["anno"] == "year"
+    # la tabella internal non entra nei mart pubblici
+    assert [m["table"] for m in built["registry"]["marts"]] == ["mart_entities"]

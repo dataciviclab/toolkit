@@ -38,6 +38,7 @@ from toolkit.registry.runs import last_run, latest_run_record
 from toolkit.registry.schema_reader import (
     clean_partition_rows,
     latest_clean_columns,
+    latest_mart_columns,
     load_semantic_types,
     load_valid_types,
     normalize_semantic_type,
@@ -191,6 +192,10 @@ def build_clean_catalog(
 
         old = editorial.get(manifest.slug)
         columns, _latest_year = latest_clean_columns(manifest, alias_map)
+        # Compose mart-only: nessun clean, ma le colonne servono al catalogo
+        # (semantic_type → join_suggestions). Si leggono dal primo mart pubblico.
+        if columns is None and manifest.is_mart_only:
+            columns = latest_mart_columns(manifest, alias_map)
         local_partitions = clean_partition_rows(manifest)
         if manifest.has_clean_sql and not local_partitions:
             # Il run ha prodotto clean per questo dataset? Se no è un run
@@ -239,8 +244,8 @@ def build_clean_catalog(
             entry["period"] = {"start": min(manifest.years), "end": max(manifest.years)}
         if partitions:
             entry["partitions"] = partitions
-        # Un dataset mart-only non ha clean: niente columns/partitions. La card
-        # resta visibile e i mart sono linkati da mart_refs.
+        # Un dataset mart-only non ha clean: niente partitions. Le colonne,
+        # quando il mart è presente in locale, arrivano da latest_mart_columns.
         if columns is not None:
             entry["columns"] = columns
 

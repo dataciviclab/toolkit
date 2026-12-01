@@ -67,6 +67,74 @@ def test_mart_multi_year_on_project_example(project_example: Path) -> None:
     assert any(t.get("years") == [2022, 2023] for t in tables), "years missing from metadata"
 
 
+def _add_multi_year_table(project_example: Path) -> None:
+    """Aggiunge a project_example la tabella multi-year ``clean_union``."""
+    sql_dir = project_example / "sql" / "multi_year"
+    sql_dir.mkdir(parents=True, exist_ok=True)
+    (sql_dir / "clean_union.sql").write_text(
+        "\n".join(
+            [
+                "select",
+                "  count(*) as rows_total,",
+                "  count(distinct anno) as anni_distinti",
+                "from clean_input",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    config_path = project_example / "dataset.yml"
+    config_data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    config_data["dataset"]["years"] = [2022, 2023]
+    config_data.setdefault("mart", {}).setdefault("tables", []).append(
+        {
+            "name": "clean_union",
+            "sql": "sql/multi_year/clean_union.sql",
+            "years": [2022, 2023],
+        }
+    )
+    config_path.write_text(
+        yaml.dump(config_data, default_flow_style=False, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+
+def test_mart_multi_year_cleanup_rimuove_stale(project_example: Path) -> None:
+    """#426: la pulizia copre anche la dir multi-year (dataset-level)."""
+    _add_multi_year_table(project_example)
+    config_path = project_example / "dataset.yml"
+    run_cmd(step="all", config=str(config_path))
+
+    mart_dir = project_example / "_smoke_out" / "data" / "mart" / "project_example"
+    stale = mart_dir / "mart_vecchia.parquet"
+    stale.write_bytes(b"stale")
+
+    run_cmd(step="mart", config=str(config_path))
+
+    assert not stale.exists(), "il parquet non dichiarato va rimosso anche a livello dataset"
+    assert (mart_dir / "clean_union.parquet").exists()
+    assert (mart_dir / "2022" / "rd_by_regione.parquet").exists()
+
+
+def test_clean_preview_mart_name_multi_year(project_example: Path) -> None:
+    """#425: ``mart_name`` seleziona anche una tabella multi-year."""
+    from toolkit.domain.layer import clean_preview
+
+    _add_multi_year_table(project_example)
+    config_path = project_example / "dataset.yml"
+    run_cmd(step="all", config=str(config_path))
+
+    result = clean_preview(
+        str(config_path), layer="mart", mart_name="clean_union", year=2022, limit=5
+    )
+    assert result["mart_name"] == "clean_union"
+    assert result["columns"]
+
+    with pytest.raises(ValueError, match="non dichiarata"):
+        clean_preview(
+            str(config_path), layer="mart", mart_name="mart_inesistente", year=2022, limit=5
+        )
+
+
 def test_mart_only_multi_year(project_example: Path) -> None:
     """Solo tabelle multi-year: il run per-anno non deve fallire (issue #445).
 

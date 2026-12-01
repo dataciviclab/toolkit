@@ -12,7 +12,9 @@ Il registry è un catalogo di discovery, non un report di esecuzione:
 - ``marts``: tabelle analitiche con il *come* sono partizionate (``layout``);
 - ``checks``: solo anomalie riproducibili dal config (clean.sql mancante,
   nessun mart) — vuoto quando è tutto a posto;
-- ``codelists``: nomi dei codelist (contenuto letto dai CSV del repo).
+- ``codelists``: nomi dei codelist, dagli ``id`` dei support ``type:
+  codelist`` e dagli stem dei CSV legacy — contenuto non embeddato, la
+  sorgente si risolve dal ``dataset.yml`` del repo.
 
 Il contratto v1 (``location`` per voce, ``signals``, ``entities``, ``stage``)
 non è più prodotto. ``schema_version: 2``; il parsing di v1 e v2 è
@@ -433,22 +435,55 @@ def build_checks(layout: RepoLayout) -> tuple[dict[str, Any], dict[str, list[str
 # ---------------------------------------------------------------------------
 
 
+def _support_codelist_ids(layout: RepoLayout) -> list[str]:
+    """Id delle codelist dichiarate nei ``support:`` dei dataset.yml (issue #471).
+
+    Fonte canonica: ``support:`` con ``type: codelist`` e ``id`` (id SDMX,
+    es. ``FREQ``, ``UNIT``). Normalizzati a lowercase e deduplicati.
+    """
+    ids: set[str] = set()
+    for manifest in iter_manifests(layout):
+        for entry in getattr(manifest.cfg, "support", None) or []:
+            if not isinstance(entry, dict):
+                continue
+            # Un support senza `type` vale "dataset" (core/config.py), quindi
+            # non va trattato come codelist anche se ha un `id`.
+            if entry.get("type") != "codelist":
+                continue
+            cid = entry.get("id")
+            if isinstance(cid, str) and cid.strip():
+                ids.add(cid.strip().lower())
+    return sorted(ids)
+
+
 def build_codelists(
     layout: RepoLayout,
     codelists_dir: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, list[str]]]:
     """Costruisce la sezione codelists del registry: i NOMI dei codelist.
 
-    Legge ``{repo_root}/codelists/*.csv`` (convenzione eurostat: geo.csv,
-    units.csv, freq.csv, ...) e pubblica solo i nomi come lista. Il contenuto
-    (le righe) NON è embeddato: è letto dal CSV del repo dal consumer on-demand
-    (pattern eurostat-mcp). Se la dir non esiste, lista vuota senza errori.
+    I nomi derivano dai ``support:`` con ``type: codelist`` e ``id`` dei
+    dataset.yml (fonte canonica, es. id SDMX) e, per compatibilita' con i
+    repo legacy, anche dai CSV in ``{repo_root}/codelists/*.csv`` (convenzione
+    eurostat: geo.csv, units.csv, freq.csv, ...). Il contenuto (le righe) NON
+    e' embeddato: e' letto dal CSV del repo dal consumer on-demand (pattern
+    eurostat-mcp). Embeddare le righe rendeva il registry enorme
+    (es. eurostat: codelists = 60% del file) senza che alcun consumer leggesse
+    i valori dal registry.
+
+    Returns:
+        Tuple (payload, errors) con errors = {"derive": [], "validation": [...]}.
+
+        Se non ci sono ne' support id ne' dir codelists, ritorna una lista
+        vuota senza errori (codelists e' opzionale).
     """
     codelists_dir = codelists_dir or (layout.repo_root / "codelists")
-    if not codelists_dir.is_dir():
-        return {"codelists": []}, {"derive": [], "validation": []}
-    names = sorted(p.stem for p in codelists_dir.glob("*.csv"))
-    return {"codelists": names}, {"derive": [], "validation": []}
+
+    names = set(_support_codelist_ids(layout))
+    if codelists_dir.is_dir():
+        names.update(p.stem for p in codelists_dir.glob("*.csv"))
+
+    return {"codelists": sorted(names)}, {"derive": [], "validation": []}
 
 
 # ---------------------------------------------------------------------------

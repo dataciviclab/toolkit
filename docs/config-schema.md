@@ -55,6 +55,7 @@ catalogazione; usato dai candidate per serie storiche (es. `ga-sentenze`:
 | `extractor` | `object \| null` | `null` |
 | `primary` | `bool` | `false` |
 | `incremental` | `object \| null` | `null` |
+| `freshness` | `probe \| null` | `null` |
 
 `ClientConfig` shape minima:
 
@@ -102,6 +103,56 @@ Scope: **append-only**. La query deve filtrare in modo esclusivo (`>`). Dedup e
 upsert (rettifiche, annullamenti) sono fuori scope (follow-up #534). Limite noto:
 le righe con `key == max` pubblicate *dopo* il run sono perse (batch con la
 stessa data).
+
+### Fingerprint della fonte (`raw.sources[].freshness`)
+
+Due comportamenti distinti, entrambi registrati in
+`data/raw/<dataset>/<year>/metadata.json` sotto `fingerprints.<name>`:
+
+| Modalità | Cosa evita | Tipi |
+|---|---|---|
+| assente (default) | riscrittura a byte identici | tutti |
+| `probe` | il download quando i validatori HTTP sono invariati | `http_file` |
+
+Con `probe` il toolkit chiede i validatori della fonte (`ETag`,
+`Last-Modified`, `Content-Length`) con una HEAD prima del fetch. Se coincidono
+con quelli del run precedente **e** i file di quel run sono ancora su disco, il
+download viene saltato e il raw resta quello già scritto.
+
+```yaml
+raw:
+  sources:
+    - name: anagrafica
+      type: http_file
+      freshness: probe
+      args:
+        url: "https://esempio/dati.csv"
+        filename: "dati.csv"
+```
+
+Regole, dalla più forte alla più debole: `ETag` uguali → invariato;
+`Last-Modified` uguali e, se presenti, `Content-Length` uguali → invariato;
+senza validatori → **si scarica sempre** ("non lo so" non è "invariato").
+Limite noto: `Last-Modified` ha granularità di un secondo.
+
+Indipendentemente da `freshness`, byte identici al run precedente non vengono
+riscritti: con `output_policy: versioned` il raw smette di accumulare copie
+`file_1`, `file_2`, … a ogni run identico.
+
+Lo stato vive accanto all'artefatto e vale solo con la stessa config **della
+fonte** (`source_hash`: tipo, args risolti, extractor effettivo, client,
+`output_policy`). Un cambio di args, `filename` o extractor forza il fetch;
+cambiare `clean.sql` no. Su checkout fresco il fingerprint non c'è e il run
+scarica (corretto, solo più lento): come per `incremental`, il raw non è
+persistito nel data plane.
+
+Se il file primario è stato riusato e il `dataset.yml` è identico, anche il
+**profilo raw** viene riusato invece di rigenerarlo (`profile.reused: true`):
+su un run senza download era il costo dominante. Un cambio di config — anche
+solo `clean.read` — riprofila.
+
+Fuori scope: fonti `incremental` (il payload è un delta, non lo snapshot) e run
+con `--sample-bytes` (i byte sono un campione).
 
 ```yaml
 raw:

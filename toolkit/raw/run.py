@@ -8,6 +8,7 @@ from toolkit.core.exceptions import DownloadError, EmptyResultError
 from toolkit.core.metadata import (
     config_hash_for_year,
     merge_layer_manifest,
+    read_layer_metadata,
     sha256_bytes,
     write_metadata,
 )
@@ -28,10 +29,19 @@ from toolkit.raw._fetch_utils import (
     _resolve_output_path,
 )
 from toolkit.raw.extractors import get_extractor
+from toolkit.raw.freshness import (
+    build_state,
+    fingerprints_match,
+    probe_fingerprint,
+    reusable_files,
+    source_hash,
+    source_state,
+)
 from toolkit.raw.incremental import (
     append_delta,
     build_since_clause,
 )
+from toolkit.version import __version__
 
 
 def _baseline_filename(stype: str, name: str, formatted_args: dict, field_name: str) -> str:
@@ -57,6 +67,103 @@ def _baseline_filename(stype: str, name: str, formatted_args: dict, field_name: 
             "non deterministica (from_origin); serve args.filename esplicito"
         )
     return f"{name}{_infer_ext(stype, formatted_args)}"
+
+
+# Formati che il profiler raw sa leggere.
+PROFILE_EXTENSIONS = frozenset({".csv", ".tsv", ".txt", ".xlsx", ".xls", ".ods"})
+
+
+def _profile_reusable(
+    *,
+    primary_output_file: str,
+    reused_files: set[str],
+    previous_profile: object,
+    previous_toolkit_version: object,
+    config_hash: str | None,
+    profile_path: Path,
+) -> bool:
+    """True se il profilo del run precedente descrive ancora questo file.
+
+    Guardie, tutte necessarie:
+
+    - il file primario è fra quelli riusati (contenuto identico e config della
+      fonte invariata);
+    - il profilo precedente è ``ok`` (un ``failed`` non si eredita) e prodotto
+      dalla stessa versione del toolkit (il profiler può cambiare output);
+    - il ``dataset.yml`` è identico (``config_hash``): il profilo dipende anche
+      da ``clean.read``/``read_mode``, non solo dai byte;
+    - il file di profilo esiste ancora (può essere stato pulito a mano).
+    """
+    if primary_output_file not in reused_files:
+        return False
+    if not isinstance(previous_profile, dict) or previous_profile.get("status") != "ok":
+        return False
+    if previous_toolkit_version != __version__:
+        return False
+    if previous_profile.get("config_hash") != config_hash:
+        return False
+    return profile_path.is_file()
+
+
+def _generate_profile(
+    *,
+    out_dir: Path,
+    dataset: str,
+    year: int,
+    primary_output_path: Path,
+    files_written: list[dict],
+    clean_cfg: dict,
+    logger,
+) -> tuple[dict | None, dict[str, object] | None]:
+    """Sniff + profilo del file primario → ``(profile_hints, profile_meta)``.
+
+    Un profilo vuoto non è un successo: il clean leggerebbe con i soli hint
+    dello sniff leggero (o senza hint). Lo stato va nel metadata, altrimenti il
+    run resta verde con un profilo inutilizzabile.
+    """
+    profile_hints = None
+    profile_meta: dict[str, object] | None = None
+    raw_profile = None
+    try:
+        profile_hints = sniff_source_file(primary_output_path)
+        # I file di *questo* run: il metadata.json sul disco è ancora quello
+        # del run precedente, quindi non è una fonte affidabile per la
+        # selezione multi-file (mode all/explicit/largest).
+        profile_source_files = [
+            out_dir / str(entry["file"]) for entry in files_written if entry.get("file")
+        ]
+        raw_profile = profile_raw(
+            out_dir,
+            dataset,
+            year,
+            read_cfg=(clean_cfg or {}).get("read", {}),
+            primary_file=primary_output_path,
+            read_mode=str((clean_cfg or {}).get("read_mode") or "fallback"),
+            source_files=profile_source_files,
+            logger=logger,
+        )
+        write_raw_profile(out_dir / "_profile", raw_profile)
+    except Exception as exc:
+        logger.warning("RAW profile generation failed: %s: %s", type(exc).__name__, exc)
+
+    if raw_profile is None:
+        return profile_hints, None
+
+    profile_meta = {
+        "status": "ok" if raw_profile.columns_raw else "failed",
+        "file": raw_profile.file_used,
+        "row_count": raw_profile.row_count,
+        "columns": len(raw_profile.columns_raw),
+        "warnings": [str(w) for w in raw_profile.warnings],
+    }
+    if not raw_profile.columns_raw:
+        logger.warning(
+            "RAW profile EMPTY for %s/%s: clean hints ridotti allo sniff leggero (%s)",
+            dataset,
+            year,
+            "; ".join(w.splitlines()[0] for w in raw_profile.warnings if "profile_failed" in w),
+        )
+    return profile_hints, profile_meta
 
 
 def run_raw(
@@ -95,6 +202,19 @@ def run_raw(
     out_dir = layer_year_dir(root, "raw", dataset, year)
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = run_id or _generate_run_id()
+    config_hash = config_hash_for_year(base_dir, year)
+
+    # Stato del run precedente: i fingerprint vivono nel metadata del layer
+    # (lo stesso file che riscriviamo a fine run), quindi la lettura va qui.
+    # Una config diversa (per anno) invalida lo stato: un cambio di args,
+    # filename o extractor deve produrre un fetch nuovo.
+    previous_metadata = read_layer_metadata(out_dir)
+    previous_fingerprints = previous_metadata.get("fingerprints")
+    if not isinstance(previous_fingerprints, dict):
+        previous_fingerprints = {}
+    fingerprints: dict[str, dict] = {}
+    reused_sources: list[dict] = []
+    reused_file_paths: set[str] = set()
 
     default_extractor_spec = raw_cfg.get("extractor")
     default_extractor_fn, default_extractor_args = get_extractor(default_extractor_spec)
@@ -148,55 +268,158 @@ def run_raw(
         formatted_args = _format_args(args, year, extra={"since": since_clause})
         if sample_bytes is not None:
             formatted_args["sample_bytes"] = sample_bytes
-        try:
-            payload, origin = _fetch_payload(stype, client, formatted_args, base_dir=base_dir)
-        except EmptyResultError:
-            # "Niente di nuovo" è uno stato legittimo per un delta, non un
-            # errore: con una baseline esistente il run è un no-op.
-            if baseline_path is None or not since_clause:
-                raise
-            payload = b""
-            origin = str(formatted_args.get("endpoint") or "")
-            logger.info("RAW incrementale -> nessun dato nuovo (delta vuoto)")
-        except DownloadError as exc:
-            # Sorgente opzionale: il pacchetto può non esistere per questo anno
-            # (es. dataset annuale ANAC che parte solo fino all'anno precedente,
-            # coperto da una sorgente delta). Il run prosegue senza quella fonte,
-            # ma la perdita resta scritta nel run record e nel metadata del layer.
-            if source.get("optional"):
-                reason = f"{type(exc).__name__}: {exc}"
-                skipped_sources.append({"source": name, "type": stype, "reason": reason})
-                manifest_sources.append(
-                    {"name": name, "output_file": "", "primary": False, "skipped": True}
-                )
-                logger.warning(
-                    "RAW source '%s' opzionale saltata per year=%s (il run prosegue): %s",
-                    name,
-                    year,
-                    reason,
-                )
-                continue
-            raise
 
-        if baseline_path is not None and since_clause:
-            payload = append_delta(baseline_path, payload)
-            logger.info(
-                "RAW incrementale -> %s (delta accodato al baseline)",
-                short_path(baseline_path, root),
+        # ── Fingerprint della fonte ──────────────────────────────────────
+        # Un delta incrementale e un campione non sono confrontabili con il
+        # run precedente: il primo è un pezzo di stream, il secondo è troncato.
+        # L'extractor effettivo (override per-source o default del dataset)
+        # entra nell'impronta: cambiarlo cambia i file prodotti.
+        effective_extractor = source.get("extractor") or default_extractor_spec
+        fingerprint_ok = not incremental and sample_bytes is None
+        fingerprint_hash = source_hash(
+            stype=stype,
+            args=formatted_args,
+            extractor=effective_extractor,
+            client=client,
+            output_policy=output_policy,
+        )
+        previous_state = source_state(previous_fingerprints, name) if fingerprint_ok else None
+        if previous_state is not None and previous_state.get("source_hash") != fingerprint_hash:
+            previous_state = None
+        previous_files = reusable_files(previous_state, out_dir) if previous_state else None
+        probe = (
+            probe_fingerprint(stype, client, formatted_args)
+            if fingerprint_ok and source.get("freshness")
+            else None
+        )
+
+        reuse_basis: str | None = None
+        if (
+            probe is not None
+            and previous_files is not None
+            and fingerprints_match((previous_state or {}).get("probe"), probe)
+        ):
+            # I validatori della fonte dicono "stesso contenuto": niente download.
+            reuse_basis = "probe"
+
+        payload: bytes | None = None
+        origin = ""
+        content_sha256: str | None = None
+        if reuse_basis is None:
+            try:
+                payload, origin = _fetch_payload(stype, client, formatted_args, base_dir=base_dir)
+            except EmptyResultError:
+                # "Niente di nuovo" è uno stato legittimo per un delta, non un
+                # errore: con una baseline esistente il run è un no-op.
+                if baseline_path is None or not since_clause:
+                    raise
+                payload = b""
+                origin = str(formatted_args.get("endpoint") or "")
+                logger.info("RAW incrementale -> nessun dato nuovo (delta vuoto)")
+            except DownloadError as exc:
+                # Sorgente opzionale: il pacchetto può non esistere per questo anno
+                # (es. dataset annuale ANAC che parte solo fino all'anno precedente,
+                # coperto da una sorgente delta). Il run prosegue senza quella fonte,
+                # ma la perdita resta scritta nel run record e nel metadata del layer.
+                if source.get("optional"):
+                    reason = f"{type(exc).__name__}: {exc}"
+                    skipped_sources.append({"source": name, "type": stype, "reason": reason})
+                    manifest_sources.append(
+                        {"name": name, "output_file": "", "primary": False, "skipped": True}
+                    )
+                    logger.warning(
+                        "RAW source '%s' opzionale saltata per year=%s (il run prosegue): %s",
+                        name,
+                        year,
+                        reason,
+                    )
+                    continue
+                raise
+
+            if baseline_path is not None and since_clause:
+                payload = append_delta(baseline_path, payload)
+                logger.info(
+                    "RAW incrementale -> %s (delta accodato al baseline)",
+                    short_path(baseline_path, root),
+                )
+            content_sha256 = sha256_bytes(payload)
+
+            # Stessi byte del run precedente → il file non si riscrive.
+            # Con `output_policy: versioned` era una copia `file_1`, `file_2`, … a run.
+            if previous_files is not None and content_sha256 == (previous_state or {}).get(
+                "content_sha256"
+            ):
+                reuse_basis = "content"
+
+        if reuse_basis is not None:
+            state = previous_state or {}
+            assert previous_files is not None  # garantito dai rami sopra
+            origin = str(state.get("origin") or formatted_args.get("url") or "")
+            for entry in previous_files:
+                rel_file = str(entry["file"])
+                reused_file_paths.add(rel_file)
+                source_written.append(rel_file)
+                files_written.append(
+                    {
+                        "file": rel_file,
+                        "bytes": entry.get("bytes"),
+                        "sha256": entry.get("sha256"),
+                        "source_name": name,
+                        "source_type": stype,
+                        "origin": origin,
+                        "reused": True,
+                    }
+                )
+            inputs.append(
+                {
+                    "file": formatted_args.get("filename") or name,
+                    "bytes": state.get("content_bytes"),
+                    "sha256": state.get("content_sha256"),
+                    "origin": origin,
+                }
             )
+            fingerprints[name] = build_state(
+                status="unchanged",
+                basis=reuse_basis,
+                origin=origin,
+                content_sha256=state.get("content_sha256"),
+                content_bytes=state.get("content_bytes"),
+                files=previous_files,
+                probe=probe or state.get("probe"),
+                source_hash=fingerprint_hash,
+            )
+            manifest_sources.append(
+                {
+                    "name": name,
+                    "output_file": source_written[0] if source_written else "",
+                    "primary": parse_bool(
+                        source.get("primary", False), f"raw.sources[{i}].primary"
+                    ),
+                }
+            )
+            reused_sources.append({"source": name, "basis": reuse_basis})
+            logger.info(
+                "RAW fingerprint: '%s' invariato (%s) — riuso di %d file senza download",
+                name,
+                reuse_basis,
+                len(previous_files),
+            )
+            continue
+
+        assert payload is not None  # senza riuso il fetch è avvenuto
         inputs.append(
             {
                 "file": formatted_args.get("filename") or name,
                 "bytes": len(payload),
-                "sha256": sha256_bytes(payload),
+                "sha256": content_sha256,
                 "origin": origin,
             }
         )
 
-        # extractor per-source (se presente) altrimenti default
-        extractor_spec = source.get("extractor")
-        if extractor_spec:
-            extractor_fn, extractor_args = get_extractor(extractor_spec)
+        # extractor: l'override per-source se presente, altrimenti il default
+        # del dataset (già risolto sopra in ``effective_extractor``).
+        if source.get("extractor"):
+            extractor_fn, extractor_args = get_extractor(effective_extractor)
         else:
             extractor_fn, extractor_args = default_extractor_fn, default_extractor_args
 
@@ -213,17 +436,22 @@ def run_raw(
                 extracted = {f"{name}{ext}": payload}
 
         # scrittura file
+        source_file_records: list[dict] = []
         for fname, content in extracted.items():
             fpath = _resolve_output_path(out_dir, fname, output_policy)
             fpath.write_bytes(content)
             rel_file = to_root_relative(fpath, out_dir)
             source_written.append(rel_file)
 
+            record = {
+                "file": rel_file,
+                "bytes": len(content),
+                "sha256": sha256_bytes(content),
+            }
+            source_file_records.append(record)
             files_written.append(
                 {
-                    "file": rel_file,
-                    "bytes": len(content),
-                    "sha256": sha256_bytes(content),
+                    **record,
                     "source_name": name,
                     "source_type": stype,
                     "origin": origin,
@@ -231,6 +459,17 @@ def run_raw(
             )
 
             logger.info("RAW -> %s", short_path(fpath, root))
+
+        fingerprints[name] = build_state(
+            status="fetched",
+            basis=None,
+            origin=origin,
+            content_sha256=content_sha256,
+            content_bytes=len(payload),
+            files=source_file_records,
+            probe=probe,
+            source_hash=fingerprint_hash,
+        )
 
         manifest_sources.append(
             {
@@ -244,59 +483,41 @@ def run_raw(
     primary_output_path = out_dir / primary_output_file
     profile_hints = None
     profile_meta: dict[str, object] | None = None
-    raw_profile = None
-    if primary_output_path.exists() and primary_output_path.suffix.lower() in {
-        ".csv",
-        ".tsv",
-        ".txt",
-        ".xlsx",
-        ".xls",
-        ".ods",
-    }:
-        try:
-            profile_hints = sniff_source_file(primary_output_path)
-            # I file di *questo* run: il metadata.json sul disco è ancora
-            # quello del run precedente, quindi non è una fonte affidabile per
-            # la selezione multi-file (mode all/explicit/largest).
-            profile_source_files = [
-                out_dir / str(entry["file"]) for entry in files_written if entry.get("file")
-            ]
-            raw_profile = profile_raw(
-                out_dir,
-                dataset,
-                year,
-                read_cfg=(clean_cfg or {}).get("read", {}),
-                primary_file=primary_output_path,
-                read_mode=str((clean_cfg or {}).get("read_mode") or "fallback"),
-                source_files=profile_source_files,
+    if primary_output_path.exists() and primary_output_path.suffix.lower() in PROFILE_EXTENSIONS:
+        # Il profilo è deterministico da file primario + `clean.read`: se il
+        # file è quello riusato e la config del dataset non è cambiata, il
+        # profilo sarebbe identico. Rigenerarlo era il costo dominante di una
+        # run senza download (misurato: 2,5 s su 3,1 s su un CSV di 11 MB).
+        previous_profile = previous_metadata.get("profile")
+        if _profile_reusable(
+            primary_output_file=primary_output_file,
+            reused_files=reused_file_paths,
+            previous_profile=previous_profile,
+            previous_toolkit_version=previous_metadata.get("toolkit_version"),
+            config_hash=config_hash,
+            profile_path=out_dir / "_profile" / RAW_PROFILE,
+        ):
+            assert isinstance(previous_profile, dict)
+            profile_hints = previous_metadata.get("profile_hints")
+            profile_meta = {**previous_profile, "reused": True}
+            logger.info(
+                "RAW profile riusato: contenuto e config invariati (%s)",
+                short_path(primary_output_path, root),
+            )
+        else:
+            profile_hints, profile_meta = _generate_profile(
+                out_dir=out_dir,
+                dataset=dataset,
+                year=year,
+                primary_output_path=primary_output_path,
+                files_written=files_written,
+                clean_cfg=clean_cfg or {},
                 logger=logger,
             )
-            profile_dir = out_dir / "_profile"
-            write_raw_profile(profile_dir, raw_profile)
-            logger.debug("RAW profile -> %s", profile_dir / RAW_PROFILE)
-        except Exception as exc:
-            logger.warning("RAW profile generation failed: %s: %s", type(exc).__name__, exc)
-
-        # Un profilo vuoto non è un successo: il clean leggerebbe con i soli
-        # hint dello sniff leggero (o senza hint). Lo stato va nel metadata,
-        # altrimenti il run resta verde con un profilo inutilizzabile.
-        if raw_profile is not None:
-            profile_meta = {
-                "status": "ok" if raw_profile.columns_raw else "failed",
-                "file": raw_profile.file_used,
-                "row_count": raw_profile.row_count,
-                "columns": len(raw_profile.columns_raw),
-                "warnings": [str(w) for w in raw_profile.warnings],
-            }
-            if not raw_profile.columns_raw:
-                logger.warning(
-                    "RAW profile EMPTY for %s/%s: clean hints ridotti allo sniff leggero (%s)",
-                    dataset,
-                    year,
-                    "; ".join(
-                        w.splitlines()[0] for w in raw_profile.warnings if "profile_failed" in w
-                    ),
-                )
+            if profile_meta is not None:
+                # Chiave del riuso: il profilo dipende dal dataset.yml
+                # (clean.read, read_mode), non solo dai byte.
+                profile_meta["config_hash"] = config_hash
 
     metadata_payload = {
         "layer": "raw",
@@ -304,12 +525,13 @@ def run_raw(
         "year": year,
         "run_id": run_id,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "config_hash": config_hash_for_year(base_dir, year),
+        "config_hash": config_hash,
         "inputs": inputs,
         "outputs": [
             {"file": f["file"], "sha256": f["sha256"], "bytes": f["bytes"]} for f in files_written
         ],
         "files": files_written,
+        "fingerprints": fingerprints,
         "profile_hints": profile_hints,
         "profile": profile_meta,
     }
@@ -341,14 +563,13 @@ def run_raw(
         )
     )
 
-    # Righe/colonne dal profilo appena prodotto: nessuna rilettura dell'artefatto
-    # (era una seconda lettura dello stesso file, con lo stesso risultato).
-    output_rows = raw_profile.row_count if raw_profile is not None else None
-    col_count = (
-        len(raw_profile.columns_raw)
-        if raw_profile is not None and raw_profile.columns_raw
-        else None
-    )
+    # Righe/colonne dal profilo (appena prodotto o riusato): nessuna rilettura
+    # dell'artefatto per contarle.
+    output_rows: int | None = None
+    col_count: int | None = None
+    if profile_meta is not None and profile_meta.get("status") == "ok":
+        output_rows = profile_meta.get("row_count")  # type: ignore[assignment]
+        col_count = profile_meta.get("columns")  # type: ignore[assignment]
 
     return {
         "output_bytes": output_bytes,
@@ -356,4 +577,5 @@ def run_raw(
         "output_rows": output_rows,
         "col_count": col_count,
         "skipped_sources": skipped_sources,
+        "reused_sources": reused_sources,
     }

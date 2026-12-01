@@ -47,6 +47,9 @@ class SourceTypeSpec:
             ``fixed`` (usa ``fixed_ext``), ``from_url``, ``from_path``,
             ``from_origin`` (fallback ``.bin`` se origin assente).
         fixed_ext: Estensione fissa quando ``ext_mode="fixed"``.
+        probe: True se la fonte espone una HEAD con i validatori del file che
+            il fetch scarica (``ETag``/``Last-Modified``): abilita
+            ``raw.sources[].freshness: probe`` (skip del download).
         note: Nota opzionale per il contratto.
     """
 
@@ -59,6 +62,7 @@ class SourceTypeSpec:
     fetch: _FETCH | None = None
     ext_mode: str = "fixed"
     fixed_ext: str = ".bin"
+    probe: bool = False
     note: str = ""
 
 
@@ -319,6 +323,7 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
             factory=lambda cls: lambda **client: cls(**client),
             fetch=_fetch_http_file,
             ext_mode="from_url",
+            probe=True,
         ),
         SourceTypeSpec(
             name="http_post_file",
@@ -497,6 +502,12 @@ def source_type_names() -> list[str]:
     return sorted(SOURCE_TYPES)
 
 
+def supports_probe(stype: str) -> bool:
+    """True se il tipo fonte espone una HEAD con i validatori del file."""
+    spec = SOURCE_TYPES.get(stype)
+    return bool(spec and spec.probe)
+
+
 def contract_source_types() -> list[dict[str, Any]]:
     """Genera la lista contratto AI/CLI dai tipi fonte (ordine del catalogo)."""
     out: list[dict[str, Any]] = []
@@ -506,6 +517,8 @@ def contract_source_types() -> list[dict[str, Any]]:
             "description": spec.description,
             "args": dict(spec.args),
         }
+        if spec.probe:
+            entry["probe"] = True
         if spec.note:
             entry["note"] = spec.note
         out.append(entry)

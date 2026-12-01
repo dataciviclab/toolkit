@@ -113,6 +113,28 @@ def _optional_row_group_size(value: Any) -> int | None:
 # Contratto validato al load: validate/inspect lo vedono, non solo il run.
 _INCREMENTAL_KEYS = {"key_expr", "key_column", "key_literal"}
 
+# ── Fingerprint fonte (raw.sources[].freshness) ──────────────────────────
+# `probe` = validatori HTTP (ETag/Last-Modified) prima del download.
+_FRESHNESS_MODES = {"probe"}
+
+
+def _validate_freshness(mode: Any, stype: str, field_name: str) -> str | None:
+    """Valida ``freshness`` al load: un valore inerte in silenzio è peggio."""
+    if mode is None:
+        return None
+    if not isinstance(mode, str) or mode not in _FRESHNESS_MODES:
+        raise ValueError(
+            f"{field_name}.freshness must be one of: {sorted(_FRESHNESS_MODES)}; got {mode!r}"
+        )
+    from toolkit.core.source_types import supports_probe
+
+    if not supports_probe(stype):
+        raise ValueError(
+            f"{field_name}.freshness: il source type '{stype}' non espone validatori "
+            f"(HEAD); tipi supportati: quelli con probe=true nel contratto"
+        )
+    return mode
+
 
 def _args_contain(args: Any, needle: str) -> bool:
     """True se ``needle`` compare in un valore stringa di ``args`` (ricorsivo)."""
@@ -592,6 +614,8 @@ class RawSourceConfig:
     extractor: dict | None = None
     # Fetch incrementale append-only (stream): {key_expr, key_column, key_literal}
     incremental: dict | None = None
+    # Fingerprint fonte prima del download: None (default) | "probe"
+    freshness: str | None = None
 
     @staticmethod
     def from_dict(d: dict, field_name: str = "raw.sources[]") -> RawSourceConfig:
@@ -608,6 +632,7 @@ class RawSourceConfig:
                 "client",
                 "extractor",
                 "incremental",
+                "freshness",
             },
             field_name,
         )
@@ -626,9 +651,11 @@ class RawSourceConfig:
                 raise ValueError(f"{field_name}.incremental must be a mapping")
             _validate_incremental(raw_incremental, args, field_name)
             incremental = raw_incremental
+        stype = str(d.get("type", "http_file"))
+        freshness = _validate_freshness(d.get("freshness"), stype, field_name)
         return RawSourceConfig(
             name=d.get("name"),
-            type=d.get("type", "http_file"),
+            type=stype,
             year=d.get("year"),
             args=args,
             primary=parse_bool(d.get("primary", False), "raw.sources[].primary"),
@@ -640,6 +667,7 @@ class RawSourceConfig:
             headers=client.get("headers") if isinstance(client, dict) else None,
             extractor=d.get("extractor") if isinstance(d.get("extractor"), dict) else None,
             incremental=incremental,
+            freshness=freshness,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -678,6 +706,8 @@ class RawSourceConfig:
             result["extractor"] = self.extractor
         if self.incremental is not None:
             result["incremental"] = self.incremental
+        if self.freshness is not None:
+            result["freshness"] = self.freshness
         return result
 
 

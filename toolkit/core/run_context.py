@@ -199,6 +199,7 @@ class RunContext:
         tables_count: int | None = None,
         source_urls: list[str] | None = None,
         skipped_sources: list[dict[str, Any]] | None = None,
+        reused_sources: list[dict[str, Any]] | None = None,
     ) -> None:
         info = self._layer(layer)
         info["metrics"] = {
@@ -211,6 +212,10 @@ class RunContext:
         # fonte sarebbe indistinguibile da uno che ha caricato tutto.
         if skipped_sources:
             info["metrics"]["skipped_sources"] = list(skipped_sources)
+        # Fonti riusate per fingerprint: è la metrica che dice se il
+        # risparmio c'è davvero (e quanto) senza leggere il layer.
+        if reused_sources:
+            info["metrics"]["reused_sources"] = list(reused_sources)
         if source_urls:
             self.source_urls = list(dict.fromkeys(self.source_urls + source_urls))
         self.save()

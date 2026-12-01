@@ -859,7 +859,10 @@ class CatalogResolver:
                     f"Slug '{slug}' non trovato nel workspace (source=workspace)"
                 )
 
-        files = self.resolve_slug(slug, layer=layer, year=year)
+        # `source` va propagato: senza, il pre-check locale passa ma la
+        # risoluzione ripiega su "all" e legge il manifest GCS (stessa classe
+        # di bug chiusa su `toolkit_query`, rimasta qui).
+        files = self.resolve_slug(slug, layer=layer, year=year, source=source)
         if not files:
             raise FileNotFoundError(f"Slug '{slug}' non trovato (year={year})")
 

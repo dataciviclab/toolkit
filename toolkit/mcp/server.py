@@ -106,7 +106,9 @@ def toolkit_dataset(
     # bucket da qui rendeva invisibile l'egress (una query su uno slug
     # pubblicato scaricava i parquet) e confondeva due perimetri: per i dati
     # pubblicati c'è dcl-mcp (gcs_query), che lo dichiara.
-    if source != "workspace":
+    # Solo le azioni che usano `source` (find/overview): `status` lo ignora e
+    # non deve fallire per un parametro legacy.
+    if action in ("find", "overview") and source != "workspace":
         raise ToolkitClientError(
             "Il server MCP toolkit è locale: source diverso da 'workspace' "
             "non è supportato. Per i dataset pubblicati usa dcl-mcp (gcs_query).",

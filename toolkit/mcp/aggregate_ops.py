@@ -73,8 +73,8 @@ def layer_query(
         sql: Query SQL per mode=sql.
         mart_index: Indice tabella mart (solo pipeline mode, deprecato:
             usare ``mart_name``).
-        mart_name: Nome tabella mart (es ``"mart_top_sa"``).
-        table: Nome tabella mart (es ``"mart_top_sa"``).
+        mart_name: Nome tabella mart, pipeline mode (es ``"mart_top_sa"``).
+        table: Nome tabella mart, catalog mode (es ``"mart_top_sa"``).
         dry_run: Se True (mode=sql), valida lo scope SQL e fa EXPLAIN senza eseguire.
 
     Raises:

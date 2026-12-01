@@ -60,6 +60,11 @@ def _cleanup_stale_mart_outputs(mart_dir: Path, declared: set[str], logger) -> l
     tool poteva leggere quello sbagliato (ordine alfabetico). La pulizia gira
     dopo la scrittura dei nuovi output, cosi' un run fallito non cancella
     nulla.
+
+    La dir e' considerata output-only: ogni ``*.parquet`` non dichiarato viene
+    rimosso, compresi eventuali file manuali (il warning li nomina). Nel
+    percorso multi-year gira prima di ``_validate_multi_year_tables``: se la
+    validazione fallisce, i file rimossi sono comunque non dichiarati.
     """
     removed: list[Path] = []
     if not declared or not mart_dir.is_dir():

@@ -12,7 +12,9 @@ Il registry è un catalogo di discovery, non un report di esecuzione:
 - ``marts``: tabelle analitiche con il *come* sono partizionate (``layout``);
 - ``checks``: solo anomalie riproducibili dal config (clean.sql mancante,
   nessun mart) — vuoto quando è tutto a posto;
-- ``codelists``: nomi dei codelist (contenuto letto dai CSV del repo).
+- ``codelists``: nomi dei codelist, dagli ``id`` dei support ``type:
+  codelist`` e dagli stem dei CSV legacy — contenuto non embeddato, la
+  sorgente si risolve dal ``dataset.yml`` del repo.
 
 Il contratto v1 (``location`` per voce, ``signals``, ``entities``, ``stage``)
 non è più prodotto. ``schema_version: 2``; il parsing di v1 e v2 è

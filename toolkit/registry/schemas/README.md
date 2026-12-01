@@ -18,7 +18,21 @@ run records + parquet locali):
 | `datasets` | "cosa esiste e com'è fatto" | slug, columns (role/semantic_type), period, **partitions** (partizione → righe clean), **last_run**, mart_refs | ACB → dcl-mcp, data-explorer, resolver, dashboards |
 | `marts` | "cosa esiste a livello analitico" | tabelle, **layout** (flat/year/glob), year, **primary_key** | dcl-mcp, data-explorer, `support external` |
 | `checks` | "cosa non va" | anomalie riproducibili dal config (`warn`/`error`), vuoto = ok | ACB (triage/bootstrap) |
-| `codelists` | quali dimensioni hanno un codelist | nomi dei CSV in `codelists/` (contenuto letto on-demand) | agenti MCP |
+| `codelists` | quali dimensioni hanno un codelist | nomi: `id` dei `support: type: codelist` + stem dei CSV legacy (contenuto non embeddato) | agenti MCP |
+
+### Semantica di `codelists`
+
+La sezione è una lista di **nomi**, non di riferimenti: non dice dove sta il
+contenuto. Un nome può arrivare da due posti:
+
+- `support:` con `type: codelist` e `id` (es. SDMX: `FREQ` → `freq`), che il
+  toolkit materializza in `out/data/support/<name>/<name>.parquet` al run;
+- gli stem dei CSV in `codelists/` (repo legacy), che restano nel repo finché
+  non migrano a un support.
+
+I due insiemi possono sovrapporsi con nomi diversi per lo stesso codelist
+(es. eurostat: `unit`/`units`, `obs_flag`/`flags`). Per risolvere il contenuto
+la fonte è il `dataset.yml` del repo, non questo campo.
 
 Il contratto di pubblicazione vive nel blocco `gcs`:
 

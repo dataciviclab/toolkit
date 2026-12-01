@@ -90,7 +90,7 @@ def toolkit_dataset(
     query: str = "",
     layer: str | None = None,
     limit: int = 15,
-    source: str = "all",
+    source: str = "workspace",
     stage: str = "all",
     status_filter: str | None = None,
     # overview
@@ -102,6 +102,16 @@ def toolkit_dataset(
     since: str | None = None,
     until: str | None = None,
 ) -> dict[str, Any]:
+    # Contratto: questo server vede solo il workspace locale. Leggere i
+    # bucket da qui rendeva invisibile l'egress (una query su uno slug
+    # pubblicato scaricava i parquet) e confondeva due perimetri: per i dati
+    # pubblicati c'è dcl-mcp (gcs_query), che lo dichiara.
+    if source != "workspace":
+        raise ToolkitClientError(
+            "Il server MCP toolkit è locale: source diverso da 'workspace' "
+            "non è supportato. Per i dataset pubblicati usa dcl-mcp (gcs_query).",
+            ErrorCode.INVALID_PARAMS,
+        )
     if action == "find":
         result = guard_timed(
             find_impl,

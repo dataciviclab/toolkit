@@ -773,6 +773,7 @@ class CatalogResolver:
         layer: str | None = None,
         year: int | None = None,
         table: str | None = None,
+        source: str = "all",
     ) -> list[dict[str, Any]]:
         """Risolve uno slug nei file parquet corrispondenti.
 
@@ -782,12 +783,20 @@ class CatalogResolver:
             year: Anno specifico o ``None`` (tutti).
             table: Nome tabella mart (solo layer=mart).
                 Es. ``"mart_top_sa"`` — match sul filename senza estensione.
+            source: ``"all"`` (default: workspace + GCS, locale vince),
+                ``"workspace"`` (solo locale, nessuna rete) o ``"gcs"``.
 
-        Cerca prima nel workspace locale, poi su GCS.
+        Con ``source="workspace"`` il manifest GCS non viene nemmeno
+        richiesto: usato dal server MCP toolkit, che deve restare locale.
         """
-        gcs_files = self._gcs_files()
-        local_files = self._load_local_parquets()
-        files = _merge_gcs_and_local(gcs_files, local_files)
+        if source not in VALID_SOURCES:
+            raise ValueError(f"source deve essere uno tra: {', '.join(sorted(VALID_SOURCES))}")
+        if source == "workspace":
+            files = self._load_local_parquets()
+        elif source == "gcs":
+            files = self._gcs_files()
+        else:
+            files = _merge_gcs_and_local(self._gcs_files(), self._load_local_parquets())
 
         matching = []
         for f in files:

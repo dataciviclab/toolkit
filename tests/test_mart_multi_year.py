@@ -180,13 +180,13 @@ def test_mart_output_paths_multi_year_resolve_to_dataset_level(tmp_path: Path) -
     outputs = payload["paths"]["mart"]["outputs"]
 
     # mart_per_anno -> nel dir per-anno
-    assert any(o.endswith("data/mart/demo_ds/2022/mart_per_anno.parquet") for o in outputs), (
-        f"per-year mart should be in year dir: {outputs}"
-    )
+    assert any(
+        Path(o).as_posix().endswith("data/mart/demo_ds/2022/mart_per_anno.parquet") for o in outputs
+    ), f"per-year mart should be in year dir: {outputs}"
     # mart_multi -> a livello dataset
-    assert any(o.endswith("data/mart/demo_ds/mart_multi.parquet") for o in outputs), (
-        f"multi-year mart should be at dataset level: {outputs}"
-    )
+    assert any(
+        Path(o).as_posix().endswith("data/mart/demo_ds/mart_multi.parquet") for o in outputs
+    ), f"multi-year mart should be at dataset level: {outputs}"
 
 
 def test_mart_only_multi_year_validation_failure(project_example: Path) -> None:

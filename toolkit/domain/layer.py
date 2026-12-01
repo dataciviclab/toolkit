@@ -348,6 +348,7 @@ def _resolve_datasets(
     layer: str,
     year: int | None,
     table: str | None = None,
+    source: str = "all",
 ) -> dict[str, str]:
     """Risolve lista slug → dict {slug: parquet_url} via CatalogResolver.
 
@@ -359,6 +360,7 @@ def _resolve_datasets(
         layer: ``"clean"`` o ``"mart"``.
         year: Anno filtro.
         table: Nome tabella mart (es. ``"mart_top_sa"``). Match sul filename.
+        source: ``"all"`` (workspace + GCS) o ``"workspace"`` (solo locale).
 
     Returns:
         Dict slug → url HTTPS del parquet.
@@ -368,7 +370,7 @@ def _resolve_datasets(
     resolver = _get_catalog_resolver()
     resolved: dict[str, str] = {}
     for slug in datasets:
-        files = resolver.resolve_slug(slug, layer=layer, year=year, table=table)
+        files = resolver.resolve_slug(slug, layer=layer, year=year, table=table, source=source)
         if not files:
             raise FileNotFoundError(f"Slug '{slug}' non trovato (layer={layer})")
         url = files[0]["url"]
@@ -409,6 +411,7 @@ def layer_sql(
     mart_name: str | None = None,
     table: str | None = None,
     dry_run: bool = False,
+    source: str = "all",
 ) -> dict[str, Any]:
     """Esegue SQL arbitrario su uno o piu' dataset.
 
@@ -449,7 +452,7 @@ def layer_sql(
 
     # ---- Catalog mode: risolvi slug → URL parquet ----
     if datasets:
-        resolved = _resolve_datasets(datasets, layer=layer, year=year, table=table)
+        resolved = _resolve_datasets(datasets, layer=layer, year=year, table=table, source=source)
         # Scope validation: solo i CTE dichiarati
         allowed = set(resolved.keys())
         try:
@@ -589,6 +592,7 @@ def layer_query(
     mart_name: str | None = None,
     table: str | None = None,
     dry_run: bool = False,
+    source: str = "all",
 ) -> dict[str, Any]:
     """Query unificata su layer RAW/CLEAN/MART.
 
@@ -645,6 +649,7 @@ def layer_query(
             sql=sql,
             table=table,
             dry_run=dry_run,
+            source=source,
         )
 
     if safe_mode == "profile" and safe_layer != "raw":
@@ -672,6 +677,7 @@ def layer_query(
     if safe_mode == "sql":
         return layer_sql(
             config_path=config_path,
+            source=source,
             datasets=None,
             layer=safe_layer,
             year=year,

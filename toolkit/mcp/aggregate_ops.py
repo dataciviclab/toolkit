@@ -55,7 +55,7 @@ def layer_query(
     table: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Query unificata su layer RAW/CLEAN/MART.
+    """Query unificata su layer RAW/CLEAN/MART (solo workspace locale).
 
     Delega al backend condiviso ``toolkit.cli.layer_ops``.
 
@@ -104,6 +104,9 @@ def layer_query(
             mart_name=mart_name,
             table=table,
             dry_run=dry_run,
+            # Contratto del server MCP toolkit: solo workspace locale.
+            # Per i dataset pubblicati c'è dcl-mcp (gcs_query), che lo dice.
+            source="workspace",
         )
     except ValueError as exc:
         raise ToolkitClientError(str(exc), code=ErrorCode.INVALID_PARAMS) from exc

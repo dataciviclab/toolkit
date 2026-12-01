@@ -46,11 +46,13 @@ def _sha256(payload: bytes) -> str:
 
 @pytest.mark.pure_unit
 class TestFingerprintsMatch:
+    @pytest.mark.pure_unit
     def test_etag_wins(self):
         prev = {**ETAG_V1, "last_modified": "old"}
         assert freshness.fingerprints_match(prev, ETAG_V1) is True
         assert freshness.fingerprints_match({**ETAG_V1, "etag": '"v0"'}, ETAG_V1) is False
 
+    @pytest.mark.pure_unit
     def test_last_modified_plus_length(self):
         prev = {"last_modified": ETAG_V1["last_modified"], "content_length": 10}
         curr = {"last_modified": ETAG_V1["last_modified"], "content_length": 10}
@@ -58,10 +60,12 @@ class TestFingerprintsMatch:
         assert freshness.fingerprints_match(prev, {**curr, "content_length": 11}) is False
         assert freshness.fingerprints_match(prev, {**curr, "last_modified": "other"}) is False
 
+    @pytest.mark.pure_unit
     def test_last_modified_without_length_is_weak_but_used(self):
         prev = {"last_modified": "Mon, 30 Nov 2026 10:00:00 GMT"}
         assert freshness.fingerprints_match(prev, dict(prev)) is True
 
+    @pytest.mark.pure_unit
     def test_no_validators_never_matches(self):
         """Senza ETag né Last-Modified si scarica: 'non lo so' ≠ 'invariato'."""
         no_validators = {"status_code": 200, "content_length": 10}
@@ -72,10 +76,12 @@ class TestFingerprintsMatch:
 
 @pytest.mark.pure_unit
 class TestProbeFingerprint:
+    @pytest.mark.pure_unit
     def test_type_without_probe_returns_none(self):
         assert freshness.probe_fingerprint("sdmx", {}, {"flow": "X"}) is None
         assert freshness.probe_fingerprint("sparql", {}, {"endpoint": "https://x"}) is None
 
+    @pytest.mark.pure_unit
     def test_http_file_returns_validators(self, monkeypatch):
         monkeypatch.setattr(freshness, "probe_url_headers", lambda *a, **k: dict(ETAG_V1))
         fp = freshness.probe_fingerprint("http_file", {}, {"url": "https://x/dati.csv"})
@@ -83,6 +89,7 @@ class TestProbeFingerprint:
         assert fp["etag"] == '"v1"'
         assert fp["content_length"] == len(CSV_V1)
 
+    @pytest.mark.pure_unit
     def test_probe_error_is_not_fatal(self, monkeypatch):
         def _boom(*a, **k):
             raise RuntimeError("HEAD failed")
@@ -90,6 +97,7 @@ class TestProbeFingerprint:
         monkeypatch.setattr(freshness, "probe_url_headers", _boom)
         assert freshness.probe_fingerprint("http_file", {}, {"url": "https://x/dati.csv"}) is None
 
+    @pytest.mark.pure_unit
     def test_non_200_returns_none(self, monkeypatch):
         monkeypatch.setattr(
             freshness, "probe_url_headers", lambda *a, **k: {**ETAG_V1, "status_code": 403}
@@ -111,19 +119,24 @@ class TestSourceHash:
         }
         return freshness.source_hash(**{**base, **over})
 
+    @pytest.mark.pure_unit
     def test_stable_for_the_same_source(self):
         assert self._hash() == self._hash()
 
+    @pytest.mark.pure_unit
     def test_changes_with_args(self):
         assert self._hash() != self._hash(args={"url": "https://x/altro.csv"})
 
+    @pytest.mark.pure_unit
     def test_changes_with_extractor(self):
         assert self._hash() != self._hash(extractor={"type": "unzip_first_csv"})
 
+    @pytest.mark.pure_unit
     def test_changes_with_type_and_policy(self):
         assert self._hash() != self._hash(stype="ckan")
         assert self._hash() != self._hash(output_policy="overwrite")
 
+    @pytest.mark.pure_unit
     def test_ignores_path_objects_in_args(self, tmp_path: Path):
         """`local_file` passa PosixPath: il JSON deve restare canonico."""
         assert self._hash(args={"path": tmp_path}) == self._hash(args={"path": tmp_path})
@@ -131,16 +144,19 @@ class TestSourceHash:
 
 @pytest.mark.pure_unit
 class TestReusableFiles:
+    @pytest.mark.pure_unit
     def test_all_files_present(self, tmp_path: Path):
         (tmp_path / "a.csv").write_bytes(CSV_V1)
         state = {"files": [{"file": "a.csv", "bytes": 1, "sha256": "x"}]}
         assert freshness.reusable_files(state, tmp_path) == state["files"]
 
+    @pytest.mark.pure_unit
     def test_one_missing_file_invalidates_the_whole_source(self, tmp_path: Path):
         (tmp_path / "a.csv").write_bytes(CSV_V1)
         state = {"files": [{"file": "a.csv"}, {"file": "b.csv"}]}
         assert freshness.reusable_files(state, tmp_path) is None
 
+    @pytest.mark.pure_unit
     def test_no_state(self, tmp_path: Path):
         assert freshness.reusable_files(None, tmp_path) is None
         assert freshness.reusable_files({"files": []}, tmp_path) is None

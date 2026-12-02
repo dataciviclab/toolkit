@@ -315,6 +315,47 @@ def test_compose_multi_input_dichiara_che_segue_solo_il_primo():
     assert any("2 input clean" in item and "seguito solo" in item for item in chain.missing)
 
 
+def test_mart_non_chiede_la_fonte_ai_propri_input():
+    """Un mart legge parquet clean: la fonte è dell'anello a monte, non sua."""
+    chain = build_chain(
+        slug="ispra_rs_export",
+        layer="mart",
+        year=2024,
+        metadata=_mart_meta_linked(),
+        pipeline_run=None,
+        parent=_clean_parent(SHA_CLEAN_IN),
+    )
+    assert chain.completeness == FULL
+    assert chain.missing == ()
+
+
+def test_mart_con_parent_parziale_non_e_completo():
+    """La catena è completa solo se lo sono tutti gli anelli."""
+    partial_parent = build_chain(
+        slug="ispra_rs_export",
+        layer="clean",
+        year=2024,
+        metadata={
+            "config_hash": "cfg",
+            "inputs": [{"file": "raw.csv", "sha256": SHA_RAW}],
+            "outputs": [{"file": "ispra_rs_export_2024_clean.parquet", "sha256": SHA_CLEAN_IN}],
+        },
+        pipeline_run=None,
+    )
+    assert partial_parent.completeness == PARTIAL
+
+    chain = build_chain(
+        slug="ispra_rs_export",
+        layer="mart",
+        year=2024,
+        metadata=_mart_meta_linked(),
+        pipeline_run=None,
+        parent=partial_parent,
+    )
+    assert chain.completeness == PARTIAL
+    assert any("anello a monte incompleto" in item for item in chain.missing)
+
+
 def test_mart_multi_anno_dichiara_gli_input_non_seguiti():
     """Sidecar flat: anno assente, più clean in un colpo, nessun parent."""
     meta = _mart_meta_linked()

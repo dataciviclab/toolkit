@@ -111,6 +111,7 @@ def _missing_fields(
     metadata: Mapping[str, Any],
     run: Mapping[str, Any] | None,
     *,
+    layer: str,
     inputs: tuple[FileRef, ...],
     outputs: tuple[FileRef, ...],
 ) -> list[str]:
@@ -130,13 +131,16 @@ def _missing_fields(
         missing.append("config_hash")
 
     has_origin = any(ref.origin for ref in inputs)
+    # L'URL della fonte si può pretendere solo dal clean, che legge il raw.
+    # Un mart legge parquet clean e la fonte la eredita dall'anello a monte.
+    needs_source = layer == "clean"
 
     # Il run record è un dettaglio utile, non una condizione: se l'URL della
     # fonte viaggia già negli input, la catena si chiude dal solo sidecar.
     # Oggi nessun repo corrente pubblica `pipeline_run.json` (la sync copre
     # solo clean/ e mart/), quindi pretenderlo renderebbe tutto "partial".
     if run is None:
-        if not has_origin:
+        if needs_source and not has_origin:
             missing.append("source_urls (origin assente negli input e run record non pubblicato)")
         return missing
 
@@ -147,7 +151,7 @@ def _missing_fields(
     elif run_run_id and str(meta_run_id) != str(run_run_id):
         missing.append(f"run_id incoerente: metadata {meta_run_id} ≠ pipeline_run {run_run_id}")
 
-    if not run.get("source_urls") and not has_origin:
+    if needs_source and not run.get("source_urls") and not has_origin:
         missing.append("source_urls")
 
     return missing
@@ -188,7 +192,7 @@ def build_chain(
 
     inputs = _file_refs(metadata.get("inputs"))
     outputs = _file_refs(metadata.get("outputs"))
-    missing = _missing_fields(metadata, pipeline_run, inputs=inputs, outputs=outputs)
+    missing = _missing_fields(metadata, pipeline_run, layer=layer, inputs=inputs, outputs=outputs)
 
     # Un mart nasce da un clean: se ne dichiara uno e non lo seguiamo, la
     # catena NON è completa. Senza questa regola un compose con parent non
@@ -216,6 +220,10 @@ def build_chain(
             parent_link_ok = bool(declared & published)
             if not parent_link_ok:
                 missing.append("sha256 del clean dichiarato ≠ clean pubblicato")
+        # Una catena è completa solo se lo sono tutti i suoi anelli: un clean
+        # a monte senza fonte rende incompleta anche la catena del mart.
+        if parent.completeness != FULL:
+            missing.append(f"anello a monte incompleto: {parent.slug} ({parent.completeness})")
 
     completeness = PARTIAL if missing else FULL
 

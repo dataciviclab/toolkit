@@ -314,7 +314,8 @@ _CONFIG_QUICKREF: dict[str, Any] = {
                 "type": "external",
                 "fields": (
                     "name + (repo+slug+layer | repo+path | uri | bucket+pattern+slug); "
-                    "opzionali: years, table (mart), prefix, registry (path esplicito)"
+                    "opzionali: years, table (mart), prefix, registry (path esplicito), "
+                    "materialize (cache locale in out/data/support/_external)"
                 ),
                 "materialize": (
                     "nessuna — artifact già pubblicato. repo+slug+layer risolve il prefix "

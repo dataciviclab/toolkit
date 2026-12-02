@@ -126,6 +126,21 @@ def test_raw_disabled_rejects_residual_raw_options(tmp_path: Path) -> None:
         load_config(str(cfg_path))
 
 
+@pytest.mark.policy
+def test_materialize_only_for_external_support(tmp_path: Path) -> None:
+    src = _support_file(tmp_path)
+    cfg_path = _compose_yml(
+        tmp_path,
+        support_block=(
+            'support:\n  - name: "src"\n    type: file\n'
+            f'    path: "{src.as_posix()}"\n    materialize: true'
+        ),
+    )
+
+    with pytest.raises(ValueError, match="materialize è solo per type: external"):
+        load_config(str(cfg_path))
+
+
 # ── Piano di esecuzione ────────────────────────────────────────────────────
 
 

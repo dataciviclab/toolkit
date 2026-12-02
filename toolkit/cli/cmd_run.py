@@ -651,6 +651,11 @@ def _make_step_cmd(step: str):
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Print execution plan without executing"
         ),
+        refresh_support: bool = typer.Option(
+            False,
+            "--refresh-support",
+            help="Rigenera/materializza i support anche se presenti in cache",
+        ),
     ):
         params = resolve_run_context(
             config,
@@ -665,6 +670,22 @@ def _make_step_cmd(step: str):
         years_arg = years if isinstance(years, str) else None
         year_arg = year if isinstance(year, int) else None
         selected_years = iter_selected_years(cfg, year_arg=year_arg, years_arg=years_arg)
+
+        # Cache degli external anche nei comandi di step: `run clean`/`run mart`
+        # chiamano run_year direttamente e non passano da resolve_and_run_support.
+        if _step in ("clean", "mart") and not params.dry_run:
+            from toolkit.domain.support import ensure_external_supports
+
+            try:
+                ensure_external_supports(
+                    cfg,
+                    refresh=refresh_support,
+                    smoke=params.sampling_active,
+                    logger=logger,
+                )
+            except Exception as exc:
+                logger.error("Support external cache failed: %s", exc)
+                raise typer.Exit(code=1) from exc
 
         for year in selected_years:
             run_year(

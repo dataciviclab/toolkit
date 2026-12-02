@@ -69,8 +69,11 @@ support:
 Il CLEAN di un compose registra i `support` in `metadata.inputs` (`origin` per
 gli external, `sha256` per i file locali): `toolkit inspect provenance` mostra
 le fonti invece di fermarsi al clean con `inputs` vuoto. Gli external restano
-senza `sha256` finché non vengono materializzati in locale; con `clean.read`
-presente il toolkit avvisa che è ignorato (non c'è `raw_input` da leggere).
+senza `sha256` finché non vengono materializzati; con la cache il clean metadata
+registra `origin` = URL della fonte e `sha256` = checksum del sidecar, quindi la
+provenienza non pubblica path locali. Con `clean.read` presente il toolkit
+avvisa che è ignorato (non c'è `raw_input` da leggere). `materialize` è solo
+per `type: external`.
 
 `RawSource`:
 
@@ -604,6 +607,40 @@ al template SQL come placeholder `{support.NAME.*}` (vedi ADR-005).
 | `support[].pattern` | `str` | — (solo `external`: pattern key da lab-connectors) |
 | `support[].prefix` | `str` | `""` (solo `external`: prefisso repo, es. `"eurostat/"`) |
 | `support[].table` | `str` | — (solo `external` layer mart: tabella; inferita se unica nel registry) |
+| `support[].materialize` | `bool` | `support_cache` (solo `external`) |
+
+**Cache degli external in locale (`materialize`).** Un compose in loop locale
+rilegge gli stessi parquet a ogni run. Con `materialize: true` (o il default di
+dataset `support_cache: true`) il toolkit scarica l'artefatto **una volta** in
+`out/data/support/_external/<hash(url)>/` e lo riusa finché la fonte non cambia:
+
+- una **HEAD** per oggetto legge i validatori (`ETag`/`Last-Modified`/`Content-Length`);
+- se coincidono col sidecar `metadata.json` accanto al file, **zero byte** di dato;
+- altrimenti un download, scrittura atomica e sidecar aggiornato;
+- `--refresh-support` forza il download, anche sui comandi `run clean`/`run mart`; `smoke`/`--sample-*` non aggiornano la cache.
+
+La chiave è l'URL, non il nome support: due compose dello stesso repo che leggono
+lo stesso artefatto condividono un file. La cache **non è un layer**: vive fuori
+da `clean/` e `mart/`, non entra nel registry e non viene sincronizzata su GCS.
+Riusa la decisione del RAW (ADR-007) tramite `toolkit/raw/freshness.py`.
+
+```yaml
+support_cache: true            # default per tutti gli external del dataset
+support:
+  - name: senato_corpus
+    type: external
+    repo: senato-akn
+    slug: senato_corpus
+    layer: clean
+    years: [2026]
+  - name: piccolo
+    type: external
+    uri: "https://..."
+    materialize: false         # override: resta letto da rete
+```
+
+Senza validatori HTTP (la HEAD non risponde o non espone `ETag`/`Last-Modified`)
+il file si riscarica: la cache non indovina.
 
 **Placeholder di path nel SQL.** Con `year` esplicito il support espone:
 - `{support.NOME.path}`: URL risolto. Con **un solo anno** è il file di

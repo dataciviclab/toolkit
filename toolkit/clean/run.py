@@ -98,16 +98,32 @@ def _support_input_records(
         name = str(payload["name"])
         stype = str(payload["type"])
         if stype == "external":
-            for uri in payload.get("outputs") or []:
-                records.append(
-                    {
-                        "support": name,
-                        "file": str(uri),
-                        "origin": str(uri),
-                        "sha256": None,
-                        "bytes": None,
-                    }
-                )
+            remote = list(payload.get("remote_outputs") or payload.get("outputs") or [])
+            local = list(payload.get("outputs") or [])
+            for index, uri in enumerate(remote):
+                local_path = local[index] if index < len(local) else uri
+                # `origin` resta l'URL della fonte; `file` è il nome del file
+                # locale quando la cache lo ha materializzato (portabile), con
+                # lo sha256 e i byte dal sidecar. Senza cache: URL, niente sha.
+                record: dict[str, Any] = {
+                    "support": name,
+                    "file": str(uri),
+                    "origin": str(uri),
+                    "sha256": None,
+                    "bytes": None,
+                }
+                if local_path != uri:
+                    local_file = Path(local_path)
+                    state = read_layer_metadata(local_file.parent)
+                    sha = state.get("content_sha256")
+                    size = state.get("content_bytes")
+                    if not sha and local_file.is_file():
+                        fallback = file_record(local_file)
+                        sha, size = fallback["sha256"], fallback["bytes"]
+                    record["file"] = local_file.name
+                    record["sha256"] = sha
+                    record["bytes"] = size
+                records.append(record)
             continue
 
         paths: list[str] = []
@@ -119,9 +135,9 @@ def _support_input_records(
                 # support mart-only: gli input sono i mart materializzati
                 paths = [str(p) for p in payload.get("existing_outputs") or []]
         else:
-            path = payload.get("path")
-            if path:
-                paths = [str(path)]
+            declared_path = payload.get("path")
+            if declared_path:
+                paths = [str(declared_path)]
 
         for raw_path in paths:
             path = Path(raw_path)

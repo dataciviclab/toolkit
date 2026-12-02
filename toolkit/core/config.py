@@ -1049,7 +1049,12 @@ def load_config(
         # ADR-005: validazione del tipo e dei campi richiesti per tipo
         from toolkit.core.support import SUPPORT_TYPES
 
-        for s in support:
+        # `support_cache` (default false) = materializza gli external in
+        # out/data/support/ e riusali finché la fonte non cambia. Un'entry può
+        # override con `materialize: true|false`.
+        support_cache_default = parse_bool(data.get("support_cache", False), "support_cache")
+
+        for i, s in enumerate(support):
             if not isinstance(s, dict):
                 continue
             stype = str(s.get("type") or "dataset")
@@ -1064,6 +1069,16 @@ def load_config(
                 raise ValueError(f"support codelist '{s.get('name')}' requires 'id'")
             if stype == "file" and not s.get("path"):
                 raise ValueError(f"support file '{s.get('name')}' requires 'path'")
+            if stype == "external":
+                if "materialize" in s:
+                    s["materialize"] = parse_bool(s["materialize"], f"support[{i}].materialize")
+                else:
+                    s["materialize"] = support_cache_default
+            elif "materialize" in s:
+                raise ValueError(
+                    f"support[{i}].materialize è solo per type: external "
+                    f"(support '{s.get('name')}')"
+                )
 
     # Convert support entries to dict-like objects with attribute access
     support_objects = [_dict2ns(s) if isinstance(s, dict) else s for s in support]
@@ -1105,6 +1120,7 @@ def _check_unknown_keys(data: dict, *, strict: bool, path: Path) -> None:
         "clean",
         "mart",
         "support",
+        "support_cache",
         "config",
         "validation",
         "output",

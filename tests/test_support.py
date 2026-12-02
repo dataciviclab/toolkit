@@ -639,7 +639,8 @@ class TestExternalSupport:
 
     def test_materialize_raises(self):
         entry = {"name": "ext", "type": "external", "uri": "gs://bucket/f.parquet"}
-        with pytest.raises(ValueError, match="nessuna materializzazione"):
+        # external si materializza in resolve_and_run_support (cache), non qui.
+        with pytest.raises(ValueError, match="resolve_and_run_support"):
             materialize_support(entry)
 
     def test_flatten_template_ctx_has_path(self):

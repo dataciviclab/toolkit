@@ -8,6 +8,7 @@ dalla payload resolution pura in ``toolkit.core.support``. Questo modulo
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from collections.abc import Callable
@@ -15,13 +16,26 @@ from pathlib import Path
 from typing import Any, cast
 
 from lab_connectors.duckdb import safe_connect
+from lab_connectors.http import HttpClient
 
 from toolkit.core.config import ensure_dict
 from toolkit.core.exceptions import DownloadError
+from toolkit.core.io import read_json_or_none, write_json_atomic
 from toolkit.core.support import (
     _codelist_output_path,
     _entry_type,
+    external_cache_path,
+    external_cache_state_path,
+    external_uris,
+    materialize_requested,
     resolve_support_payloads,
+)
+from toolkit.raw.freshness import (
+    DEFAULT_USER_AGENT,
+    build_state,
+    fingerprints_match,
+    probe_fingerprint,
+    source_hash,
 )
 
 
@@ -41,7 +55,10 @@ def materialize_support(
     if stype == "dataset":
         raise ValueError(f"support dataset '{name}' si materializza via run, non qui")
     if stype == "external":
-        raise ValueError(f"support external '{name}' esiste già su GCS, nessuna materializzazione")
+        raise ValueError(
+            f"support external '{name}': usa resolve_and_run_support (cache in "
+            "out/data/support/_external), non materialize_support"
+        )
     if stype == "codelist":
         if root is None:
             raise ValueError(f"support codelist '{name}' requires root (candidate)")
@@ -65,6 +82,146 @@ def _materialize_file(entry: dict[str, Any], name: str) -> None:
         raise DownloadError(
             f"Support file command failed (exit {result.returncode}): {stderr_preview}"
         )
+
+
+def materialize_external(
+    entry: dict[str, Any],
+    *,
+    root: Path | None,
+    refresh: bool = False,
+    logger: Any,
+) -> list[Path]:
+    """Materializza un support ``external`` in ``out/data/support/_external/``.
+
+    Riusa la logica di freschezza del RAW (ADR-007): una HEAD legge i
+    validatori, il file locale si riusa se coincidono, altrimenti si scarica
+    una volta. La chiave è l'URL: due compose dello stesso repo che leggono lo
+    stesso artefatto condividono un file solo.
+
+    Non è un layer: la directory non viene sincronizzata su GCS (il workflow
+    pubblica solo clean/ e mart/) e ``--refresh-support`` forza il download.
+    """
+    if root is None:
+        raise ValueError("support external richiede root per la cache")
+    name = str(entry["name"])
+    urls = external_uris(entry, name)
+    if not urls:
+        raise DownloadError(f"support external '{name}': nessun URL risolto")
+    written: list[Path] = []
+    for url in urls:
+        target, reused = _materialize_external_url(
+            entry, url, root=root, refresh=refresh, logger=logger, name=name
+        )
+        if reused:
+            logger.info("  external %s: cache hit %s", name, target.name)
+        else:
+            size_mb = target.stat().st_size / 1e6
+            logger.info("  external %s: scaricato %s (%.1f MB)", name, target.name, size_mb)
+        written.append(target)
+    return written
+
+
+def _source_hash_for_url(entry: dict[str, Any], url: str) -> str:
+    return source_hash(
+        stype="http_file",
+        args={"url": url},
+        extractor=None,
+        client=entry.get("client") or {},
+        output_policy="overwrite",
+    )
+
+
+def _materialize_external_url(
+    entry: dict[str, Any],
+    url: str,
+    *,
+    root: Path,
+    refresh: bool,
+    logger: Any,
+    name: str,
+) -> tuple[Path, bool]:
+    """Riusa o scarica un singolo artefatto. Ritorna ``(path, reused)``."""
+    target = external_cache_path(root, url)
+    state_path = external_cache_state_path(root, url)
+    previous = read_json_or_none(state_path) or {}
+    previous_probe = previous.get("probe")
+    if not isinstance(previous_probe, dict):
+        previous_probe = None
+    previous_bytes = previous.get("content_bytes")
+
+    probe = probe_fingerprint("http_file", entry.get("client"), {"url": url})
+    file_ok = target.is_file() and target.stat().st_size > 0
+    size_ok = file_ok and (
+        not isinstance(previous_bytes, int) or target.stat().st_size == previous_bytes
+    )
+    if not refresh and file_ok and size_ok and fingerprints_match(previous_probe, probe):
+        write_json_atomic(
+            state_path,
+            build_state(
+                status="unchanged",
+                basis="probe",
+                origin=url,
+                content_sha256=previous.get("content_sha256"),
+                content_bytes=previous_bytes if isinstance(previous_bytes, int) else None,
+                files=[{"file": target.name}],
+                probe=probe,
+                source_hash=str(previous.get("source_hash") or _source_hash_for_url(entry, url)),
+            ),
+        )
+        return target, True
+
+    logger.info("  external %s: HEAD %s", name, "ok" if probe else "assente")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.tmp")
+    sha256, size = _download_to_file(url, tmp)
+    tmp.replace(target)
+    write_json_atomic(
+        state_path,
+        build_state(
+            status="fetched",
+            basis="probe" if probe else None,
+            origin=url,
+            content_sha256=sha256,
+            content_bytes=size,
+            files=[{"file": target.name, "bytes": size}],
+            probe=probe,
+            source_hash=_source_hash_for_url(entry, url),
+        ),
+    )
+    return target, False
+
+
+def _download_to_file(url: str, target: Path) -> tuple[str, int]:
+    """Scarica ``url`` a chunk in ``target``. Ritorna ``(sha256, bytes)``.
+
+    Streaming, non ``download() -> bytes``: gli artefatti possono essere
+    decine di MB e non serve tenerli due volte in memoria.
+    """
+    client = HttpClient(timeout=120, user_agent=DEFAULT_USER_AGENT, max_retries=2)
+    result = client.get(url, stream=True)
+    response = result.response
+    if not result.is_ok or response is None or response.status_code >= 400:
+        status = response.status_code if response is not None else "no response"
+        raise DownloadError(f"external cache download failed ({status}): {url}")
+
+    hasher = hashlib.sha256()
+    size = 0
+    try:
+        with target.open("wb") as fh:
+            for chunk in response.iter_content(chunk_size=1 << 20):
+                if not chunk:
+                    continue
+                data = chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+                fh.write(data)
+                hasher.update(data)
+                size += len(data)
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    if size == 0:
+        target.unlink(missing_ok=True)
+        raise DownloadError(f"external cache download vuoto: {url}")
+    return hasher.hexdigest(), size
 
 
 def materialize_codelist_to(entry: dict[str, Any], root: Path, *, smoke: bool = False) -> Path:
@@ -130,6 +287,27 @@ def _write_codelist_parquet(result: dict[str, object], target: Path) -> None:
         Path(tmp_csv).unlink(missing_ok=True)
 
 
+def ensure_external_supports(
+    cfg: Any, *, refresh: bool = False, smoke: bool = False, logger: Any
+) -> None:
+    """Materializza gli external con ``materialize`` prima del layer.
+
+    Chiamata dall'orchestrazione (pipeline e comandi di step): i runner non
+    fanno rete, la decisione resta in un punto solo. ``smoke``/sample non
+    aggiornano la cache.
+    """
+    for entry in getattr(cfg, "support", None) or []:
+        entry_dict = ensure_dict(entry)
+        if str(entry_dict.get("type") or "dataset") != "external":
+            continue
+        if not materialize_requested(entry_dict):
+            continue
+        if smoke:
+            logger.info("  external %s: cache saltata (smoke/sample)", entry_dict.get("name"))
+            continue
+        materialize_external(entry_dict, root=cfg.root, refresh=refresh, logger=logger)
+
+
 def resolve_and_run_support(
     cfg: Any,
     *,
@@ -163,6 +341,16 @@ def resolve_and_run_support(
     support_entries = cfg.support or []
     if not support_entries:
         return "passed"
+
+    if not dry_run:
+        # Cache degli external: una volta sola, prima di qualunque layer.
+        try:
+            ensure_external_supports(
+                cfg, refresh=refresh, smoke=smoke or sample_mode, logger=logger
+            )
+        except Exception as exc:
+            logger.error("Support external cache failed: %s", exc)
+            return "failed"
 
     logger.info(
         "RUN — processing %d support dataset(s) before candidate",
@@ -235,8 +423,10 @@ def resolve_and_run_support(
                     logger.error("Support validation failed: %s year=%s", entry.name, sy)
                     return "failed"
         elif stype == "external":
-            # external: file already exists on GCS, no materialization needed
-            logger.info("Support: external %s (GCS, no-op)", entry.name)
+            cached = materialize_requested(entry_dict)
+            logger.info(
+                "Support: external %s (%s)", entry.name, "cache locale" if cached else "GCS"
+            )
         else:
             # codelist / file: materializza (fetch / command) — output verificato mancante
             logger.info("Support: materializing %s (%s)", entry.name, stype)

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from toolkit.core.config import load_config
 from toolkit.core.paths import layer_dataset_dir, layer_year_dir
@@ -12,6 +14,9 @@ SUPPORT_TYPES = ("dataset", "codelist", "file", "external")
 
 # Convenzione layer materializzazione codelist: out/data/support/{name}/{name}.parquet
 SUPPORT_LAYER = "support"
+
+# Cache degli artefatti `external` materializzati: out/data/support/_external/<hash(url)>/
+EXTERNAL_CACHE_DIR = "_external"
 
 
 def _support_expected_mart_outputs(cfg, year: int) -> list[Path]:
@@ -87,7 +92,7 @@ def resolve_support_payloads(
         elif stype == "codelist":
             resolved.append(_resolve_codelist_entry(entry, name, require_exists, root))
         elif stype == "external":
-            resolved.append(_resolve_external_entry(entry, name, require_exists))
+            resolved.append(_resolve_external_entry(entry, name, require_exists, root))
         else:  # file
             resolved.append(_resolve_file_entry(entry, name, require_exists, root))
     return resolved
@@ -248,8 +253,62 @@ def _resolve_file_entry(
     }
 
 
+def external_uris(entry: dict[str, Any], name: str) -> list[str]:
+    """URL risolti di un support ``external`` (uno per anno se ``{year}``)."""
+    uri = _external_uri_template(entry, name)
+    years = [int(y) for y in entry.get("years") or []]
+    if "{year}" in uri and years:
+        return [uri.replace("{year}", str(y)) for y in years]
+    return [uri]
+
+
+def materialize_requested(entry: dict[str, Any]) -> bool:
+    """``True`` se il support external va materializzato in locale."""
+    return bool(entry.get("materialize", False))
+
+
+def external_cache_dir(root: str | Path, url: str) -> Path:
+    """Directory di cache per un artefatto esterno (chiave = hash dell'URL).
+
+    Chiave per URL, non per nome support: due compose nello stesso repo che
+    leggono lo stesso artefatto condividono un file solo. ``_external`` tiene
+    fuori la cache dalle codelist ``support/<name>/``.
+    """
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    return Path(root) / "data" / SUPPORT_LAYER / EXTERNAL_CACHE_DIR / key
+
+
+def external_cache_path(root: str | Path, url: str) -> Path:
+    """Path del file materializzato (nome dall'URL, univocità dalla dir)."""
+    filename = Path(urlparse(url).path).name or "artifact.bin"
+    return external_cache_dir(root, url) / filename
+
+
+def external_cache_state_path(root: str | Path, url: str) -> Path:
+    """Sidecar ``metadata.json`` accanto al file materializzato."""
+    return external_cache_dir(root, url) / "metadata.json"
+
+
+def _resolved_url(entry: dict[str, Any], url: str, root: str | Path | None) -> str:
+    """URL da esporre: il file locale se materializzato e presente, altrimenti
+    l'URL remoto.
+
+    Non fa rete: la decisione (HEAD + download) è di ``domain.support``. Qui si
+    legge solo ciò che esiste già, così dry-run e path resolver non scaricano.
+    """
+    if root is None or not materialize_requested(entry):
+        return url
+    cached = external_cache_path(root, url)
+    if cached.is_file() and cached.stat().st_size > 0:
+        return str(cached)
+    return url
+
+
 def _resolve_external_entry(
-    entry: dict[str, Any], name: str, require_exists: bool
+    entry: dict[str, Any],
+    name: str,
+    require_exists: bool,
+    root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Resolve a GCS-hosted parquet file via lab_connectors path patterns.
 
@@ -271,32 +330,36 @@ def _resolve_external_entry(
     - ``{year}`` placeholder + ``years`` → one URL per year; ``clean`` is a
       list (DuckDB read_parquet accepts lists; globs don't work over HTTP).
     - no ``{year}`` → single file, ``years`` ignored.
+
+    Con ``materialize: true`` e un file già in cache, ``path``/``clean``/
+    ``outputs`` puntano al file locale (zero rete). La cache si aggiorna in
+    ``domain.support`` prima del layer; qui non si scarica mai.
     """
     uri = _external_uri_template(entry, name)
     years = [int(y) for y in entry.get("years") or []]
     has_year_placeholder = "{year}" in uri
+    urls = external_uris(entry, name)
+    resolved = [_resolved_url(entry, u, root) for u in urls]
 
-    # Multi-year: resolve per year when uri contains {year}
+    # Multi-year: una URL per anno (read_parquet accetta una lista; i glob non
+    # funzionano su HTTP → lista è l'unico formato sicuro per external).
     if has_year_placeholder and years:
-        resolved_uris = [uri.replace("{year}", str(y)) for y in years]
-        # clean = lista URL risolti (DuckDB read_parquet accetta liste; i glob
-        # non funzionano su HTTP → lista è l'unico formato sicuro per external)
         return {
             "name": name,
             "type": "external",
             "config_path": None,
             "dataset": None,
             "years": years,
-            "years_resolved": [{"year": y, "path": u} for y, u in zip(years, resolved_uris)],
-            "outputs": resolved_uris,
-            "existing_outputs": resolved_uris,
+            "years_resolved": [{"year": y, "path": p} for y, p in zip(years, resolved)],
+            "outputs": resolved,
+            "existing_outputs": resolved,
             "all_outputs_exist": True,
             "mart": None,
             "mart_by_table": {},
-            "clean": resolved_uris,  # lista URL per anno (read_parquet accetta liste)
+            "clean": resolved,  # lista per anno (read_parquet accetta liste)
             # Con un solo anno il path è già risolto: {support.X.path} non deve
             # ereditare l'anno del run (può differire dall'anno della fonte).
-            "path": resolved_uris[0] if len(resolved_uris) == 1 else uri,
+            "path": resolved[0] if len(resolved) == 1 else uri,
         }
 
     # Single file (no {year} in uri, or no years configured)
@@ -307,13 +370,13 @@ def _resolve_external_entry(
         "dataset": None,
         "years": years,
         "years_resolved": [],
-        "outputs": [uri],
-        "existing_outputs": [uri],
+        "outputs": resolved,
+        "existing_outputs": resolved,
         "all_outputs_exist": True,
         "mart": None,
         "mart_by_table": {},
         "clean": None,
-        "path": uri,
+        "path": resolved[0],
     }
 
 

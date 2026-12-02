@@ -267,7 +267,9 @@ _CONFIG_QUICKREF: dict[str, Any] = {
     "required_top_level_fields": [
         "dataset.name (nome del dataset)",
         "dataset.years (lista anni, es: [2024])",
-        "raw.sources (almeno una fonte; assente nei compose con raw.enabled: false + support)",
+    ],
+    "conditional_fields": [
+        "raw.sources — obbligatorio, salvo raw.enabled: false (compose: gli input sono in support)",
     ],
     "common_optional_fields": [
         "clean.sql (path al file SQL di pulizia)",

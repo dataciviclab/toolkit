@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from toolkit.clean.run import run_clean
+from toolkit.clean.run import _support_input_records, run_clean
 from toolkit.cli.app import app
 from toolkit.cli.cmd_run import _validate_execution_plan
 from toolkit.core.config import ensure_dict, load_config
@@ -113,6 +113,19 @@ def test_raw_enabled_false_requires_clean_sql(tmp_path: Path) -> None:
         load_config(str(cfg_path))
 
 
+@pytest.mark.policy
+def test_raw_disabled_rejects_residual_raw_options(tmp_path: Path) -> None:
+    src = _support_file(tmp_path)
+    cfg_path = _compose_yml(
+        tmp_path,
+        raw_block="raw:\n  enabled: false\n  output_policy: overwrite\n",
+        support_block=f'support:\n  - name: "src"\n    type: file\n    path: "{src.as_posix()}"',
+    )
+
+    with pytest.raises(ValueError, match="raw.output_policy"):
+        load_config(str(cfg_path))
+
+
 # ── Piano di esecuzione ────────────────────────────────────────────────────
 
 
@@ -181,8 +194,67 @@ def test_clean_reads_support_without_raw_dir(tmp_path: Path) -> None:
     metadata = json.loads(
         (cfg.root / "data" / "clean" / cfg.dataset / "2026" / "metadata.json").read_text()
     )
-    assert metadata["inputs"] == []
     assert metadata["read_source_used"] == "none"
+    # Provenienza: il support è l'input vero del compose, non il RAW assente.
+    assert len(metadata["inputs"]) == 1
+    support_input = metadata["inputs"][0]
+    assert support_input["support"] == "src"
+    assert support_input["file"].endswith(".parquet")
+    assert support_input["sha256"]
+
+
+@pytest.mark.contract
+def test_support_input_records_external_origin(tmp_path: Path) -> None:
+    """Un support external entra negli inputs con origin; senza sha (non scaricato)."""
+    records = _support_input_records(
+        [
+            {
+                "name": "ext",
+                "type": "external",
+                "uri": "https://storage.example/ext.parquet",
+            }
+        ],
+        root=tmp_path,
+        year=2026,
+        smoke=False,
+    )
+
+    assert records == [
+        {
+            "support": "ext",
+            "file": "https://storage.example/ext.parquet",
+            "origin": "https://storage.example/ext.parquet",
+            "sha256": None,
+            "bytes": None,
+        }
+    ]
+
+
+@pytest.mark.contract
+def test_provenance_sees_external_support_origin(tmp_path: Path) -> None:
+    """La chain del clean compose non si ferma più a «source_urls assente»."""
+    from toolkit.domain.provenance import build_chain
+
+    records = _support_input_records(
+        [{"name": "ext", "type": "external", "uri": "https://storage.example/ext.parquet"}],
+        root=tmp_path,
+        year=2026,
+        smoke=False,
+    )
+    metadata = {
+        "layer": "clean",
+        "dataset": "compose_demo",
+        "year": 2026,
+        "run_id": "r1",
+        "config_hash": "abc",
+        "inputs": records,
+        "outputs": [{"file": "compose_demo_2026_clean.parquet", "sha256": "x", "bytes": 1}],
+    }
+
+    chain = build_chain(slug="compose_demo", layer="clean", year=2026, metadata=metadata)
+
+    assert chain.source_urls == ("https://storage.example/ext.parquet",)
+    assert "source_urls" not in " ".join(chain.missing)
 
 
 @pytest.mark.policy
@@ -209,6 +281,42 @@ def test_clean_rejects_raw_input_reference(tmp_path: Path) -> None:
             support_cfg=[{"name": "src", "type": "file", "path": str(src)}],
             raw_enabled=False,
         )
+
+
+@pytest.mark.policy
+def test_raw_input_in_comment_or_literal_is_not_a_reference(tmp_path: Path) -> None:
+    """Un commento o una stringa non sono un riferimento alla view RAW."""
+    for index, sql in enumerate(
+        [
+            "SELECT 1 AS x -- non usiamo raw_input",
+            "SELECT 'raw_input' AS x",
+        ]
+    ):
+        base = tmp_path / f"case{index}"
+        base.mkdir()
+        src = _support_file(base)
+        _sql(base, sql)
+        cfg = load_config(
+            str(
+                _compose_yml(
+                    base,
+                    support_block=(
+                        f'support:\n  - name: "src"\n    type: file\n    path: "{src.as_posix()}"'
+                    ),
+                )
+            )
+        )
+        result = run_clean(
+            cfg.dataset,
+            2026,
+            str(cfg.root),
+            ensure_dict(cfg.clean),
+            NoopLogger(),
+            base_dir=cfg.base_dir,
+            support_cfg=[{"name": "src", "type": "file", "path": str(src)}],
+            raw_enabled=False,
+        )
+        assert result["output_rows"] == 1
 
 
 @pytest.mark.policy

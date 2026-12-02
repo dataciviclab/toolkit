@@ -24,7 +24,13 @@ from toolkit.core.paths import (
     serialize_metadata_path,
 )
 from toolkit.core.logging import short_path
-from toolkit.core.template import build_runtime_template_ctx, public_template_ctx, render_template
+from toolkit.core.support import resolve_support_payloads
+from toolkit.core.template import (
+    _strip_sql_comments,
+    build_runtime_template_ctx,
+    public_template_ctx,
+    render_template,
+)
 from toolkit.clean.sql_execute import _normalize_output_profile, _run_sql
 
 _RAW_INPUT_TOKEN_RE = re.compile(
@@ -39,6 +45,19 @@ _RAW_INPUT_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+_STRING_LITERAL_RE = re.compile(r"'(?:[^']|'')*'")
+
+
+def _sql_without_comments_and_literals(sql: str) -> str:
+    """SQL con commenti e contenuto dei letterali neutralizzati.
+
+    Il check su ``raw_input`` deve vedere gli identificatori: un commento
+    (``-- non usiamo raw_input``) o una stringa (``'raw_input'``) non sono
+    un riferimento alla view. I letterali restano come ``''`` per non
+    spostare le posizioni.
+    """
+    return _STRING_LITERAL_RE.sub("''", _strip_sql_comments(sql))
+
 
 def _reject_raw_input_reference(sql: str) -> None:
     """Un compose senza RAW non può leggere le view RAW.
@@ -46,13 +65,87 @@ def _reject_raw_input_reference(sql: str) -> None:
     Fail esplicito invece di un ``Catalog Error`` di DuckDB: il messaggio deve
     dire cosa cambiare, non solo che la tabella non esiste.
     """
-    match = _RAW_INPUT_TOKEN_RE.search(sql)
+    match = _RAW_INPUT_TOKEN_RE.search(_sql_without_comments_and_literals(sql))
     if match:
         raise ValueError(
             f"clean.sql references {match.group(0)!r} but raw.enabled=false: "
             "this compose has no RAW layer. Read the published artifacts with "
             "{support.NAME.*} instead."
         )
+
+
+def _support_input_records(
+    support_cfg: list[dict[str, Any]] | None,
+    *,
+    root: Path,
+    year: int,
+    smoke: bool,
+) -> list[dict[str, Any]]:
+    """Input del CLEAN di un compose: i support, con origine e checksum.
+
+    ``external``: ``file`` + ``origin`` (URL), senza ``sha256`` (non viene
+    scaricato). ``dataset``/``file``/``codelist``: path locale con lo
+    ``sha256`` preso dal metadata del support quando c'è, altrimenti
+    calcolato. Senza questa voce la provenienza del compose si fermerebbe al
+    clean, con ``inputs`` vuoto.
+    """
+    if not support_cfg:
+        return []
+    records: list[dict[str, Any]] = []
+    for payload in resolve_support_payloads(
+        support_cfg, require_exists=False, smoke=smoke, root=root
+    ):
+        name = str(payload["name"])
+        stype = str(payload["type"])
+        if stype == "external":
+            for uri in payload.get("outputs") or []:
+                records.append(
+                    {
+                        "support": name,
+                        "file": str(uri),
+                        "origin": str(uri),
+                        "sha256": None,
+                        "bytes": None,
+                    }
+                )
+            continue
+
+        paths: list[str] = []
+        if stype == "dataset":
+            paths = [
+                str(yp["clean"]) for yp in payload.get("years_resolved") or [] if yp.get("clean")
+            ]
+            if not paths:
+                # support mart-only: gli input sono i mart materializzati
+                paths = [str(p) for p in payload.get("existing_outputs") or []]
+        else:
+            path = payload.get("path")
+            if path:
+                paths = [str(path)]
+
+        for raw_path in paths:
+            path = Path(raw_path)
+            record = _local_support_record(path)
+            record["support"] = name
+            records.append(record)
+    return records
+
+
+def _local_support_record(path: Path) -> dict[str, Any]:
+    """Record di un input locale: metadata del support, poi fallback file_record."""
+    meta = read_layer_metadata(path.parent)
+    for entry in meta.get("outputs") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("file")) == path.name and entry.get("sha256"):
+            return {
+                "file": path.name,
+                "sha256": entry["sha256"],
+                "bytes": entry.get("bytes"),
+            }
+    if path.is_file():
+        return file_record(path)
+    return {"file": path.name, "sha256": None, "bytes": None}
 
 
 def load_clean_sql(
@@ -219,6 +312,7 @@ def _clean_metadata_payload(
     outputs: list[dict[str, Any]],
     run_id: str | None = None,
     origins: dict[str, str] | None = None,
+    support_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     # Estrai i path effettivi, supportando sia RawInputFile che Path
     if input_files and hasattr(input_files[0], "path"):
@@ -244,7 +338,10 @@ def _clean_metadata_payload(
         # `origin` è l'URL effettivo della fonte, già noto al raw. Senza,
         # il clean pubblicato perde il primo anello della catena: si
         # conoscono gli sha256 ma non da dove arrivano i byte.
-        "inputs": [file_record(p, origin=origins.get(p.name)) for p in file_paths],
+        "inputs": [file_record(p, origin=origins.get(p.name)) for p in file_paths]
+        # Compose senza RAW: gli input veri sono i support. Senza questa voce
+        # la catena di provenienza si fermerebbe al clean (inputs vuoto).
+        + list(support_inputs or []),
         "outputs": outputs,
         "input_files": [p.name for p in file_paths],
     }
@@ -290,6 +387,7 @@ def run_clean(
     out_dir = layer_year_dir(root, "clean", dataset, year)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    support_inputs: list[dict[str, Any]] | None = None
     if not raw_enabled:
         # Compose senza RAW: nessuna directory RAW, nessuna selezione input.
         # I support esterni restano risolti da load_clean_sql ({support.*}).
@@ -301,6 +399,9 @@ def run_clean(
         glob_pattern = "*"
         prefer_from_raw_run = True
         allow_ambiguous = False
+        if clean_cfg.get("read"):
+            logger.warning("clean.read ignorato: raw.enabled=false (nessun raw_input da leggere)")
+        support_inputs = _support_input_records(support_cfg, root=root_dir, year=year, smoke=smoke)
     else:
         if not raw_dir.exists():
             raise FileNotFoundError(
@@ -383,6 +484,7 @@ def run_clean(
         outputs=outputs,
         run_id=run_id,
         origins=_source_origins(raw_dir),
+        support_inputs=support_inputs,
     )
     metadata_payload["output_profile"] = output_profile
     metadata_path = write_metadata(

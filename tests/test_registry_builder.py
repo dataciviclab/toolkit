@@ -255,6 +255,27 @@ def test_clean_catalog_registers_mart_only_dataset(tmp_path: Path) -> None:
 
 
 @pytest.mark.contract
+def test_clean_catalog_registers_compose_without_raw(tmp_path: Path) -> None:
+    """Compose senza RAW (raw.enabled: false + clean): colonne dal clean."""
+    layout = _make_repo(tmp_path)
+    ds_dir = layout.repo_root / "datasets" / "my-dataset"
+    yml = ds_dir / "dataset.yml"
+    yml.write_text(
+        yml.read_text(encoding="utf-8")
+        + '\nraw:\n  enabled: false\nclean:\n  sql: "sql/clean.sql"\n',
+        encoding="utf-8",
+    )
+    (ds_dir / "sql" / "clean.sql").write_text("SELECT 1", encoding="utf-8")
+
+    catalog, errors = build_clean_catalog(layout)
+
+    assert errors["derive"] == [] and errors["validation"] == []
+    ds = catalog["datasets"][0]
+    assert [c["name"] for c in ds["columns"]] == ["geo", "year", "value"]
+    assert ds["mart_refs"] == ["my_dataset__mart_trend"]
+
+
+@pytest.mark.contract
 def test_clean_catalog_slims_editorial_entry_without_parquet(tmp_path: Path) -> None:
     """Entry editoriale (no parquet locale) preservata MA filtrata dalle chiavi morte.
 

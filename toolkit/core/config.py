@@ -751,15 +751,22 @@ class RawConfig:
         known = {"sources", "output_policy", "extractor", "enabled"}
         extra = {k: v for k, v in d.items() if k not in known}
         enabled = parse_bool(d.get("enabled", True), "raw.enabled")
+        output_policy = d.get("output_policy", "versioned")
+        extractor = d.get("extractor")
         if not enabled and sources:
             raise ValueError(
                 "raw.enabled=false e raw.sources presente: un compose senza RAW "
                 "dichiara gli input in `support:`, non in `raw.sources`."
             )
+        if not enabled and (output_policy != "versioned" or extractor is not None):
+            raise ValueError(
+                "raw.enabled=false: raw.output_policy/raw.extractor non hanno effetto "
+                "senza un layer RAW. Rimuovili dal dataset.yml."
+            )
         return RawConfig(
             sources=sources,
-            output_policy=d.get("output_policy", "versioned"),
-            extractor=d.get("extractor"),
+            output_policy=output_policy,
+            extractor=extractor,
             enabled=enabled,
             extra=extra,
         )

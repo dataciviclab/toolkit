@@ -66,6 +66,12 @@ support:
     table: "mart_persone"
 ```
 
+Il CLEAN di un compose registra i `support` in `metadata.inputs` (`origin` per
+gli external, `sha256` per i file locali): `toolkit inspect provenance` mostra
+le fonti invece di fermarsi al clean con `inputs` vuoto. Gli external restano
+senza `sha256` finché non vengono materializzati in locale; con `clean.read`
+presente il toolkit avvisa che è ignorato (non c'è `raw_input` da leggere).
+
 `RawSource`:
 
 | Campo | Tipo | Default |

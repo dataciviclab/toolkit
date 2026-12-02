@@ -1,6 +1,6 @@
 # ADR-007: Fingerprint della fonte RAW — niente rifetch a byte identici
 
-**Status:** proposed (2026-12-01)
+**Status:** implemented (2026-12) — PR #573 (commit `fa4d39c`)
 
 ## Contesto
 
@@ -110,8 +110,11 @@ riuso del profilo: `ok=True`, 59.309 righe, 22 colonne.
 
 ## Stato
 
-**proposed** — implementato nel branch `feat/raw-freshness-fingerprint` (toolkit)
-+ `feat/probe-validators` (lab-connectors). Verificato su due dataset reali
-(`farmacie` CSV 11 MB, `popolazione_istat_comunale_2019_2025` ZIP→CSV 47 MB). Follow-up naturale: `sdmx`/`ckan`
-(validatori nei rispettivi metadata API) e la persistenza del raw nel data
-plane, che è ciò che rende lo skip utile anche su runner effimero.
+**implemented (2026-12)** — mergiato in `main` con PR #573 (commit `fa4d39c`):
+`toolkit/raw/freshness.py` + `tests/test_raw_freshness.py` (34 test verdi al
+2026-12-02). Verificato su due dataset reali (`farmacie` CSV 11 MB,
+`popolazione_istat_comunale_2019_2025` ZIP→CSV 47 MB).
+
+Aperto, fuori da questa decisione: validatori per `sdmx`/`ckan` e la
+persistenza del raw nel data plane — senza quest'ultima lo skip è un no-op su
+runner effimero.

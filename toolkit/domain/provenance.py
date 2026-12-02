@@ -125,9 +125,18 @@ def _missing_fields(
     elif any(ref.sha256 is None for ref in outputs):
         missing.append("sha256 dell'output")
 
-    without_sha = [ref.file for ref in inputs if ref.sha256 is None]
-    if without_sha:
-        missing.append(f"sha256 di {len(without_sha)} input ({', '.join(without_sha[:3])})")
+    # Un input esterno (URL) non è scaricato: non c'è un contenuto locale da
+    # hashare. Dirlo come "sha256 mancante" è vero ma opaco; il punto è che
+    # l'integrità non è verificabile senza fetch.
+    without_sha = [ref for ref in inputs if ref.sha256 is None]
+    external = [ref.file for ref in without_sha if ref.origin]
+    local = [ref.file for ref in without_sha if not ref.origin]
+    if external:
+        missing.append(
+            f"sha256 di {len(external)} input esterni (URL non scaricati: integrità non verificata)"
+        )
+    if local:
+        missing.append(f"sha256 di {len(local)} input ({', '.join(local[:3])})")
 
     if not metadata.get("config_hash"):
         missing.append("config_hash")

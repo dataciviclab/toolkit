@@ -189,6 +189,20 @@ def test_source_urls_vuoti_sono_un_buco():
     assert any("source_urls" in item for item in chain.missing)
 
 
+def test_input_esterno_senza_sha_dichiara_l_integrita_non_verificata():
+    """Un support external è un URL: non c'è un contenuto locale da hashare."""
+    meta = _clean_meta()
+    meta["inputs"] = [
+        {
+            "file": "src_esterno",
+            "origin": "https://storage.googleapis.com/dataciviclab-clean/x/2024/x.parquet",
+        }
+    ]
+    chain = build_chain(slug="ds", layer="clean", year=2024, metadata=meta, pipeline_run=_run())
+    assert chain.completeness == PARTIAL
+    assert any("input esterni" in item and "non verificata" in item for item in chain.missing)
+
+
 def test_input_senza_sha256_e_un_buco():
     meta = _clean_meta()
     meta["inputs"] = [{"file": "x.csv"}]

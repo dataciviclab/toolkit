@@ -1074,6 +1074,11 @@ def load_config(
                     s["materialize"] = parse_bool(s["materialize"], f"support[{i}].materialize")
                 else:
                     s["materialize"] = support_cache_default
+            elif "materialize" in s:
+                raise ValueError(
+                    f"support[{i}].materialize è solo per type: external "
+                    f"(support '{s.get('name')}')"
+                )
 
     # Convert support entries to dict-like objects with attribute access
     support_objects = [_dict2ns(s) if isinstance(s, dict) else s for s in support]

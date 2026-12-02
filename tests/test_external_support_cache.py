@@ -20,6 +20,7 @@ import pytest
 
 from toolkit.cli.app import app
 from toolkit.core.config import load_config
+from toolkit.clean.run import run_clean
 from toolkit.core.support import (
     external_cache_path,
     external_cache_state_path,
@@ -27,6 +28,7 @@ from toolkit.core.support import (
 )
 from toolkit.domain.support import materialize_external, resolve_and_run_support
 from tests.helpers import NoopLogger, write_parquet
+from tests.helpers_assert_paths import assert_no_absolute_paths
 
 
 class _CountingHandler(http.server.SimpleHTTPRequestHandler):
@@ -227,6 +229,57 @@ def test_support_cache_default_applies_to_external(served, tmp_path: Path) -> No
     assert off.support[0]["materialize"] is False
 
 
+@pytest.mark.contract
+def test_materialized_external_metadata_keeps_url_origin(served, tmp_path: Path) -> None:
+    """La provenienza usa l'URL, non il path della cache; sha dal sidecar."""
+    base, _ = served
+    url = f"{base}/artifact.parquet"
+    root = tmp_path / "out"
+    entry = {"name": "src", "type": "external", "uri": url, "materialize": True}
+    materialize_external(entry, root=root, logger=NoopLogger())
+    state = json.loads(external_cache_state_path(root, url).read_text())
+
+    sql = tmp_path / "clean.sql"
+    sql.write_text("SELECT * FROM read_parquet('{support.src.path}')", encoding="utf-8")
+    run_clean(
+        "compose_cache",
+        2026,
+        str(root),
+        {"sql": str(sql)},
+        NoopLogger(),
+        base_dir=tmp_path,
+        support_cfg=[entry],
+        raw_enabled=False,
+    )
+
+    metadata = json.loads(
+        (root / "data" / "clean" / "compose_cache" / "2026" / "metadata.json").read_text()
+    )
+    assert len(metadata["inputs"]) == 1
+    support_input = metadata["inputs"][0]
+    assert support_input["origin"] == url
+    assert support_input["file"] == "artifact.parquet"
+    assert support_input["sha256"] == state["content_sha256"]
+    assert support_input["bytes"] == state["content_bytes"]
+    assert_no_absolute_paths(metadata, root)
+
+
+@pytest.mark.contract
+def test_corrupted_cache_redownloads(served, tmp_path: Path) -> None:
+    """Corruzione a pari size: i validatori non la vedono, il checksum locale sì."""
+    base, _ = served
+    url = f"{base}/artifact.parquet"
+    root = tmp_path / "out"
+    _materialize(_entry(url), root)
+    gets_after_first = _CountingHandler.get_count
+
+    target = external_cache_path(root, url)
+    target.write_bytes(b"x" * target.stat().st_size)
+    _materialize(_entry(url), root)
+
+    assert _CountingHandler.get_count == gets_after_first + 1
+
+
 @pytest.mark.smoke
 def test_run_clean_reads_materialized_file(served, tmp_path: Path, runner) -> None:
     base, _ = served
@@ -247,6 +300,10 @@ def test_run_clean_reads_materialized_file(served, tmp_path: Path, runner) -> No
     second = runner.invoke(app, ["run", "clean", "--config", str(cfg_path)])
     assert second.exit_code == 0, second.output
     assert _CountingHandler.get_count == 1, second.output
+
+    refreshed = runner.invoke(app, ["run", "clean", "--config", str(cfg_path), "--refresh-support"])
+    assert refreshed.exit_code == 0, refreshed.output
+    assert _CountingHandler.get_count == 2, refreshed.output
 
 
 @pytest.mark.policy

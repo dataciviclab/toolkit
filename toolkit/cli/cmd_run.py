@@ -651,6 +651,11 @@ def _make_step_cmd(step: str):
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Print execution plan without executing"
         ),
+        refresh_support: bool = typer.Option(
+            False,
+            "--refresh-support",
+            help="Rigenera/materializza i support anche se presenti in cache",
+        ),
     ):
         params = resolve_run_context(
             config,
@@ -672,7 +677,12 @@ def _make_step_cmd(step: str):
             from toolkit.domain.support import ensure_external_supports
 
             try:
-                ensure_external_supports(cfg, smoke=params.sampling_active, logger=logger)
+                ensure_external_supports(
+                    cfg,
+                    refresh=refresh_support,
+                    smoke=params.sampling_active,
+                    logger=logger,
+                )
             except Exception as exc:
                 logger.error("Support external cache failed: %s", exc)
                 raise typer.Exit(code=1) from exc

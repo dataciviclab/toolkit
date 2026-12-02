@@ -14,6 +14,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 from lab_connectors.duckdb import safe_connect
 from lab_connectors.http import HttpClient
@@ -155,24 +156,34 @@ def _materialize_external_url(
         not isinstance(previous_bytes, int) or target.stat().st_size == previous_bytes
     )
     if not refresh and file_ok and size_ok and fingerprints_match(previous_probe, probe):
-        write_json_atomic(
-            state_path,
-            build_state(
-                status="unchanged",
-                basis="probe",
-                origin=url,
-                content_sha256=previous.get("content_sha256"),
-                content_bytes=previous_bytes if isinstance(previous_bytes, int) else None,
-                files=[{"file": target.name}],
-                probe=probe,
-                source_hash=str(previous.get("source_hash") or _source_hash_for_url(entry, url)),
-            ),
-        )
-        return target, True
+        expected_sha = previous.get("content_sha256")
+        if isinstance(expected_sha, str) and _sha256_file(target) != expected_sha:
+            # File corrotto con la stessa size: i validatori della fonte non lo
+            # vedono, il checksum locale sì.
+            logger.warning("  external %s: cache corrotta (%s), riscarico", name, target.name)
+        else:
+            write_json_atomic(
+                state_path,
+                build_state(
+                    status="unchanged",
+                    basis="probe",
+                    origin=url,
+                    content_sha256=expected_sha,
+                    content_bytes=previous_bytes if isinstance(previous_bytes, int) else None,
+                    files=[{"file": target.name}],
+                    probe=probe,
+                    source_hash=str(
+                        previous.get("source_hash") or _source_hash_for_url(entry, url)
+                    ),
+                ),
+            )
+            return target, True
 
     logger.info("  external %s: HEAD %s", name, "ok" if probe else "assente")
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.tmp")
+    # Nome unico: due run concorrenti nella stessa cache non devono
+    # sovrascriversi il tmp (poi replace è atomico sul target).
+    tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
     sha256, size = _download_to_file(url, tmp)
     tmp.replace(target)
     write_json_atomic(
@@ -189,6 +200,15 @@ def _materialize_external_url(
         ),
     )
     return target, False
+
+
+def _sha256_file(path: Path) -> str:
+    """sha256 locale del file (streaming), per validare la cache al riuso."""
+    hasher = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def _response_chunks(response: Any) -> Any:

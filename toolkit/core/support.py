@@ -351,6 +351,11 @@ def _resolve_external_entry(
             "dataset": None,
             "years": years,
             "years_resolved": [{"year": y, "path": p} for y, p in zip(years, resolved)],
+            # `remote_outputs` è la provenienza (URL), `outputs`/`clean` sono il
+            # path di lettura: con la cache locale puntano al file, altrimenti
+            # all'URL. Tenerli separati evita che il metadata del clean
+            # pubblichi un path assoluto locale al posto dell'URL della fonte.
+            "remote_outputs": urls,
             "outputs": resolved,
             "existing_outputs": resolved,
             "all_outputs_exist": True,
@@ -370,6 +375,7 @@ def _resolve_external_entry(
         "dataset": None,
         "years": years,
         "years_resolved": [],
+        "remote_outputs": urls,
         "outputs": resolved,
         "existing_outputs": resolved,
         "all_outputs_exist": True,

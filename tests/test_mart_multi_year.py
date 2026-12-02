@@ -66,6 +66,13 @@ def test_mart_multi_year_on_project_example(project_example: Path) -> None:
     assert any(t.get("name") == "clean_union" for t in tables), "clean_union missing from metadata"
     assert any(t.get("years") == [2022, 2023] for t in tables), "years missing from metadata"
 
+    # Provenienza: il sidecar a livello dataset elenca i clean che ha letto,
+    # altrimenti la catena non può risalire al produttore.
+    inputs = metadata.get("inputs") or []
+    assert len(inputs) == 2, f"attesi 2 clean input (2022, 2023), trovati {len(inputs)}"
+    assert all(entry.get("sha256") for entry in inputs), "ogni input deve avere sha256"
+    assert all(entry["file"].endswith("_clean.parquet") for entry in inputs)
+
 
 def _add_multi_year_table(project_example: Path) -> None:
     """Aggiunge a project_example la tabella multi-year ``clean_union``."""

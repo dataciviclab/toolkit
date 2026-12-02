@@ -189,6 +189,20 @@ def test_source_urls_vuoti_sono_un_buco():
     assert any("source_urls" in item for item in chain.missing)
 
 
+def test_input_esterno_senza_sha_dichiara_l_integrita_non_verificata():
+    """Un support external è un URL: non c'è un contenuto locale da hashare."""
+    meta = _clean_meta()
+    meta["inputs"] = [
+        {
+            "file": "src_esterno",
+            "origin": "https://storage.googleapis.com/dataciviclab-clean/x/2024/x.parquet",
+        }
+    ]
+    chain = build_chain(slug="ds", layer="clean", year=2024, metadata=meta, pipeline_run=_run())
+    assert chain.completeness == PARTIAL
+    assert any("input esterni" in item and "non verificata" in item for item in chain.missing)
+
+
 def test_input_senza_sha256_e_un_buco():
     meta = _clean_meta()
     meta["inputs"] = [{"file": "x.csv"}]
@@ -313,6 +327,76 @@ def test_compose_multi_input_dichiara_che_segue_solo_il_primo():
     )
     assert chain.completeness == PARTIAL
     assert any("2 input clean" in item and "seguito solo" in item for item in chain.missing)
+
+
+def test_mart_non_chiede_la_fonte_ai_propri_input():
+    """Un mart legge parquet clean: la fonte è dell'anello a monte, non sua."""
+    chain = build_chain(
+        slug="ispra_rs_export",
+        layer="mart",
+        year=2024,
+        metadata=_mart_meta_linked(),
+        pipeline_run=None,
+        parent=_clean_parent(SHA_CLEAN_IN),
+    )
+    assert chain.completeness == FULL
+    assert chain.missing == ()
+
+
+def test_mart_con_parent_parziale_non_e_completo():
+    """La catena è completa solo se lo sono tutti gli anelli."""
+    partial_parent = build_chain(
+        slug="ispra_rs_export",
+        layer="clean",
+        year=2024,
+        metadata={
+            "config_hash": "cfg",
+            "inputs": [{"file": "raw.csv", "sha256": SHA_RAW}],
+            "outputs": [{"file": "ispra_rs_export_2024_clean.parquet", "sha256": SHA_CLEAN_IN}],
+        },
+        pipeline_run=None,
+    )
+    assert partial_parent.completeness == PARTIAL
+
+    chain = build_chain(
+        slug="ispra_rs_export",
+        layer="mart",
+        year=2024,
+        metadata=_mart_meta_linked(),
+        pipeline_run=None,
+        parent=partial_parent,
+    )
+    assert chain.completeness == PARTIAL
+    assert any("anello a monte incompleto" in item for item in chain.missing)
+
+
+def test_mart_multi_anno_dichiara_gli_input_non_seguiti():
+    """Il marcatore è il layer nel sidecar, non `year is None`."""
+    meta = _mart_meta_linked()
+    meta.pop("year", None)
+    meta["layer"] = "mart_multi_year"
+    meta["years"] = [2023, 2024]
+    meta["inputs"] = [
+        {"file": "ispra_rs_export_2023_clean.parquet", "sha256": "d" * 64},
+        {"file": "ispra_rs_export_2024_clean.parquet", "sha256": SHA_CLEAN_IN},
+    ]
+    for year in (None, 2024):
+        chain = build_chain(
+            slug="ispra_rs_export", layer="mart", year=year, metadata=meta, pipeline_run=None
+        )
+        assert chain.completeness == PARTIAL
+        assert any("mart multi-anno: 2 input clean non seguiti" == item for item in chain.missing)
+
+
+def test_mart_con_input_non_clean_dichiara_il_limite():
+    """`source_layer: mart`: gli input non sono clean, quindi non c'è parent."""
+    meta = _mart_meta_linked()
+    meta["inputs"] = [{"file": "altro_mart_2024.parquet", "sha256": "e" * 64}]
+    chain = build_chain(
+        slug="ispra_rs_export", layer="mart", year=2024, metadata=meta, pipeline_run=None
+    )
+    assert chain.completeness == PARTIAL
+    assert any("non clean non seguiti" in item for item in chain.missing)
 
 
 def test_mart_senza_input_clean_non_dichiara_nulla():

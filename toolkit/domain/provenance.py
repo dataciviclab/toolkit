@@ -24,10 +24,13 @@ Zero I/O: riceve i sidecar già letti; il fetch vive nel layer CLI.
 Limiti dichiarati, non silenziosi:
 
 - si segue **un** anello clean: un compose con più input clean elenca gli
-  altri in ``missing`` invece di risolverli;
-- il sidecar flat ``{slug}/metadata.json`` dei repo per-dataset non è risolto
-  in remoto (il contratto di path è per-anno e la sync CI copia solo i parquet
-  flat); in locale il fallback esiste.
+  altri in ``missing`` invece di risolverli; un mart multi-anno non segue
+  alcun parent e lo dichiara;
+- gli input che non sono parquet clean (``source_layer: mart``) non vengono
+  seguiti e sono dichiarati;
+- il sidecar flat è risolto in remoto, ma il sync ``per-dataset`` non lo
+  pubblica (copia solo i ``*.parquet`` flat): oggi nessun repo che usa quel
+  sync produce un mart multi-anno.
 """
 
 from __future__ import annotations
@@ -110,6 +113,7 @@ def _missing_fields(
     metadata: Mapping[str, Any],
     run: Mapping[str, Any] | None,
     *,
+    layer: str,
     inputs: tuple[FileRef, ...],
     outputs: tuple[FileRef, ...],
 ) -> list[str]:
@@ -121,21 +125,33 @@ def _missing_fields(
     elif any(ref.sha256 is None for ref in outputs):
         missing.append("sha256 dell'output")
 
-    without_sha = [ref.file for ref in inputs if ref.sha256 is None]
-    if without_sha:
-        missing.append(f"sha256 di {len(without_sha)} input ({', '.join(without_sha[:3])})")
+    # Un input esterno (URL) non è scaricato: non c'è un contenuto locale da
+    # hashare. Dirlo come "sha256 mancante" è vero ma opaco; il punto è che
+    # l'integrità non è verificabile senza fetch.
+    without_sha = [ref for ref in inputs if ref.sha256 is None]
+    external = [ref.file for ref in without_sha if ref.origin]
+    local = [ref.file for ref in without_sha if not ref.origin]
+    if external:
+        missing.append(
+            f"sha256 di {len(external)} input esterni (URL non scaricati: integrità non verificata)"
+        )
+    if local:
+        missing.append(f"sha256 di {len(local)} input ({', '.join(local[:3])})")
 
     if not metadata.get("config_hash"):
         missing.append("config_hash")
 
     has_origin = any(ref.origin for ref in inputs)
+    # L'URL della fonte si può pretendere solo dal clean, che legge il raw.
+    # Un mart legge parquet clean e la fonte la eredita dall'anello a monte.
+    needs_source = layer == "clean"
 
     # Il run record è un dettaglio utile, non una condizione: se l'URL della
     # fonte viaggia già negli input, la catena si chiude dal solo sidecar.
     # Oggi nessun repo corrente pubblica `pipeline_run.json` (la sync copre
     # solo clean/ e mart/), quindi pretenderlo renderebbe tutto "partial".
     if run is None:
-        if not has_origin:
+        if needs_source and not has_origin:
             missing.append("source_urls (origin assente negli input e run record non pubblicato)")
         return missing
 
@@ -146,7 +162,7 @@ def _missing_fields(
     elif run_run_id and str(meta_run_id) != str(run_run_id):
         missing.append(f"run_id incoerente: metadata {meta_run_id} ≠ pipeline_run {run_run_id}")
 
-    if not run.get("source_urls") and not has_origin:
+    if needs_source and not run.get("source_urls") and not has_origin:
         missing.append("source_urls")
 
     return missing
@@ -187,20 +203,30 @@ def build_chain(
 
     inputs = _file_refs(metadata.get("inputs"))
     outputs = _file_refs(metadata.get("outputs"))
-    missing = _missing_fields(metadata, pipeline_run, inputs=inputs, outputs=outputs)
+    missing = _missing_fields(metadata, pipeline_run, layer=layer, inputs=inputs, outputs=outputs)
 
     # Un mart nasce da un clean: se ne dichiara uno e non lo seguiamo, la
     # catena NON è completa. Senza questa regola un compose con parent non
     # risolto (o con più input clean di quanti ne seguiamo) risultava `full`.
     if layer == "mart":
         clean_inputs = [ref.file for ref in inputs if parse_clean_filename(ref.file)]
-        if clean_inputs and parent is None:
+        # Il marcatore è il layer scritto nel sidecar, non `year is None`:
+        # un chiamante può passare un sidecar per-anno senza anno.
+        is_multi_year = str(metadata.get("layer") or "") == "mart_multi_year"
+        if is_multi_year and clean_inputs:
+            # Sidecar flat: artefatto a livello dataset, più anni in un colpo.
+            missing.append(f"mart multi-anno: {len(clean_inputs)} input clean non seguiti")
+        elif clean_inputs and parent is None:
             missing.append("clean di origine non risolto: " + ", ".join(clean_inputs))
         elif len(clean_inputs) > 1:
             missing.append(
                 f"compose con {len(clean_inputs)} input clean: "
                 f"seguito solo {parent.slug if parent else '—'}"
             )
+        elif inputs and not clean_inputs:
+            # Es. `source_layer: mart`: gli input esistono ma non sono clean,
+            # quindi non c'è un anello da seguire con le regole attuali.
+            missing.append(f"{len(inputs)} input non clean non seguiti (source_layer non clean)")
 
     parent_link_ok: bool | None = None
     if parent is not None:
@@ -212,6 +238,10 @@ def build_chain(
             parent_link_ok = bool(declared & published)
             if not parent_link_ok:
                 missing.append("sha256 del clean dichiarato ≠ clean pubblicato")
+        # Una catena è completa solo se lo sono tutti i suoi anelli: un clean
+        # a monte senza fonte rende incompleta anche la catena del mart.
+        if parent.completeness != FULL:
+            missing.append(f"anello a monte incompleto: {parent.slug} ({parent.completeness})")
 
     completeness = PARTIAL if missing else FULL
 

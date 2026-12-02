@@ -41,11 +41,16 @@ SOURCES = ("remote", "local")
 
 @dataclass(frozen=True)
 class Sidecars:
-    """I due file che accompagnano un artefatto, già letti."""
+    """I due file che accompagnano un artefatto, già letti.
+
+    ``dataset_level`` marca il sidecar *flat* (``{slug}/metadata.json``): è un
+    artefatto a livello dataset (mart multi-anno), non di un singolo anno.
+    """
 
     metadata: dict[str, Any] | None
     run: dict[str, Any] | None
     where: str
+    dataset_level: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -63,16 +68,20 @@ def _local_sidecars(cfg, slug: str, year: int, layer: str) -> Sidecars:
     root = Path(cfg.root)
     year_dir = layer_year_dir(cfg.root, layer, slug, year)
     meta_path = year_dir / "metadata.json"
+    dataset_level = False
     if not meta_path.is_file() and layer == "mart":
         # Mart multi-anno: il metadata vive un livello sopra, senza anno.
-        meta_path = root / "data" / "mart" / slug / "metadata.json"
+        flat_path = root / "data" / "mart" / slug / "metadata.json"
+        if flat_path.is_file():
+            meta_path = flat_path
+            dataset_level = True
 
     metadata = _read_json_file(meta_path)
     run = None
     run_id = (metadata or {}).get("run_id")
-    if run_id:
+    if run_id and not dataset_level:
         run = _read_json_file(root / "data" / "_runs" / slug / str(year) / f"{run_id}.json")
-    return Sidecars(metadata=metadata, run=run, where=str(meta_path))
+    return Sidecars(metadata=metadata, run=run, where=str(meta_path), dataset_level=dataset_level)
 
 
 # ---------------------------------------------------------------------------
@@ -101,12 +110,23 @@ def _fetch_json(client: HttpClient, url: str) -> dict[str, Any] | None:
 def _remote_sidecars(client: HttpClient, prefix: str, slug: str, year: int, layer: str) -> Sidecars:
     bucket = "clean" if layer == "clean" else "mart"
     meta_url = https_url(bucket, "metadata_json", prefix=prefix, slug=slug, year=year)
-    run_url = https_url(bucket, "pipeline_run", prefix=prefix, slug=slug, year=year)
-    return Sidecars(
-        metadata=_fetch_json(client, meta_url),
-        run=_fetch_json(client, run_url),
-        where=meta_url,
-    )
+    metadata = _fetch_json(client, meta_url)
+    dataset_level = False
+
+    # Fallback flat: il mart multi-anno pubblica un solo sidecar a livello
+    # dataset ({slug}/metadata.json), non uno per anno.
+    if metadata is None and layer == "mart":
+        flat_url = https_url(bucket, "metadata_json_flat", prefix=prefix, slug=slug)
+        metadata = _fetch_json(client, flat_url)
+        if metadata is not None:
+            meta_url, dataset_level = flat_url, True
+
+    run = None
+    if metadata is not None and not dataset_level:
+        run = _fetch_json(
+            client, https_url(bucket, "pipeline_run", prefix=prefix, slug=slug, year=year)
+        )
+    return Sidecars(metadata=metadata, run=run, where=meta_url, dataset_level=dataset_level)
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +252,11 @@ def provenance(
             typer.echo(f"metadata.json non trovato ({source}): {here.where}", err=True)
             raise typer.Exit(code=1)
 
-        found = _load_parent(load, here.metadata, yr) if layer == "mart" else None
+        found = (
+            _load_parent(load, here.metadata, yr)
+            if layer == "mart" and not here.dataset_level
+            else None
+        )
         parent_sides = found[1] if found else None
         parent = None
         if found is not None and found[1].metadata is not None:
@@ -247,7 +271,7 @@ def provenance(
         chain = build_chain(
             slug=slug,
             layer=layer,
-            year=yr,
+            year=None if here.dataset_level else yr,
             metadata=here.metadata,
             pipeline_run=here.run,
             parent=parent,
@@ -267,6 +291,8 @@ def provenance(
         typer.echo("")
         typer.echo(f"sorgente:     {source}")
         typer.echo(f"metadata:     {here.where}")
+        if here.dataset_level:
+            typer.echo("livello:      dataset (mart multi-anno, nessun anno singolo)")
         if here.run is None:
             typer.echo("run record:   non disponibile")
     finally:

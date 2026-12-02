@@ -1003,13 +1003,16 @@ def _run_pipeline(
                 break
 
             if not dry_flag:
+                required_layers: tuple[str, ...]
                 if is_mart_only:
-                    all_passed = bool(ctx.validations.get("mart", {}).get("passed", False))
+                    required_layers = ("mart",)
+                elif cfg.raw_disabled:
+                    required_layers = ("clean", "mart")
                 else:
-                    all_passed = all(
-                        ctx.validations.get(layer, {}).get("passed", False)
-                        for layer in ("raw", "clean", "mart")
-                    )
+                    required_layers = ("raw", "clean", "mart")
+                all_passed = all(
+                    ctx.validations.get(layer, {}).get("passed", False) for layer in required_layers
+                )
                 results["steps"][str(year)] = {
                     "run": "ok",
                     "validate": "passed" if all_passed else "failed",

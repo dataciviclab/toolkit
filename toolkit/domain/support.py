@@ -191,6 +191,20 @@ def _materialize_external_url(
     return target, False
 
 
+def _response_chunks(response: Any) -> Any:
+    """Chunk del body quando il client li espone, altrimenti il body intero.
+
+    ``ResponseLike`` (lab-connectors) non dichiara ``iter_content`` anche se
+    sia ``requests.Response`` sia il fallback minimo lo espongono. Il
+    ``getattr`` evita di dipendere dal protocollo: senza streaming si legge
+    ``.content`` (raro, solo per risposte già in memoria).
+    """
+    iter_content = getattr(response, "iter_content", None)
+    if callable(iter_content):
+        return iter_content(chunk_size=1 << 20)
+    return [response.content]
+
+
 def _download_to_file(url: str, target: Path) -> tuple[str, int]:
     """Scarica ``url`` a chunk in ``target``. Ritorna ``(sha256, bytes)``.
 
@@ -208,7 +222,7 @@ def _download_to_file(url: str, target: Path) -> tuple[str, int]:
     size = 0
     try:
         with target.open("wb") as fh:
-            for chunk in response.iter_content(chunk_size=1 << 20):
+            for chunk in _response_chunks(response):
                 if not chunk:
                     continue
                 data = chunk.encode("utf-8") if isinstance(chunk, str) else chunk

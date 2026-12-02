@@ -187,7 +187,8 @@ def _fetch_dbnomics(stype: str, client: dict, formatted_args: dict) -> tuple[byt
         page_size=page_size,
         max_pages=max_pages,
     )
-    return content, dataset
+    # L'id del dataset non è un locator: l'URL sì, e il plugin sa comporla.
+    return content, src.resolve_url(dataset, provider=provider)
 
 
 def _fetch_http_file(stype: str, client: dict, formatted_args: dict) -> tuple[bytes, str]:

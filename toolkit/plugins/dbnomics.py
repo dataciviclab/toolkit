@@ -125,6 +125,16 @@ class DbnomicsSource:
             return p, d
         return (provider or DEFAULT_PROVIDER).strip() or DEFAULT_PROVIDER, dataset
 
+    def resolve_url(self, dataset: str, provider: str = DEFAULT_PROVIDER) -> str:
+        """URL della serie come la chiama ``fetch`` (``/series/{provider}/{dataset}``).
+
+        Serve alla provenienza: l'origine di una fonte dbnomics è un URL, non
+        l'id del dataset. ``_get_json`` compone esattamente questo path, quindi
+        la funzione è la fonte unica del formato.
+        """
+        provider_id, dataset_id = self._split_dataset(dataset, provider)
+        return f"{self.base_url}/series/{provider_id}/{dataset_id}"
+
     def _serialize_dimensions(self, dimensions: dict[str, Any] | None) -> str:
         if not dimensions:
             return ""

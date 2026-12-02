@@ -154,6 +154,10 @@ def _source_origins(raw_dir: Path) -> dict[str, str]:
     Il raw conosce l'URL effettivo (``inputs[].origin``, scritto dal fetch);
     il clean deve propagarlo, altrimenti la catena pubblicata si ferma al
     checksum e non dice da dove arrivano i byte.
+
+    Solo URL ``http(s)``: per le fonti locali il raw scrive un path assoluto,
+    che nel metadata pubblicato rompe la portabilità e non è un'origine
+    citabile. In quel caso l'input resta con il suo sha256, senza ``origin``.
     """
     meta = read_layer_metadata(raw_dir)
     origins: dict[str, str] = {}
@@ -162,7 +166,7 @@ def _source_origins(raw_dir: Path) -> dict[str, str]:
             continue
         name = entry.get("file")
         origin = entry.get("origin")
-        if name and origin:
+        if name and origin and str(origin).startswith(("http://", "https://")):
             origins[str(name)] = str(origin)
     return origins
 

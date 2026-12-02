@@ -78,6 +78,24 @@ def test_source_origins_legge_il_metadata_del_raw(tmp_path):
     assert _source_origins(raw_dir) == {"a.csv": "https://esempio.gov.it/a.csv"}
 
 
+def test_source_origins_ignora_path_locali(tmp_path):
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "layer": "raw",
+                "inputs": [
+                    {"file": "a.csv", "sha256": "x", "origin": str(tmp_path / "a.csv")},
+                    {"file": "b.csv", "sha256": "y", "origin": "https://esempio.gov.it/b.csv"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _source_origins(raw_dir) == {"b.csv": "https://esempio.gov.it/b.csv"}
+
+
 def test_source_origins_su_raw_senza_metadata_e_vuoto(tmp_path):
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()

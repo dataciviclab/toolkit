@@ -91,18 +91,18 @@
         },
         "source_id": {
           "type": "string",
-          "description": "source_id corrispondente in source-observatory/sources_registry.yaml"
+          "description": "Campo strutturale: derivato dal dataset.yml (source_id), non sovrascritto dal registry precedente. Corrisponde a source-observatory/sources_registry.yaml."
         },
         "tags": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Tag semantici per categorizzazione e raggruppamento batch"
+          "description": "Campo strutturale: tag semantici derivati dal dataset.yml, non sovrascritti dal registry precedente."
         },
         "category": {
           "type": "string",
-          "description": "Categoria principale del dataset (es. sanità, energia, finanza)"
+          "description": "Campo strutturale: categoria derivata dal dataset.yml, non sovrascritta dal registry precedente."
         },
         "period": {
           "type": "object",

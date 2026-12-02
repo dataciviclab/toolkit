@@ -20,6 +20,14 @@ input **è** il grafo e non serve un indice per risalire la catena.
 
 Questo modulo ricompone i frammenti e dichiara esplicitamente cosa manca.
 Zero I/O: riceve i sidecar già letti; il fetch vive nel layer CLI.
+
+Limiti dichiarati, non silenziosi:
+
+- si segue **un** anello clean: un compose con più input clean elenca gli
+  altri in ``missing`` invece di risolverli;
+- il sidecar flat ``{slug}/metadata.json`` dei repo per-dataset non è risolto
+  in remoto (il contratto di path è per-anno e la sync CI copia solo i parquet
+  flat); in locale il fallback esiste.
 """
 
 from __future__ import annotations
@@ -180,7 +188,19 @@ def build_chain(
     inputs = _file_refs(metadata.get("inputs"))
     outputs = _file_refs(metadata.get("outputs"))
     missing = _missing_fields(metadata, pipeline_run, inputs=inputs, outputs=outputs)
-    completeness = PARTIAL if missing else FULL
+
+    # Un mart nasce da un clean: se ne dichiara uno e non lo seguiamo, la
+    # catena NON è completa. Senza questa regola un compose con parent non
+    # risolto (o con più input clean di quanti ne seguiamo) risultava `full`.
+    if layer == "mart":
+        clean_inputs = [ref.file for ref in inputs if parse_clean_filename(ref.file)]
+        if clean_inputs and parent is None:
+            missing.append("clean di origine non risolto: " + ", ".join(clean_inputs))
+        elif len(clean_inputs) > 1:
+            missing.append(
+                f"compose con {len(clean_inputs)} input clean: "
+                f"seguito solo {parent.slug if parent else '—'}"
+            )
 
     parent_link_ok: bool | None = None
     if parent is not None:
@@ -192,7 +212,8 @@ def build_chain(
             parent_link_ok = bool(declared & published)
             if not parent_link_ok:
                 missing.append("sha256 del clean dichiarato ≠ clean pubblicato")
-                completeness = PARTIAL
+
+    completeness = PARTIAL if missing else FULL
 
     run = pipeline_run or {}
     # Le fonti si leggono dall'input (origin) e, solo se il run è **collegato**,

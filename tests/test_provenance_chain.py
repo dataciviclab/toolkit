@@ -260,6 +260,73 @@ def test_ponte_mart_clean_con_sha256_divergente_rende_la_catena_parziale():
 
 
 # ---------------------------------------------------------------------------
+# ciò che non seguiamo va dichiarato
+# ---------------------------------------------------------------------------
+
+
+def _mart_meta_linked() -> dict:
+    meta = _mart_meta()
+    meta["run_id"] = "20260605T210856Z_d89e2244"
+    return meta
+
+
+def test_mart_senza_parent_dichiara_il_clean_non_risolto():
+    """Un mart nasce da un clean: se non lo seguiamo, non è `full`."""
+    chain = build_chain(
+        slug="ispra_rs_export",
+        layer="mart",
+        year=2024,
+        metadata=_mart_meta_linked(),
+        pipeline_run=_run(),
+        parent=None,
+    )
+    assert chain.completeness == PARTIAL
+    assert any("clean di origine non risolto" in item for item in chain.missing)
+
+
+def test_mart_con_parent_risolto_resta_completo():
+    chain = build_chain(
+        slug="ispra_rs_export",
+        layer="mart",
+        year=2024,
+        metadata=_mart_meta_linked(),
+        pipeline_run=_run(),
+        parent=_clean_parent(SHA_CLEAN_IN),
+    )
+    assert chain.completeness == FULL
+    assert chain.missing == ()
+
+
+def test_compose_multi_input_dichiara_che_segue_solo_il_primo():
+    meta = _mart_meta_linked()
+    meta["inputs"] = [
+        {"file": "ispra_rs_export_2024_clean.parquet", "sha256": SHA_CLEAN_IN, "bytes": 3021},
+        {"file": "altra_fonte_2024_clean.parquet", "sha256": "d" * 64, "bytes": 10},
+    ]
+    chain = build_chain(
+        slug="ispra_rs_export",
+        layer="mart",
+        year=2024,
+        metadata=meta,
+        pipeline_run=_run(),
+        parent=_clean_parent(SHA_CLEAN_IN),
+    )
+    assert chain.completeness == PARTIAL
+    assert any("2 input clean" in item and "seguito solo" in item for item in chain.missing)
+
+
+def test_mart_senza_input_clean_non_dichiara_nulla():
+    """Mart senza clean a monte (es. da support): non c'è un padre da seguire."""
+    meta = _mart_meta_linked()
+    meta["inputs"] = []
+    chain = build_chain(
+        slug="ispra_rs_export", layer="mart", year=2024, metadata=meta, pipeline_run=_run()
+    )
+    assert chain.completeness == FULL
+    assert chain.missing == ()
+
+
+# ---------------------------------------------------------------------------
 # slug del produttore
 # ---------------------------------------------------------------------------
 

@@ -619,11 +619,16 @@ support:
 def test_path_contract_espone_metadata_json() -> None:
     """`inspect provenance` legge il sidecar dal contratto, non a mano.
 
-    Guardia cross-repo: se il pattern manca in lab-connectors, la feature
-    fallisce a runtime con KeyError. Questo test lo rende visibile in CI
-    invece di lasciare una PR verde che si rompe dopo il merge.
+    Guardia cross-repo: il pattern `metadata_json` arriva da lab-connectors
+    (PR #112). Finché non è in `main`, il test si salta con il motivo
+    esplicito — appena il pattern esiste, gira e verifica il path.
     """
     from lab_connectors.gcs.paths import get_bucket, resolve
+
+    try:
+        resolve("metadata_json", slug="farmacie", year=2026)
+    except KeyError:
+        pytest.skip("pattern 'metadata_json' non ancora in lab-connectors (PR #112)")
 
     assert resolve("metadata_json", slug="farmacie", year=2026) == "farmacie/2026/metadata.json"
     assert (

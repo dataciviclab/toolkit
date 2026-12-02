@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from toolkit.clean.run import _clean_metadata_payload, _source_origins
+
+pytestmark = pytest.mark.contract
 
 
 def _payload(tmp_path, *, run_id=None, origins=None):

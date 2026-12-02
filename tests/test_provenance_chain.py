@@ -17,6 +17,8 @@ from toolkit.domain.provenance import (
     parent_slug_from_clean,
 )
 
+pytestmark = pytest.mark.pure_unit
+
 SHA_OUT = "9cd7bbc43cae63b8c999718fc339fa8968471cafad224dbd517d1f6e1859f3a3"
 SHA_RAW = "8c43a1603fe949129c5fe70a1740bf4d153a853ad0959b426cced2ed61c88ce9"
 SHA_CLEAN_IN = "10c6bc70c207d0897097191a2894ac330c54ea6c908b729523d7e71a1b008af2"

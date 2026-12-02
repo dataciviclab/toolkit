@@ -99,3 +99,28 @@ def resolve_sql_path(sql_ref: str | Path, *, base_dir: Path | None) -> Path:
     if base_dir is None:
         return path
     return base_dir / path
+
+
+def parse_clean_filename(filename: str) -> tuple[str, int] | None:
+    """Estrae ``(slug, anno)`` da ``{slug}_{year}_clean.parquet``.
+
+    Convenzione unica del Lab per il parquet del layer clean. Unica fonte:
+    la usano il catalog resolver (discovery dei parquet locali) e il lettore
+    di provenienza (per risalire dal mart al clean di origine).
+
+    Returns:
+        ``(slug, year)`` oppure ``None`` se il nome non segue la convenzione
+        o l'anno non è di quattro cifre.
+    """
+    if not filename.endswith("_clean.parquet"):
+        return None
+    stem = filename[: -len(".parquet")]
+    if not stem.endswith("_clean"):
+        return None
+    prefix = stem[: -len("_clean")]
+    *slug_parts, year_str = prefix.rsplit("_", 1)
+    if not slug_parts or not slug_parts[0]:
+        return None
+    if year_str.isdigit() and len(year_str) == 4:
+        return ("_".join(slug_parts), int(year_str))
+    return None

@@ -144,6 +144,10 @@ def run_mart_multi_year(
 ) -> dict[str, Any]:
     """Run multi-year MART tables (tables with explicit ``years`` in config).
 
+    Nota provenienza: il mart multi-anno è un'operazione a livello dataset,
+    fuori da un ``RunContext`` per anno — non ha un run record proprio, quindi
+    il suo ``metadata.json`` non porta ``run_id``.
+
     Assorbe la funzionalita' dell'ex layer cross_year: ogni tabella
     con ``years`` viene eseguita una volta aggregando i parquet di
     tutti gli anni specificati.
@@ -450,6 +454,7 @@ def run_mart(
     support_cfg: list[dict[str, Any]] | None = None,
     source_id: str | None = None,
     smoke: bool = False,
+    run_id: str | None = None,
 ):
     mart_cfg = ensure_dict(mart_cfg)
     clean_cfg = ensure_dict(clean_cfg)
@@ -608,6 +613,8 @@ def run_mart(
     }
     if source_id:
         metadata_payload["source_id"] = source_id
+    if run_id:
+        metadata_payload["run_id"] = run_id
     metadata_path = write_metadata(
         mart_dir,
         metadata_payload,

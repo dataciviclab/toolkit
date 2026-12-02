@@ -24,7 +24,8 @@ Zero I/O: riceve i sidecar già letti; il fetch vive nel layer CLI.
 Limiti dichiarati, non silenziosi:
 
 - si segue **un** anello clean: un compose con più input clean elenca gli
-  altri in ``missing`` invece di risolverli;
+  altri in ``missing`` invece di risolverli; un mart multi-anno (sidecar
+  flat, ``year=None``) non segue alcun parent e lo dichiara;
 - il sidecar flat ``{slug}/metadata.json`` dei repo per-dataset non è risolto
   in remoto (il contratto di path è per-anno e la sync CI copia solo i parquet
   flat); in locale il fallback esiste.
@@ -194,7 +195,10 @@ def build_chain(
     # risolto (o con più input clean di quanti ne seguiamo) risultava `full`.
     if layer == "mart":
         clean_inputs = [ref.file for ref in inputs if parse_clean_filename(ref.file)]
-        if clean_inputs and parent is None:
+        if year is None and clean_inputs:
+            # Sidecar flat: artefatto a livello dataset, più anni in un colpo.
+            missing.append(f"mart multi-anno: {len(clean_inputs)} input clean non seguiti")
+        elif clean_inputs and parent is None:
             missing.append("clean di origine non risolto: " + ", ".join(clean_inputs))
         elif len(clean_inputs) > 1:
             missing.append(

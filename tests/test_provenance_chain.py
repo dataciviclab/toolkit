@@ -315,6 +315,23 @@ def test_compose_multi_input_dichiara_che_segue_solo_il_primo():
     assert any("2 input clean" in item and "seguito solo" in item for item in chain.missing)
 
 
+def test_mart_multi_anno_dichiara_gli_input_non_seguiti():
+    """Sidecar flat: anno assente, più clean in un colpo, nessun parent."""
+    meta = _mart_meta_linked()
+    meta.pop("year", None)
+    meta["layer"] = "mart_multi_year"
+    meta["years"] = [2023, 2024]
+    meta["inputs"] = [
+        {"file": "ispra_rs_export_2023_clean.parquet", "sha256": "d" * 64},
+        {"file": "ispra_rs_export_2024_clean.parquet", "sha256": SHA_CLEAN_IN},
+    ]
+    chain = build_chain(
+        slug="ispra_rs_export", layer="mart", year=None, metadata=meta, pipeline_run=None
+    )
+    assert chain.completeness == PARTIAL
+    assert any("mart multi-anno: 2 input clean non seguiti" == item for item in chain.missing)
+
+
 def test_mart_senza_input_clean_non_dichiara_nulla():
     """Mart senza clean a monte (es. da support): non c'è un padre da seguire."""
     meta = _mart_meta_linked()

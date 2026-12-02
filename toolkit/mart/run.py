@@ -186,6 +186,7 @@ def run_mart_multi_year(
     written: list[Path] = []
     executed: list[dict[str, Any]] = []
     total_rows = 0
+    input_files: set[Path] = set()
 
     with safe_connect() as con:
         for i, table in enumerate(multi_year_tables, start=1):
@@ -201,6 +202,7 @@ def run_mart_multi_year(
                 source_layer=table.get("source_layer", "clean"),
                 source_table=table.get("source_table"),
             )
+            input_files.update(files)
             bind_multi_year_view(con, files, source_layer=table.get("source_layer", "clean"))
 
             sql_path = resolve_sql_path(sql_rel, base_dir=base_dir)
@@ -260,6 +262,10 @@ def run_mart_multi_year(
         "years": dataset_years,
         "config_hash": config_hash_for_year(base_dir, dataset_years[0]) if dataset_years else None,
         "outputs": outputs,
+        # Gli input del mart multi-anno: ogni tabella legge N parquet clean
+        # (uno per anno). Senza questo elenco il sidecar a livello dataset non
+        # dice da dove viene, e la provenienza non può risalire al clean.
+        "inputs": [file_record(p) for p in sorted(input_files)],
         "output_paths": [serialize_metadata_path(p, root_dir) for p in written],
         "tables": executed,
         "validation": validation_result,

@@ -62,6 +62,7 @@ def _run_sql(
     logger=None,
     sample_rows: int | None = None,
     memory_limit: str | None = None,
+    bind_raw_input: bool = True,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """Execute clean SQL against raw inputs and export result to Parquet.
 
@@ -82,7 +83,9 @@ def _run_sql(
     duckdb_config = {"memory_limit": memory_limit} if memory_limit else None
     with safe_connect(config=duckdb_config) as con:
         _load_standard_macros(con, logger)
-        read_info = read_raw_to_relation(con, input_files, read_cfg, read_mode, logger)
+        read_info = read_raw_to_relation(
+            con, input_files, read_cfg, read_mode, logger, bind_raw_input=bind_raw_input
+        )
         if sample_rows is not None:
             # Strip trailing semicolons: clean.sql spesso termina con ;
             stripped = sql_query.rstrip().rstrip(";").rstrip()

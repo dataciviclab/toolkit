@@ -9,7 +9,7 @@ import duckdb
 from lab_connectors.duckdb import safe_connect
 
 from toolkit.core.constants import RAW_INPUT_VIEW, CLEAN_INPUT_VIEW
-from toolkit.clean.run import load_clean_sql
+from toolkit.clean.run import _reject_raw_input_reference, load_clean_sql
 from toolkit.clean.sql_execute import _load_standard_macros
 from toolkit.core.config import ensure_dict
 from toolkit.core.paths import resolve_sql_path as _resolve_mart_sql_path
@@ -247,6 +247,19 @@ def _build_clean_preview(
 
     # Schema noto (preview/profilo): nessuna invenzione. Un errore qui e' un
     # errore vero contro lo schema reale della fonte.
+    if cfg.raw_disabled:
+        # Compose senza RAW: niente `raw_input` sintetico. Il SQL deve leggere
+        # solo i support; se lo cita, fallisce qui col messaggio del runtime.
+        _reject_raw_input_reference(clean_sql)
+        try:
+            con.execute(_clean_preview_ddl(clean_sql))
+            return False
+        except Exception as exc:
+            if _is_missing_support_file(exc, dry_run=dry_run, support_paths=support_paths):
+                con.execute(_SUPPORT_PLACEHOLDER_DDL)
+                return True
+            raise ValueError(f"CLEAN SQL dry-run failed ({clean_sql_path}): {exc}") from exc
+
     if raw_schema:
         _create_placeholder_raw_input_with_columns(con, list(raw_schema), types=raw_schema)
         try:

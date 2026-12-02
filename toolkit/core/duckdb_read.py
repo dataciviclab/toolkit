@@ -526,7 +526,13 @@ def read_raw_to_relation(
     params: dict[str, Any] | None,
     mode: str,
     logger,
+    *,
+    bind_raw_input: bool = True,
 ) -> ReadInfo:
+    if not bind_raw_input:
+        # Compose senza RAW (raw.enabled=false): il CLEAN legge i support
+        # pubblicati, non c'è `raw_input` da creare.
+        return ReadInfo(source="none", params_used={})
     read_cfg = normalize_read_cfg(params)
     if not input_files:
         raise FileNotFoundError(

@@ -716,6 +716,11 @@ class RawConfig:
     sources: list[RawSourceConfig] = field(default_factory=list)
     output_policy: str = "versioned"
     extractor: dict | None = None
+    # Compose senza RAW: gli input sono i `support` (artefatti già pubblicati)
+    # e il CLEAN non legge `raw_input`. Esplicito, non inferito da
+    # `raw.sources` vuoto: un dataset con raw dimenticato deve continuare a
+    # fallire, non essere saltato in silenzio.
+    enabled: bool = True
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -726,6 +731,7 @@ class RawConfig:
         """
         result: dict[str, Any] = {
             "sources": [s.to_dict() for s in self.sources],
+            "enabled": self.enabled,
         }
         if self.output_policy != "versioned":
             result["output_policy"] = self.output_policy
@@ -742,12 +748,19 @@ class RawConfig:
             for i, s in enumerate(d.get("sources") or [])
             if isinstance(s, dict)
         ]
-        known = {"sources", "output_policy", "extractor"}
+        known = {"sources", "output_policy", "extractor", "enabled"}
         extra = {k: v for k, v in d.items() if k not in known}
+        enabled = parse_bool(d.get("enabled", True), "raw.enabled")
+        if not enabled and sources:
+            raise ValueError(
+                "raw.enabled=false e raw.sources presente: un compose senza RAW "
+                "dichiara gli input in `support:`, non in `raw.sources`."
+            )
         return RawConfig(
             sources=sources,
             output_policy=d.get("output_policy", "versioned"),
             extractor=d.get("extractor"),
+            enabled=enabled,
             extra=extra,
         )
 
@@ -806,6 +819,15 @@ class PipelineConfig:
     def is_mart_only(self) -> bool:
         """``True`` se il dataset ha solo configurazione MART (no CLEAN SQL)."""
         return not bool(self.clean.sql)
+
+    @property
+    def raw_disabled(self) -> bool:
+        """``True`` se il dataset dichiara ``raw.enabled: false`` (compose).
+
+        Il RAW non fa parte del piano: gli input sono i `support` e il CLEAN
+        non legge `raw_input`.
+        """
+        return not self.raw.enabled
 
     @property
     def has_multi_year_mart(self) -> bool:
@@ -1039,6 +1061,14 @@ def load_config(
     # Convert support entries to dict-like objects with attribute access
     support_objects = [_dict2ns(s) if isinstance(s, dict) else s for s in support]
 
+    raw_cfg = RawConfig.from_dict(data.get("raw"))
+    clean_cfg = CleanConfig.from_dict(data.get("clean"))
+    if not raw_cfg.enabled and not clean_cfg.sql:
+        raise ValueError(
+            "raw.enabled=false richiede clean.sql: il compose senza RAW "
+            "integra i `support` in un layer CLEAN, non salta direttamente al MART."
+        )
+
     return PipelineConfig(
         root=root,
         base_dir=base_dir,
@@ -1048,8 +1078,8 @@ def load_config(
         years=years,
         tags=ensure_str_list(dataset_block.get("tags", []), "dataset.tags"),
         category=dataset_block.get("category"),
-        raw=RawConfig.from_dict(data.get("raw")),
-        clean=CleanConfig.from_dict(data.get("clean")),
+        raw=raw_cfg,
+        clean=clean_cfg,
         mart=MartConfig.from_dict(data.get("mart")),
         support=support_objects,
         duckdb=DuckDBConfig.from_dict(data.get("duckdb")),

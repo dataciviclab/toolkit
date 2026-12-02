@@ -84,6 +84,11 @@ _CLEAN_CONTRACT: dict[str, Any] = {
             f"i file raw (CSV/parquet/Excel) con i parametri configurati "
             f"in clean.read."
         ),
+        "unless_raw_disabled": (
+            "Con raw.enabled: false (compose) raw_input NON esiste: il clean "
+            "legge gli artefatti pubblicati con {support.NAME.*} e un SQL che "
+            "cita raw_input fallisce con errore esplicito."
+        ),
         "also_available": [
             f"{RAW_INPUT_SOURCE_VIEW} (view intermedia con colonne raw)",
             f"{RAW_INPUT_DF_VIEW} (DataFrame pandas intermedio, reader normalizzato/Excel)",
@@ -188,7 +193,7 @@ _PIPELINE_CONTRACT: dict[str, Any] = {
     "layers": [
         {
             "name": "RAW",
-            "description": "Download file originale dalla fonte. Profilo: encoding, delim, decimal, colonne.",
+            "description": "Download file originale dalla fonte. Profilo: encoding, delim, decimal, colonne. Assente nei compose con raw.enabled: false.",
             "output": "CSV/parquet in data/raw/<dataset>/<anno>/",
             "validation": "inline nel run record (_runs/)",
         },
@@ -262,10 +267,13 @@ _CONFIG_QUICKREF: dict[str, Any] = {
     "required_top_level_fields": [
         "dataset.name (nome del dataset)",
         "dataset.years (lista anni, es: [2024])",
-        "raw.sources (almeno una fonte)",
+    ],
+    "conditional_fields": [
+        "raw.sources — obbligatorio, salvo raw.enabled: false (compose: gli input sono in support)",
     ],
     "common_optional_fields": [
         "clean.sql (path al file SQL di pulizia)",
+        "raw.enabled: false (compose senza RAW: input dai support, nessun raw_input nel clean)",
         "clean.read.delim (delimitatore CSV, default auto-detect)",
         "clean.read.encoding (encoding CSV, default utf-8, PA spesso cp1252)",
         "clean.read.decimal (separatore decimale, default '.'; usa ',' per italiano)",

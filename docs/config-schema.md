@@ -39,10 +39,38 @@ catalogazione; usato dai candidate per serie storiche (es. `ga-sentenze`:
 
 | Campo | Tipo | Default |
 |---|---|---|
+| `raw.enabled` | `bool` | `true` |
 | `raw.output_policy` | `overwrite \| versioned` | `versioned` |
 | `raw.extractor.type` | `identity \| unzip_all \| unzip_first \| unzip_first_csv` | `identity` |
 | `raw.extractor.args` | `object` | `{}` |
 | `raw.sources` | `list[RawSource]` | `[]` |
+
+`raw.enabled: false` = **compose senza RAW**. Gli input sono gli artefatti già
+pubblicati dichiarati in `support:`; il CLEAN non crea `raw_input` e un SQL che
+lo referenzia fallisce con un errore esplicito. Richiede `clean.sql` (il compose
+integra i support in un parquet locale, non salta direttamente al MART) e non
+ammette `raw.sources`. Non è un default implicito: un dataset con
+`raw.sources: []` dimenticato continua a fallire come prima.
+
+```yaml
+raw:
+  enabled: false
+clean:
+  sql: "sql/clean.sql"   # SELECT ... FROM read_parquet('{support.src.path}')
+support:
+  - name: "src"
+    type: external
+    repo: "open-politica"
+    slug: "persone"
+    layer: mart
+    table: "mart_persone"
+```
+
+Il CLEAN di un compose registra i `support` in `metadata.inputs` (`origin` per
+gli external, `sha256` per i file locali): `toolkit inspect provenance` mostra
+le fonti invece di fermarsi al clean con `inputs` vuoto. Gli external restano
+senza `sha256` finché non vengono materializzati in locale; con `clean.read`
+presente il toolkit avvisa che è ignorato (non c'è `raw_input` da leggere).
 
 `RawSource`:
 
@@ -401,6 +429,11 @@ non-`internal`** dichiarata in `mart.tables`: è la tabella-card del compose
 diventano `datasets[].columns`, con `role`/`semantic_type`; le altre tabelle
 restano raggiungibili da `mart_refs`. Conseguenza: lo staging va sempre marcato
 `internal: true`, altrimenti diventerebbe la fonte dello schema del dataset.
+
+L'altra forma di compose è `raw.enabled: false` + `clean.sql` (vedi sezione
+`raw`): in quel caso il CLEAN è un artefatto vero e il registry ne legge le
+colonne, quindi il dataset non è più "mart-only". Le due forme sono alternative;
+non esiste un default implicito tra le due.
 
 `MartValidate`:
 

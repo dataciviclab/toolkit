@@ -398,13 +398,28 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
             fail_on_row_drop_exceeded=False,
         )
     raw_dir = layer_year_dir(cfg.root, "raw", cfg.dataset, year)
-    promotion_result = validate_promotion(
-        raw_dir,
-        out_dir,
-        root=cfg.root,
-        transition=transition,
-        logger=logger,
-    )
+    if cfg.raw_disabled:
+        # Compose senza RAW: non esiste la transizione raw→clean. Restano
+        # schema, regole, min_rows e il controllo dei tipi.
+        promotion_result = ValidationResult(
+            ok=True,
+            errors=[],
+            warnings=[],
+            summary={
+                "raw_dir": None,
+                "clean_dir": str(out_dir),
+                "clean_row_count": result.summary.get("row_count"),
+                "skipped": "raw_disabled",
+            },
+        )
+    else:
+        promotion_result = validate_promotion(
+            raw_dir,
+            out_dir,
+            root=cfg.root,
+            transition=transition,
+            logger=logger,
+        )
     merged_errors = result.errors + promotion_result.errors
     merged_warnings = result.warnings + promotion_result.warnings
 

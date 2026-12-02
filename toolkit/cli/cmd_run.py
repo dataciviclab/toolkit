@@ -49,12 +49,16 @@ def _validation_runner(layer_name: str):
     raise ValueError(f"Unsupported validation layer: {layer_name}")
 
 
-def _planned_layers(step: str) -> list[str]:
+def _planned_layers(step: str, *, raw_disabled: bool = False) -> list[str]:
     if step == "all":
-        return ["raw", "clean", "mart"]
-    if step == "raw":
-        return ["raw"]
-    return [step]
+        layers = ["raw", "clean", "mart"]
+    elif step == "raw":
+        layers = ["raw"]
+    else:
+        layers = [step]
+    if raw_disabled:
+        layers = [layer for layer in layers if layer != "raw"]
+    return layers
 
 
 def _layers_from_start(layers: list[str], start_from_layer: str | None) -> list[str]:
@@ -67,8 +71,13 @@ def _layers_from_start(layers: list[str], start_from_layer: str | None) -> list[
 
 
 def _validate_execution_plan(cfg, step: str) -> list[str]:
-    layers = _planned_layers(step)
+    layers = _planned_layers(step, raw_disabled=cfg.raw_disabled)
 
+    if step == "raw" and cfg.raw_disabled:
+        raise ValueError(
+            "raw is disabled for this dataset (raw.enabled=false); "
+            "the compose reads its inputs from `support` in the CLEAN layer."
+        )
     if step == "all" and cfg.is_mart_only:
         raise ValueError(
             "run all is not supported for mart-only / compose-only configs; "
@@ -417,6 +426,7 @@ def run_year(
                 support_cfg=ensure_dict(cfg.support),
                 smoke=sampling_active,
                 raw_sources=raw_sources,
+                raw_enabled=cfg.raw.enabled,
                 memory_limit=cfg.duckdb.memory_limit if cfg.duckdb else None,
                 sample_mode=sample_mode,
                 fail_on_error=fail_on_error,
@@ -993,13 +1003,16 @@ def _run_pipeline(
                 break
 
             if not dry_flag:
+                required_layers: tuple[str, ...]
                 if is_mart_only:
-                    all_passed = bool(ctx.validations.get("mart", {}).get("passed", False))
+                    required_layers = ("mart",)
+                elif cfg.raw_disabled:
+                    required_layers = ("clean", "mart")
                 else:
-                    all_passed = all(
-                        ctx.validations.get(layer, {}).get("passed", False)
-                        for layer in ("raw", "clean", "mart")
-                    )
+                    required_layers = ("raw", "clean", "mart")
+                all_passed = all(
+                    ctx.validations.get(layer, {}).get("passed", False) for layer in required_layers
+                )
                 results["steps"][str(year)] = {
                     "run": "ok",
                     "validate": "passed" if all_passed else "failed",

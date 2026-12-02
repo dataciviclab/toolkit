@@ -24,11 +24,13 @@ Zero I/O: riceve i sidecar già letti; il fetch vive nel layer CLI.
 Limiti dichiarati, non silenziosi:
 
 - si segue **un** anello clean: un compose con più input clean elenca gli
-  altri in ``missing`` invece di risolverli; un mart multi-anno (sidecar
-  flat, ``year=None``) non segue alcun parent e lo dichiara;
-- il sidecar flat ``{slug}/metadata.json`` dei repo per-dataset non è risolto
-  in remoto (il contratto di path è per-anno e la sync CI copia solo i parquet
-  flat); in locale il fallback esiste.
+  altri in ``missing`` invece di risolverli; un mart multi-anno non segue
+  alcun parent e lo dichiara;
+- gli input che non sono parquet clean (``source_layer: mart``) non vengono
+  seguiti e sono dichiarati;
+- il sidecar flat è risolto in remoto, ma il sync ``per-dataset`` non lo
+  pubblica (copia solo i ``*.parquet`` flat): oggi nessun repo che usa quel
+  sync produce un mart multi-anno.
 """
 
 from __future__ import annotations
@@ -199,7 +201,10 @@ def build_chain(
     # risolto (o con più input clean di quanti ne seguiamo) risultava `full`.
     if layer == "mart":
         clean_inputs = [ref.file for ref in inputs if parse_clean_filename(ref.file)]
-        if year is None and clean_inputs:
+        # Il marcatore è il layer scritto nel sidecar, non `year is None`:
+        # un chiamante può passare un sidecar per-anno senza anno.
+        is_multi_year = str(metadata.get("layer") or "") == "mart_multi_year"
+        if is_multi_year and clean_inputs:
             # Sidecar flat: artefatto a livello dataset, più anni in un colpo.
             missing.append(f"mart multi-anno: {len(clean_inputs)} input clean non seguiti")
         elif clean_inputs and parent is None:
@@ -209,6 +214,10 @@ def build_chain(
                 f"compose con {len(clean_inputs)} input clean: "
                 f"seguito solo {parent.slug if parent else '—'}"
             )
+        elif inputs and not clean_inputs:
+            # Es. `source_layer: mart`: gli input esistono ma non sono clean,
+            # quindi non c'è un anello da seguire con le regole attuali.
+            missing.append(f"{len(inputs)} input non clean non seguiti (source_layer non clean)")
 
     parent_link_ok: bool | None = None
     if parent is not None:

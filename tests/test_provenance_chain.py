@@ -357,7 +357,7 @@ def test_mart_con_parent_parziale_non_e_completo():
 
 
 def test_mart_multi_anno_dichiara_gli_input_non_seguiti():
-    """Sidecar flat: anno assente, più clean in un colpo, nessun parent."""
+    """Il marcatore è il layer nel sidecar, non `year is None`."""
     meta = _mart_meta_linked()
     meta.pop("year", None)
     meta["layer"] = "mart_multi_year"
@@ -366,11 +366,23 @@ def test_mart_multi_anno_dichiara_gli_input_non_seguiti():
         {"file": "ispra_rs_export_2023_clean.parquet", "sha256": "d" * 64},
         {"file": "ispra_rs_export_2024_clean.parquet", "sha256": SHA_CLEAN_IN},
     ]
+    for year in (None, 2024):
+        chain = build_chain(
+            slug="ispra_rs_export", layer="mart", year=year, metadata=meta, pipeline_run=None
+        )
+        assert chain.completeness == PARTIAL
+        assert any("mart multi-anno: 2 input clean non seguiti" == item for item in chain.missing)
+
+
+def test_mart_con_input_non_clean_dichiara_il_limite():
+    """`source_layer: mart`: gli input non sono clean, quindi non c'è parent."""
+    meta = _mart_meta_linked()
+    meta["inputs"] = [{"file": "altro_mart_2024.parquet", "sha256": "e" * 64}]
     chain = build_chain(
-        slug="ispra_rs_export", layer="mart", year=None, metadata=meta, pipeline_run=None
+        slug="ispra_rs_export", layer="mart", year=2024, metadata=meta, pipeline_run=None
     )
     assert chain.completeness == PARTIAL
-    assert any("mart multi-anno: 2 input clean non seguiti" == item for item in chain.missing)
+    assert any("non clean non seguiti" in item for item in chain.missing)
 
 
 def test_mart_senza_input_clean_non_dichiara_nulla():

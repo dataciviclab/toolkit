@@ -1,6 +1,6 @@
 # ADR-006: Ingestione incrementale delle fonti stream — stato nel data plane
 
-**Status:** proposed (2026-11-03)
+**Status:** implemented — fase 1, append-only (2026-11) · fase 2 (stato nel data plane) aperta
 
 ## Contesto
 
@@ -102,5 +102,11 @@ Il contratto è stato implementato in due fasi. Fase 1 (append-only):
 
 ## Stato
 
-**proposed** — in attesa di conferma. Sblocca: migrazione `open-politica`
-(fonti stream), chiusura di `toolkit#72`.
+**implemented — fase 1, append-only (2026-11)** — PR #536 (commit `65a9aa5`):
+validazione in `toolkit/core/config.py`, runtime in `toolkit/raw/incremental.py`
+e `toolkit/raw/run.py`.
+
+**Fase 2 non implementata** — è ciò che chiude davvero la decisione: stato
+(watermark + baseline) nel data plane via GCS, dedup/upsert per chiavi con
+revisioni, `_state.json`. Tracciata come decisione aperta `DEC #22`; sblocca
+la migrazione di `open-politica` e la chiusura di `toolkit#72`.

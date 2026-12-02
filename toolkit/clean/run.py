@@ -12,6 +12,7 @@ from toolkit.core.metadata import (
     config_hash_for_year,
     file_record,
     merge_layer_manifest,
+    read_layer_metadata,
     write_metadata,
 )
 from toolkit.core.paths import (
@@ -147,6 +148,29 @@ def _select_clean_inputs(
     return input_files
 
 
+def _source_origins(raw_dir: Path) -> dict[str, str]:
+    """Mappa file raw → URL di origine, letto dal ``metadata.json`` del raw.
+
+    Il raw conosce l'URL effettivo (``inputs[].origin``, scritto dal fetch);
+    il clean deve propagarlo, altrimenti la catena pubblicata si ferma al
+    checksum e non dice da dove arrivano i byte.
+
+    Solo URL ``http(s)``: per le fonti locali il raw scrive un path assoluto,
+    che nel metadata pubblicato rompe la portabilità e non è un'origine
+    citabile. In quel caso l'input resta con il suo sha256, senza ``origin``.
+    """
+    meta = read_layer_metadata(raw_dir)
+    origins: dict[str, str] = {}
+    for entry in meta.get("inputs") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("file")
+        origin = entry.get("origin")
+        if name and origin and str(origin).startswith(("http://", "https://")):
+            origins[str(name)] = str(origin)
+    return origins
+
+
 def _clean_metadata_payload(
     *,
     dataset: str,
@@ -164,12 +188,16 @@ def _clean_metadata_payload(
     read_params_used: dict[str, Any],
     input_files: list[Path] | list[RawInputFile],
     outputs: list[dict[str, Any]],
+    run_id: str | None = None,
+    origins: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     # Estrai i path effettivi, supportando sia RawInputFile che Path
     if input_files and hasattr(input_files[0], "path"):
         file_paths: list[Path] = [f.path for f in input_files]  # type: ignore
     else:
         file_paths = input_files  # type: ignore
+
+    origins = origins or {}
 
     metadata_payload: dict[str, Any] = {
         "layer": "clean",
@@ -184,12 +212,19 @@ def _clean_metadata_payload(
         "read_source_used": read_source_used,
         "read_params_used": read_params_used,
         "config_hash": config_hash_for_year(base_dir, year),
-        "inputs": [file_record(p) for p in file_paths],
+        # `origin` è l'URL effettivo della fonte, già noto al raw. Senza,
+        # il clean pubblicato perde il primo anello della catena: si
+        # conoscono gli sha256 ma non da dove arrivano i byte.
+        "inputs": [file_record(p, origin=origins.get(p.name)) for p in file_paths],
         "outputs": outputs,
         "input_files": [p.name for p in file_paths],
     }
     if source_id:
         metadata_payload["source_id"] = source_id
+    # Ponte verso pipeline_run.json: senza run_id il sidecar del clean non si
+    # aggancia al suo run record, e la catena fonte→dato resta orfana.
+    if run_id:
+        metadata_payload["run_id"] = run_id
     return metadata_payload
 
 
@@ -208,6 +243,7 @@ def run_clean(
     smoke: bool = False,
     raw_sources: list[dict[str, Any]] | None = None,
     memory_limit: str | None = None,
+    run_id: str | None = None,
 ):
     clean_cfg = ensure_dict(clean_cfg)
     override = (clean_cfg.get("read_by_year") or {}).get(str(year))
@@ -298,6 +334,8 @@ def run_clean(
         read_params_used=read_params_used,
         input_files=rich_inputs,
         outputs=outputs,
+        run_id=run_id,
+        origins=_source_origins(raw_dir),
     )
     metadata_payload["output_profile"] = output_profile
     metadata_path = write_metadata(

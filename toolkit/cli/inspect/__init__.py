@@ -12,6 +12,7 @@ import typer
 def register(app: typer.Typer) -> None:
     """Register ``toolkit inspect`` e subcomandi."""
     from toolkit.cli.inspect.config_ops import config as _config
+    from toolkit.cli.inspect.provenance_ops import provenance as _provenance
     from toolkit.cli.inspect.summary_ops import summary as _summary
     from toolkit.cli.inspect.runs_ops import runs as _runs
 
@@ -91,6 +92,27 @@ def register(app: typer.Typer) -> None:
             year=year,
             run_id=run_id,
             limit=limit,
+            json_output=json_output,
+        )
+
+    @inspect_app.command("provenance")
+    def inspect_provenance(
+        config: str | None = typer.Option(
+            None, "--config", "-c", help="Path or slug to dataset.yml"
+        ),
+        year: int | None = typer.Option(None, "--year", "-y", help="Dataset year"),
+        layer: str = typer.Option("clean", "--layer", "-l", help="Layer: clean, mart"),
+        prefix: str = typer.Option("", "--prefix", help="Prefisso GCS del repo"),
+        source: str = typer.Option("remote", "--source", help="remote (GCS) o local (out/)"),
+        json_output: bool = typer.Option(False, "--json", help="Output JSON"),
+    ):
+        """Catena fonte → raw → clean → mart di un artefatto pubblicato."""
+        _provenance(
+            config=config,
+            year=year,
+            layer=layer,
+            prefix=prefix,
+            source=source,
             json_output=json_output,
         )
 

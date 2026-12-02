@@ -421,6 +421,7 @@ def run_year(
                 sample_mode=sample_mode,
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,
+                run_id=context.run_id,
             )
             validations.update(result["validations"])
             run_has_validation_warnings = run_has_validation_warnings or result["has_warnings"]
@@ -448,6 +449,7 @@ def run_year(
                 sample_mode=sample_mode,
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,
+                run_id=context.run_id,
             )
             validations.update(result["validations"])
             run_has_validation_warnings = run_has_validation_warnings or result["has_warnings"]

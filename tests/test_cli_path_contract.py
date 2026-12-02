@@ -614,3 +614,26 @@ support:
     assert sup_mart.exists(), f"support mart not found: {sup_mart}"
     # Nessun output del support in root/data/
     assert not (sup_root / "data" / "clean" / "lookup_ds" / "2022").exists()
+
+
+def test_path_contract_espone_metadata_json() -> None:
+    """`inspect provenance` legge il sidecar dal contratto, non a mano.
+
+    Guardia cross-repo: il pattern `metadata_json` arriva da lab-connectors
+    (PR #112). Finché non è in `main`, il test si salta con il motivo
+    esplicito — appena il pattern esiste, gira e verifica il path.
+    """
+    from lab_connectors.gcs.paths import get_bucket, resolve
+
+    try:
+        resolve("metadata_json", slug="farmacie", year=2026)
+    except KeyError:
+        pytest.skip("pattern 'metadata_json' non ancora in lab-connectors (PR #112)")
+
+    assert resolve("metadata_json", slug="farmacie", year=2026) == "farmacie/2026/metadata.json"
+    assert (
+        resolve("metadata_json", prefix="rifiuti-urbani/", slug="ispra_rs_export", year=2024)
+        == "rifiuti-urbani/ispra_rs_export/2024/metadata.json"
+    )
+    assert get_bucket("clean") == "dataciviclab-clean"
+    assert get_bucket("mart") == "dataciviclab-mart"

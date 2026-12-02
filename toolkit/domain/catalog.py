@@ -24,7 +24,7 @@ from lab_connectors.gcs.paths import CLEAN_BUCKET, MART_BUCKET
 
 from toolkit.core.duckdb_shape import parquet_preview
 from toolkit.core.io import read_json_or_none, read_yaml
-from toolkit.core.paths import WORKSPACE_ROOT
+from toolkit.core.paths import WORKSPACE_ROOT, parse_clean_filename as _parse_clean_filename
 
 # ---------------------------------------------------------------------------
 # Costanti
@@ -72,22 +72,6 @@ def _matches_layer(file: dict[str, Any], layer: str | None) -> bool:
 def _is_local(file: dict[str, Any]) -> bool:
     """True se il file e' locale (non su GCS)."""
     return file.get("_local", False) or file.get("bucket") == LOCAL_BUCKET
-
-
-def _parse_clean_filename(filename: str) -> tuple[str, int] | None:
-    """Estrae slug e anno da ``{slug}_{year}_clean.parquet``."""
-    if not filename.endswith("_clean.parquet"):
-        return None
-    stem = filename[: -len(".parquet")]
-    if not stem.endswith("_clean"):
-        return None
-    prefix = stem[: -len("_clean")]
-    *slug_parts, year_str = prefix.rsplit("_", 1)
-    if not slug_parts or not slug_parts[0]:
-        return None
-    if year_str.isdigit() and len(year_str) == 4:
-        return ("_".join(slug_parts), int(year_str))
-    return None
 
 
 def _find_latest_run_status(slug: str, runs_root: Path | None = None) -> str | None:

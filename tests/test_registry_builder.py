@@ -330,6 +330,74 @@ def test_clean_catalog_slims_editorial_entry_without_parquet(tmp_path: Path) -> 
     assert roles == {"anno": "dimension", "importo": "metric"}
 
 
+@pytest.mark.contract
+def test_preserved_entry_reconciles_structural_fields_with_manifest(tmp_path: Path) -> None:
+    """Anche l'entry preservata (no parquet locale) segue il manifest.
+
+    Regressione H15: il percorso `_slim_dataset_entry(old)` conservava
+    source_id/tags/category/period stale. Deve correggere i campi strutturali
+    e lasciare editoriali location/columns/last_run.
+    """
+    import shutil
+
+    layout = _make_repo(tmp_path, with_mart=False)
+    shutil.rmtree(layout.repo_root / "out" / "data" / "clean")
+    existing = {
+        "datasets": [
+            {
+                "slug": "my_dataset",
+                "name": "My Dataset",
+                "description": "Editoriale",
+                "source_id": "old_src",
+                "tags": ["old-tag"],
+                "category": "old-category",
+                "period": {"start": 1990, "end": 1991},
+                "columns": [{"name": "anno", "type": "INTEGER", "role": "metric"}],
+                "location": {"type": "gcs", "path": "gs://dataciviclab-clean/my_dataset/"},
+                "last_run": {"at": "2026-01-01", "year": 2025, "status": "SUCCESS"},
+            }
+        ]
+    }
+
+    catalog, errors = build_clean_catalog(layout, existing=existing)
+
+    assert errors["derive"] == [] and errors["validation"] == [], f"errori inattesi: {errors}"
+    ds = catalog["datasets"][0]
+    assert ds["source_id"] == "src1"
+    assert ds["tags"] == ["test"]
+    assert ds["category"] == "demo"
+    assert ds["period"] == {"start": 2024, "end": 2024}
+    assert ds["location"] == "gs://dataciviclab-clean/my_dataset/"
+    assert ds["last_run"]["year"] == 2025
+
+
+@pytest.mark.contract
+def test_clean_catalog_source_id_follows_manifest_not_old_registry(tmp_path: Path) -> None:
+    """source_id è strutturale: il manifest vince sul registry precedente.
+
+    Regressione H15: pensioni_pa_dag era mef_dag nel dataset.yml ma inps nel
+    registry. Il merge editoriale non deve conservare un source_id stale.
+    """
+    layout = _make_repo(tmp_path, with_mart=False)
+    existing = {
+        "datasets": [
+            {
+                "slug": "my_dataset",
+                "name": "My Dataset",
+                "description": "Editoriale",
+                "source_id": "old_src",
+            }
+        ]
+    }
+
+    catalog, errors = build_clean_catalog(layout, existing=existing)
+
+    assert errors["derive"] == [] and errors["validation"] == [], f"errori inattesi: {errors}"
+    ds = catalog["datasets"][0]
+    assert ds["source_id"] == "src1"  # manifest, non old_src
+    assert ds["description"] == "Editoriale"  # campo editoriale preservato
+
+
 @pytest.mark.pure_unit
 def test_clean_catalog_normalizes_semantic_type_from_editorial(tmp_path: Path) -> None:
     """semantic_type editoriale viene normalizzato: alias → tipo valido, invalido → droppato.

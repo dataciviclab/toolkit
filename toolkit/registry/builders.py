@@ -130,7 +130,10 @@ _DATASET_ENTRY_FIELDS: tuple[str, ...] = (
 )
 
 
-def _slim_dataset_entry(entry: dict[str, Any]) -> dict[str, Any]:
+def _slim_dataset_entry(
+    entry: dict[str, Any],
+    manifest: DatasetManifest | None = None,
+) -> dict[str, Any]:
     """Filtra una entry dataset (es. editoriale v1) sulle chiavi contratto v2.
 
     Ricalcola anche ``role`` delle colonne con ``semantic_type`` → dimension:
@@ -142,6 +145,18 @@ def _slim_dataset_entry(entry: dict[str, Any]) -> dict[str, Any]:
     perderebbero il parquet pubblicato.
     """
     slim = {k: v for k, v in entry.items() if k in _DATASET_ENTRY_FIELDS}
+    # I campi strutturali vengono dal manifest anche quando l'entry è
+    # preservata senza parquet locale. Altrimenti un vecchio registry può
+    # mantenere source_id/tags/category/period stale (es. H15).
+    if manifest is not None:
+        slim["slug"] = manifest.slug
+        slim["source_id"] = manifest.source_id
+        slim["tags"] = _dedup_tags(manifest.tags)
+        slim["category"] = manifest.category
+        if manifest.period:
+            slim["period"] = manifest.period
+        elif manifest.years:
+            slim["period"] = {"start": min(manifest.years), "end": max(manifest.years)}
     slim["partitions"] = _partition_map(slim.get("partitions"))
     if isinstance(slim.get("location"), dict):
         slim["location"] = slim["location"].get("path") or ""
@@ -219,7 +234,7 @@ def build_clean_catalog(
         # parquet locale (run post-merge selettiva su un altro dataset).
         if columns is None and not manifest.is_mart_only:
             if old is not None:
-                datasets.append(_slim_dataset_entry(old))
+                datasets.append(_slim_dataset_entry(old, manifest=manifest))
                 continue
             derive_errors.append(
                 f"{manifest.slug}: nessun parquet clean locale "
@@ -262,10 +277,11 @@ def build_clean_catalog(
         if old_path and "*" in old_path and len(partitions) <= 1:
             entry["location"] = old_path
 
-        # Merge editoriale: i campi umani sovrascrivono. role è SEMPRE
-        # derivato (semantic_type/type), mai dall'editoriale.
+        # Merge editoriale: solo i campi umani sovrascrivono. source_id è
+        # strutturale e deve seguire il manifest: un vecchio registry non può
+        # mantenere un'identità fonte stale (es. pensioni_pa_dag inps->mef_dag).
         if old:
-            for field in ("name", "description", "source_id"):
+            for field in ("name", "description"):
                 if old.get(field):
                     entry[field] = old[field]
             # period: il time_coverage dichiarato nel config ha priorità

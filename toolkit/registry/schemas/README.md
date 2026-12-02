@@ -58,6 +58,12 @@ workspace: 544/544 clean e 1.197/1.197 mart identici al builder precedente.
 | mart | `layout=glob` | `{prefix}{dataset}/*/{table}.parquet` |
 
 Regole del builder:
+- **Campi strutturali**: `slug`, `source_id`, `tags`, `category` e `period`
+  derivano dal `dataset.yml` (manifest). Il registry precedente non li
+  sovrascrive, nemmeno sulle entry preservate senza parquet locale.
+- **Campi editoriali**: `name` e `description` possono essere preservati dal
+  registry precedente. Per le entry non rieseguite restano preservati anche
+  `location`, `columns` e `last_run` (servono a non perdere il pubblicato).
 - `partitions`: partizioni con parquet locale; le partizioni non rieseguite
   (CI per-dataset) sono preservate dal registry committato (il locale vince).
 - `last_run`: record con `started_at` massimo su **tutte** le partizioni

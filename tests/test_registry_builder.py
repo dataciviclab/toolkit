@@ -330,6 +330,33 @@ def test_clean_catalog_slims_editorial_entry_without_parquet(tmp_path: Path) -> 
     assert roles == {"anno": "dimension", "importo": "metric"}
 
 
+@pytest.mark.contract
+def test_clean_catalog_source_id_follows_manifest_not_old_registry(tmp_path: Path) -> None:
+    """source_id è strutturale: il manifest vince sul registry precedente.
+
+    Regressione H15: pensioni_pa_dag era mef_dag nel dataset.yml ma inps nel
+    registry. Il merge editoriale non deve conservare un source_id stale.
+    """
+    layout = _make_repo(tmp_path, with_mart=False)
+    existing = {
+        "datasets": [
+            {
+                "slug": "my_dataset",
+                "name": "My Dataset",
+                "description": "Editoriale",
+                "source_id": "old_src",
+            }
+        ]
+    }
+
+    catalog, errors = build_clean_catalog(layout, existing=existing)
+
+    assert errors["derive"] == [] and errors["validation"] == [], f"errori inattesi: {errors}"
+    ds = catalog["datasets"][0]
+    assert ds["source_id"] == "src1"  # manifest, non old_src
+    assert ds["description"] == "Editoriale"  # campo editoriale preservato
+
+
 @pytest.mark.pure_unit
 def test_clean_catalog_normalizes_semantic_type_from_editorial(tmp_path: Path) -> None:
     """semantic_type editoriale viene normalizzato: alias → tipo valido, invalido → droppato.

@@ -262,10 +262,11 @@ def build_clean_catalog(
         if old_path and "*" in old_path and len(partitions) <= 1:
             entry["location"] = old_path
 
-        # Merge editoriale: i campi umani sovrascrivono. role è SEMPRE
-        # derivato (semantic_type/type), mai dall'editoriale.
+        # Merge editoriale: solo i campi umani sovrascrivono. source_id è
+        # strutturale e deve seguire il manifest: un vecchio registry non può
+        # mantenere un'identità fonte stale (es. pensioni_pa_dag inps->mef_dag).
         if old:
-            for field in ("name", "description", "source_id"):
+            for field in ("name", "description"):
                 if old.get(field):
                     entry[field] = old[field]
             # period: il time_coverage dichiarato nel config ha priorità

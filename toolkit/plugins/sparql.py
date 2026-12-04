@@ -111,7 +111,7 @@ class SparqlSource:
         )
         if post_status is not None and post_status < 400:
             try:
-                return self._parse_response(result.response, is_json)
+                return _ensure_complete_csv(self._parse_response(result.response, is_json))
             except DownloadError:
                 # 200 con corpo HTML = pagina WAF, non un risultato SPARQL
                 if not _is_html_response(result.response):
@@ -131,7 +131,7 @@ class SparqlSource:
             )
             if get_status is not None and get_status < 400:
                 try:
-                    return self._parse_response(result.response, is_json)
+                    return _ensure_complete_csv(self._parse_response(result.response, is_json))
                 except DownloadError:
                     if not _is_html_response(result.response):
                         raise
@@ -173,7 +173,7 @@ class SparqlSource:
                     )
                     continue
                 log.info("SPARQL curl fallback (%s) OK su %s", method, endpoint)
-                return result_bytes
+                return _ensure_complete_csv(result_bytes)
 
             if last_body_error is not None:
                 raise last_body_error
@@ -634,6 +634,22 @@ class SparqlSource:
             "warnings": warnings,
             "query_time_ms": query_time_ms,
         }
+
+
+def _ensure_complete_csv(payload: bytes) -> bytes:
+    """Rifiuta un CSV troncato (nessun newline finale).
+
+    Un endpoint che chiude la connessione a metà di una risposta CSV può
+    restituire HTTP 200 con un corpo troncato: il parser CSV non se ne accorge
+    e il CLEAN fallirebbe più tardi con un errore di quoting. Meglio fallire
+    qui, così il retry del plugin ritenta la pagina.
+    """
+    if payload and not payload.endswith(b"\n"):
+        raise DownloadError(
+            "SPARQL CSV response truncated (no trailing newline) — "
+            "probabile connessione interrotta; il fetch verrà ritentato"
+        )
+    return payload
 
 
 def _with_query_param(url: str, name: str, value: str | None) -> str:

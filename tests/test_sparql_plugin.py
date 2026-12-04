@@ -384,6 +384,29 @@ def test_sparql_fetch_text_plain_csv_fallback():
         assert endpoint == "https://example.test/sparql"
 
 
+def test_sparql_fetch_truncated_csv_raises():
+    """Un CSV senza newline finale è troncato: DownloadError (retryable).
+
+    Regressione osservata su sparql-noipa: HTTP 200 con corpo interrotto a
+    metà riga; il parser CSV non se ne accorge e il CLEAN fallisce dopo.
+    """
+    with patch("toolkit.plugins.sparql.HttpClient") as mock_cls:
+        mock_cls.return_value.post.return_value = _http_ok(
+            status=200,
+            text="name,value\nfoo,12",  # manca il newline finale
+            headers={"Content-Type": "text/csv"},
+        )
+        source = SparqlSource()
+        source._page_retry_delay = 0
+        source._curl_fallback = False
+        with pytest.raises(DownloadError, match="truncated"):
+            source.fetch(
+                "https://example.test/sparql",
+                "SELECT * WHERE { }",
+                accept_format="csv",
+            )
+
+
 def test_sparql_fetch_text_plain_json_fallback():
     """text/plain con corpo SPARQL JSON deve convertirsi in CSV."""
     json_body = '{"head": {"vars": ["s","p"]}, "results": {"bindings": [{"s": {"value": "x"}, "p": {"value": "y"}}]}}'

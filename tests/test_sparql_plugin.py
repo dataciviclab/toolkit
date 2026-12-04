@@ -173,6 +173,56 @@ def test_sparql_fetch_post_403_falls_back_to_get():
         assert mock_cls.return_value.get.called  # il fallback GET è scattato
 
 
+def test_sparql_fetch_format_query_param():
+    """``format=...`` viene aggiunto alla GET (Virtuoso che ignora Accept).
+
+    Caso reale: sparql-noipa.mef.gov.it restituisce sempre XML se si usa
+    solo l'header Accept; ``?format=csv`` restituisce CSV diretto.
+    """
+    with patch("toolkit.plugins.sparql.HttpClient") as mock_cls:
+        mock_cls.return_value.post.return_value = _http_ok(status=403)
+        mock_cls.return_value.get.return_value = _http_ok(
+            status=200,
+            text="name,value\nfoo,123\n",
+            headers={"Content-Type": "text/csv"},
+        )
+        source = SparqlSource()
+        payload, _ = source.fetch(
+            "https://sparql-noipa.mef.gov.it/sparql",
+            "SELECT ?name ?value WHERE { }",
+            accept_format="csv",
+            output_format="csv",
+        )
+
+    url = mock_cls.return_value.get.call_args.args[0]
+    assert "query=" in url
+    assert "format=csv" in url
+    assert b"foo,123" in payload
+
+
+def test_sparql_fetch_format_preserves_existing_query():
+    """Un endpoint con query string esistente usa ``&``, non un secondo ``?``."""
+    with patch("toolkit.plugins.sparql.HttpClient") as mock_cls:
+        mock_cls.return_value.post.return_value = _http_ok(status=403)
+        mock_cls.return_value.get.return_value = _http_ok(
+            status=200,
+            text="name,value\nfoo,123\n",
+            headers={"Content-Type": "text/csv"},
+        )
+        source = SparqlSource()
+        source.fetch(
+            "https://example.test/sparql?tenant=lab",
+            "SELECT ?name ?value WHERE { }",
+            accept_format="csv",
+            output_format="csv",
+        )
+
+    url = mock_cls.return_value.get.call_args.args[0]
+    assert url.startswith("https://example.test/sparql?tenant=lab&")
+    assert "&query=" in url
+    assert "&format=csv" in url
+
+
 def test_sparql_fetch_get_fallback_5xx_raises():
     """POST 403 → GET fallback 500 → DownloadError con status del GET.
 
@@ -332,6 +382,29 @@ def test_sparql_fetch_text_plain_csv_fallback():
         )
         assert result == csv_body.encode("utf-8")
         assert endpoint == "https://example.test/sparql"
+
+
+def test_sparql_fetch_truncated_csv_raises():
+    """Un CSV senza newline finale è troncato: DownloadError (retryable).
+
+    Regressione osservata su sparql-noipa: HTTP 200 con corpo interrotto a
+    metà riga; il parser CSV non se ne accorge e il CLEAN fallisce dopo.
+    """
+    with patch("toolkit.plugins.sparql.HttpClient") as mock_cls:
+        mock_cls.return_value.post.return_value = _http_ok(
+            status=200,
+            text="name,value\nfoo,12",  # manca il newline finale
+            headers={"Content-Type": "text/csv"},
+        )
+        source = SparqlSource()
+        source._page_retry_delay = 0
+        source._curl_fallback = False
+        with pytest.raises(DownloadError, match="truncated"):
+            source.fetch(
+                "https://example.test/sparql",
+                "SELECT * WHERE { }",
+                accept_format="csv",
+            )
 
 
 def test_sparql_fetch_text_plain_json_fallback():

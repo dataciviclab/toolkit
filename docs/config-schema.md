@@ -205,6 +205,21 @@ raw:
         key_literal: string
 ```
 
+Alcuni endpoint Virtuoso ignorano l'header `Accept` e scelgono il formato
+solo dal query param `format` (es. `sparql-noipa.mef.gov.it`). In quel caso
+aggiungi `format` agli args:
+
+```yaml
+- name: noipa_raw
+  type: sparql
+  args:
+    endpoint: https://sparql-noipa.mef.gov.it/sparql
+    accept_format: csv
+    format: csv          # → ?format=csv, evita la risposta XML
+    query: |
+      SELECT ?comune ?numero WHERE { ... }
+```
+
 Esempio `ckan`:
 
 ```yaml

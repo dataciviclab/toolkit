@@ -64,11 +64,21 @@ class SparqlSource:
         # librerie Python (es. dati.senato.it): curl passa.
         self._curl_fallback = True
 
-    def _do_fetch(self, endpoint: str, q: str, accept_format: str) -> bytes:
+    def _do_fetch(
+        self,
+        endpoint: str,
+        q: str,
+        accept_format: str,
+        output_format: str | None = None,
+    ) -> bytes:
         """Esegue una singola query SPARQL, restituisce CSV bytes.
 
         Tenta POST → GET fallback → curl (WAF con TLS fingerprinting).
         Supporta CSV diretto e SPARQL Results JSON (convertito a CSV).
+
+        ``output_format`` aggiunge ``format=<valore>`` alla URL dell'endpoint.
+        Serve per i Virtuoso che ignorano ``Accept`` e scelgono il formato solo
+        via query param (es. sparql-noipa.mef.gov.it).
         """
         is_json = accept_format == "sparql-results+json"
         headers: dict[str, str] = {
@@ -83,8 +93,9 @@ class SparqlSource:
         post_data = {"query": q}
 
         # --- Tentativo 1: POST ---
+        post_url = _with_query_param(endpoint, "format", output_format)
         result = self._client.post(
-            endpoint,
+            post_url,
             post_data,
             headers=headers,
             retries=2,
@@ -100,7 +111,7 @@ class SparqlSource:
         )
         if post_status is not None and post_status < 400:
             try:
-                return self._parse_response(result.response, is_json)
+                return _ensure_complete_csv(self._parse_response(result.response, is_json))
             except DownloadError:
                 # 200 con corpo HTML = pagina WAF, non un risultato SPARQL
                 if not _is_html_response(result.response):
@@ -109,7 +120,8 @@ class SparqlSource:
 
         # --- Tentativo 2: GET fallback (4xx o errore di rete/timeout) ---
         if post_status is None or 400 <= post_status < 500:
-            url = f"{endpoint}?query={urllib.parse.quote(q)}"
+            url = _with_query_param(endpoint, "query", q)
+            url = _with_query_param(url, "format", output_format)
             get_headers = {"Accept": broad_accept}
             result = self._client.get(url, headers=get_headers)
             get_status = (
@@ -119,7 +131,7 @@ class SparqlSource:
             )
             if get_status is not None and get_status < 400:
                 try:
-                    return self._parse_response(result.response, is_json)
+                    return _ensure_complete_csv(self._parse_response(result.response, is_json))
                 except DownloadError:
                     if not _is_html_response(result.response):
                         raise
@@ -161,7 +173,7 @@ class SparqlSource:
                     )
                     continue
                 log.info("SPARQL curl fallback (%s) OK su %s", method, endpoint)
-                return result_bytes
+                return _ensure_complete_csv(result_bytes)
 
             if last_body_error is not None:
                 raise last_body_error
@@ -234,6 +246,7 @@ class SparqlSource:
         pages: int = 1,
         step: int = 10000,
         pagination: dict | None = None,
+        output_format: str | None = None,
     ) -> tuple[bytes, str]:
         """Execute a SPARQL query and return CSV data.
 
@@ -280,6 +293,9 @@ class SparqlSource:
             pages: Numero di pagine da fetchare (default 1 = nessuna paginazione).
             step: Righe per pagina (default 10000).
             pagination: Config paginazione keyset/offset (vedi sopra).
+            output_format: Valore del query param ``format`` da aggiungere
+                all'endpoint (es. ``csv``, ``application/sparql-results+json``).
+                Default None = nessun parametro (comportamento storico).
 
         Returns:
             (csv_bytes, endpoint) tuple.
@@ -332,9 +348,9 @@ class SparqlSource:
         # Con pages==1 (query singola) un risultato vuoto è un errore reale:
         # fallisce subito, non va mascherato.
         if pages > 1 or pagination_mode == "keyset":
-            all_bytes = self._fetch_page_resilient(endpoint, query, accept_format)
+            all_bytes = self._fetch_page_resilient(endpoint, query, accept_format, output_format)
         else:
-            all_bytes = self._fetch_page_with_retry(endpoint, query, accept_format)
+            all_bytes = self._fetch_page_with_retry(endpoint, query, accept_format, output_format)
 
         # Fine dati legittima sulla prima pagina: header vuoto o pagina corta
         # (< step righe di dati). Su endpoint come Camera l'OFFSET oltre la fine
@@ -359,6 +375,7 @@ class SparqlSource:
                 key_expr=keyset_expr,
                 key_column=keyset_column,
                 key_literal=keyset_literal,
+                output_format=output_format,
             )
             return all_bytes, endpoint
 
@@ -366,7 +383,7 @@ class SparqlSource:
         for page in range(1, pages):
             q = f"{query.rstrip().rstrip(';')} OFFSET {page * step}"
 
-            page_bytes = self._fetch_page_resilient(endpoint, q, accept_format)
+            page_bytes = self._fetch_page_resilient(endpoint, q, accept_format, output_format)
 
             # Se la pagina e' vuota (solo header, nessun dato) anche dopo i
             # retry anti-throttle → fine reale della paginazione.
@@ -393,6 +410,7 @@ class SparqlSource:
         endpoint: str,
         q: str,
         accept_format: str,
+        output_format: str | None = None,
     ) -> bytes:
         """Fetch di una pagina con retry; propaga l'errore dopo i tentativi.
 
@@ -408,7 +426,7 @@ class SparqlSource:
         last_error: DownloadError | None = None
         for attempt in range(self._page_retries):
             try:
-                return self._do_fetch(endpoint, q, accept_format)
+                return self._do_fetch(endpoint, q, accept_format, output_format)
             except EmptyResultError:
                 raise
             except DownloadError as exc:
@@ -424,6 +442,7 @@ class SparqlSource:
         endpoint: str,
         q: str,
         accept_format: str,
+        output_format: str | None = None,
     ) -> bytes:
         """Fetch di una pagina con retry su pagina VUOTA (throttle WAF).
 
@@ -432,7 +451,7 @@ class SparqlSource:
         paginazione. Ritenta con backoff prima di dichiarare la fine.
         Restituisce bytes, possibilmente vuoti (= fine reale dopo i retry).
         """
-        page_bytes = self._fetch_page_with_retry(endpoint, q, accept_format)
+        page_bytes = self._fetch_page_with_retry(endpoint, q, accept_format, output_format)
         for attempt in range(self._page_retries):
             if not self._is_empty_page(page_bytes):
                 return page_bytes
@@ -443,7 +462,7 @@ class SparqlSource:
                 wait,
             )
             time.sleep(wait)
-            page_bytes = self._fetch_page_with_retry(endpoint, q, accept_format)
+            page_bytes = self._fetch_page_with_retry(endpoint, q, accept_format, output_format)
         return page_bytes
 
     @staticmethod
@@ -464,6 +483,7 @@ class SparqlSource:
         key_expr: str | None = None,
         key_column: str | None = None,
         key_literal: str = "auto",
+        output_format: str | None = None,
     ) -> bytes:
         """Paginazione keyset: inietta FILTER(?key > <last>) nelle pagine successive.
 
@@ -503,7 +523,7 @@ class SparqlSource:
             else:
                 q = _inject_filter_into_where(base_query, filter_clause)
 
-            page_bytes = self._fetch_page_resilient(endpoint, q, accept_format)
+            page_bytes = self._fetch_page_resilient(endpoint, q, accept_format, output_format)
 
             data_start = page_bytes.find(b"\n")
             if data_start < 0 or len(page_bytes) <= data_start + 1:
@@ -614,6 +634,34 @@ class SparqlSource:
             "warnings": warnings,
             "query_time_ms": query_time_ms,
         }
+
+
+def _ensure_complete_csv(payload: bytes) -> bytes:
+    """Rifiuta un CSV troncato (nessun newline finale).
+
+    Un endpoint che chiude la connessione a metà di una risposta CSV può
+    restituire HTTP 200 con un corpo troncato: il parser CSV non se ne accorge
+    e il CLEAN fallirebbe più tardi con un errore di quoting. Meglio fallire
+    qui, così il retry del plugin ritenta la pagina.
+    """
+    if payload and not payload.endswith(b"\n"):
+        raise DownloadError(
+            "SPARQL CSV response truncated (no trailing newline) — "
+            "probabile connessione interrotta; il fetch verrà ritentato"
+        )
+    return payload
+
+
+def _with_query_param(url: str, name: str, value: str | None) -> str:
+    """Aggiunge ``name=value`` alla URL, preservando una query string esistente.
+
+    ``None``/stringa vuota → URL invariata. Serve per ``format=...`` sui
+    Virtuoso che ignorano ``Accept`` (es. sparql-noipa.mef.gov.it).
+    """
+    if not value:
+        return url
+    sep = "&" if urllib.parse.urlparse(url).query else "?"
+    return f"{url}{sep}{name}={urllib.parse.quote(value)}"
 
 
 def _timeout_seconds(client: Any) -> int:

@@ -159,6 +159,7 @@ def _fetch_sparql(stype: str, client: dict, formatted_args: dict) -> tuple[bytes
     pages = int(formatted_args.get("pages", 1))
     step = int(formatted_args.get("step", 10000))
     pagination = formatted_args.get("pagination")
+    output_format = formatted_args.get("format")
     return src.fetch(
         str(formatted_args["endpoint"]),
         str(formatted_args["query"]),
@@ -166,6 +167,7 @@ def _fetch_sparql(stype: str, client: dict, formatted_args: dict) -> tuple[bytes
         pages=pages,
         step=step,
         pagination=pagination,
+        output_format=str(output_format) if output_format else None,
     )
 
 
@@ -417,6 +419,11 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
                 "accept_format": (
                     "'csv' (default) o 'sparql-results+json' (obbligatorio se "
                     "l'endpoint rifiuta GROUP BY in CSV, es. dati.camera.it)"
+                ),
+                "format": (
+                    "Valore del query param `format` aggiunto all'endpoint "
+                    "(es. `csv`, `application/sparql-results+json`). Serve per "
+                    "i Virtuoso che ignorano `Accept`, es. sparql-noipa.mef.gov.it."
                 ),
                 "pages": (
                     "Numero massimo di pagine OFFSET (default 1 = nessuna paginazione). "

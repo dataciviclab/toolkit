@@ -103,33 +103,27 @@ Il toolkit risolve i path relativi, esegue SQL su DuckDB e produce output in `ro
 | [notebook-contract.md](docs/notebook-contract.md) | Come leggere output nei notebook |
 | [feature-stability.md](docs/feature-stability.md) | Cosa è stabile, sperimentale, deprecated |
 
-## Integrazione AI (MCP)
+## Interfaccia per agenti AI (CLI)
 
-Il toolkit espone **4 tool** MCP aggregati per agenti AI e IDE.
+Il server MCP `toolkit` è **deprecato** dal 2026-12-05 e sarà rimosso il
+2026-12-19. Le stesse capacità sono nella CLI, con output `--json` per gli
+agenti; i dati pubblicati restano sul server `dataciviclab`
+([dcl-mcp](https://github.com/dataciviclab/dcl-mcp), `gcs_query`).
 
-**Routing**: discovery org-wide, dati published (clean/mart su GCS) e
-partecipazione (Discussions) → server `dataciviclab`
-([dcl-mcp](https://github.com/dataciviclab/dcl-mcp)). Qui: pipeline
-locale, layer raw, contratti, runs, stato live del workspace.
+| Prima (MCP) | Ora (CLI) |
+|---|---|
+| `toolkit_dataset(overview)` | `toolkit inspect config -c <slug> -l <layer> -m schema\|preview\|profile --json` |
+| `toolkit_dataset(status)` | `toolkit inspect -c <slug> --json` |
+| `toolkit_query(run)` | `toolkit inspect config -c <slug> -m sql --sql "…" --json` |
+| `toolkit_query(preview)` | `toolkit preview <url> --json` |
+| `toolkit_pipeline(contract)` | `toolkit contract --json` |
+| `toolkit_pipeline(runs)` | `toolkit inspect runs -c <slug> --json` |
+| `toolkit_pipeline(registry_*)` | `toolkit registry list\|show --json` |
+| `toolkit_source(probe\|ckan\|links)` | `toolkit scout <url> --json` |
+| `toolkit_source(sparql)` | nessun equivalente CLI: `curl`/Python sull'endpoint |
 
-| Tool | Azioni | Cosa fa |
-|---|---|---|
-| `toolkit_dataset` | find, overview, status | Cerca, ispeziona, diagnostica dataset |
-| `toolkit_query` | run, preview | SQL su raw/clean/mart, preview URL CSV/TSV |
-| `toolkit_pipeline` | contract, runs, registry_list, registry_show | Contratti, run history, registry |
-| `toolkit_source` | probe, ckan, links, sparql | Probe HTTP, CKAN, HTML links, SPARQL |
-
-Config IDE (`.mcp.json`):
-```json
-{
-  "toolkit": {
-    "command": "/path/to/python",
-    "args": ["-m", "toolkit.mcp.server"]
-  }
-}
-```
-
-📖 **Dettaglio**: [toolkit/mcp/README.md](toolkit/mcp/README.md)
+Per discovery org-wide con query naturali usa `dataciviclab find`. Dettaglio
+storico del server deprecato: [toolkit/mcp/README.md](toolkit/mcp/README.md).
 
 ## FAQ — problemi comuni
 

@@ -1,9 +1,15 @@
-# Toolkit MCP
+# Toolkit MCP — DEPRECATO
+
+> **Deprecato il 2026-12-05, rimozione prevista il 2026-12-19.**
+> Usa la CLI `toolkit` (stesso backend `toolkit.domain.layer`): la mappa
+> completa è in [README del repo](../../README.md#interfaccia-per-agenti-ai-cli).
+> Per i dati pubblicati usa il server `dataciviclab` (dcl-mcp).
+> Le sezioni sotto restano come riferimento storico fino alla rimozione.
 
 Server MCP locale, read-only, per ispezionare la pipeline e il catalogo
 dataset del DataCivicLab.
 
-## Tool esposti (5)
+## Tool esposti (4)
 
 Ogni tool ha un parametro `action` che fa da dispatch.
 

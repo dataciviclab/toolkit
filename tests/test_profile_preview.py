@@ -96,6 +96,29 @@ class TestPreviewUrl:
         assert result.sampled is False
         assert result.missingness_top == []
         assert result.warnings == []
+        assert result.read_cfg["delim"] == ","
+        assert result.read_cfg["header"] is True
+        assert result.read_mode == "fallback"
+        assert result.read_source == "auto"
+
+    @pytest.mark.contract
+    def test_preview_uses_read_cfg_overrides(self, monkeypatch):
+        """Con read_cfg del dataset la preview usa la stessa config del clean."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b'#a,b\n"1","2"\n')
+
+        result = preview_url(
+            "https://example.test/data.csv",
+            read_cfg={"quote": '"', "escape": '"'},
+            read_source="auto",
+            read_mode="fallback",
+        )
+
+        assert result.status == "success"
+        assert result.read_cfg["quote"] == '"'
+        assert result.read_cfg["escape"] == '"'
+        assert result.read_mode == "fallback"
+        assert result.read_source == "auto"
 
     @pytest.mark.contract
     def test_preview_row_count_is_sample_not_scanned(self, monkeypatch):

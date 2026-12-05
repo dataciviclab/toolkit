@@ -74,7 +74,7 @@ Due strumenti distinti, con scopi diversi.
 
 ### `toolkit run preflight --sql-check` (CI / PR)
 
-Il preflight verifica config, raggiungibilità fonti e — per i CSV `http_file` — scarica un preview con colonne, tipi, righe e warning. Con `--sql-check` aggiunge:
+Il preflight verifica config, raggiungibilità fonti e — per i CSV `http_file` — scarica un preview con colonne, tipi, righe e warning. Il preview usa `clean.read` e `read_mode` del dataset (quote/escape/columns inclusi), non lo sniff auto; una fonte raggiungibile ma non profilabile rende il preflight `failed`. Con `--sql-check` aggiunge:
 
 - **`sql_syntax`** (bloccante): parse-only di `clean.sql` e dei mart SQL con `json_serialize_sql` di DuckDB. Non serve il RAW e non serve lo schema: intercetta errori di sintassi e riferimenti `{support.NOME}` non dichiarati. I placeholder `{...}` vengono neutralizzati prima del parse, quindi funziona anche in PR dove il support non è materializzato. Gli SQL non serializzabili da DuckDB (es. `PIVOT`) vengono riportati come `skipped`, non come errori.
 - **`sql_validation`** (advisory): binding reale contro lo schema del preview, solo quando il preview restituisce colonne (CSV/TSV `http_file`). Non cambia lo `status`: per `sdmx`, `script`, `local_file`, `ckan` e formati non CSV lo schema della fonte non è noto prima del run.

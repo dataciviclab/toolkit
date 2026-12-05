@@ -27,6 +27,7 @@ from lab_connectors.discovery.classify import resolve_preview_kind
 from lab_connectors.discovery.infer import infer_granularity
 from lab_connectors.http import HttpClient
 
+from toolkit.core.csv_read import merge_read_cfg
 from toolkit.profile.raw import profile_with_read_cfg, sniff_source_file
 from toolkit.scout.http import fetch_content, probe_url_headers
 
@@ -72,6 +73,9 @@ class PreviewResult:
     # Profile
     columns: list[str] | None = None
     col_types: dict[str, str] | None = None
+    read_cfg: dict[str, Any] = field(default_factory=dict)
+    read_mode: str = "fallback"
+    read_source: str = "auto"
     # ``preview_row_count`` è deprecato: è il numero di righe del sample
     # (max 50), non dell'intero chunk. Usa ``sample_rows_count`` o
     # ``rows_scanned``.
@@ -154,6 +158,9 @@ def preview_url(
     known_delim: str | None = None,
     known_decimal: str | None = None,
     known_skip: int | None = None,
+    read_cfg: dict[str, Any] | None = None,
+    read_source: str | None = None,
+    read_mode: str | None = None,
 ) -> PreviewResult:
     """Preview remoto di un URL CSV/TSV.
 
@@ -172,9 +179,16 @@ def preview_url(
         known_delim: Se già noto, salta sniff delim.
         known_decimal: Se già noto, salta sniff decimal.
         known_skip: Se già noto, salta sniff skip.
+        read_cfg: Override di lettura dal ``clean.read`` del dataset (quote,
+            escape, columns, ...). Se assente, la preview usa solo lo sniff.
+        read_source: ``auto`` o ``config_only`` come nel clean. Default auto.
+        read_mode: ``strict``/``fallback``/``robust`` come nel clean.
+            Default fallback.
 
     Returns:
         ``PreviewResult`` con tutti i campi compilati o stato di errore.
+        ``read_cfg`` è la config effettivamente usata per il profilo;
+        ``read_mode``/``read_source`` dicono da dove viene.
         ``rows_scanned`` sono le righe del chunk scaricato (max 1 MB),
         ``sample_rows_count`` quelle del sample da 50 righe e
         ``row_count_estimate`` la proiezione a file intero quando il chunk
@@ -289,19 +303,38 @@ def preview_url(
                 sniff["header_line"] = None
 
             # ── 5. DuckDB profile ───────────────────────────────────────────
-            effective_read_cfg: dict[str, Any] = {}
+            read_source_used = read_source or "auto"
+            read_mode_used = read_mode or "fallback"
+            suggested_read_cfg: dict[str, Any] = {}
             if delim:
-                effective_read_cfg["delim"] = delim
+                suggested_read_cfg["delim"] = delim
             if enc:
-                effective_read_cfg["encoding"] = enc
+                suggested_read_cfg["encoding"] = enc
             if dec:
-                effective_read_cfg["decimal"] = dec
+                suggested_read_cfg["decimal"] = dec
             if skip:
-                effective_read_cfg["skip"] = skip
-            effective_read_cfg.setdefault("header", True)
+                suggested_read_cfg["skip"] = skip
+            suggested_read_cfg.setdefault("header", True)
+
+            if read_cfg is None:
+                effective_read_cfg = suggested_read_cfg
+            else:
+                # Stessa merge del CLEAN: sniff come "suggested", clean.read
+                # come override. `config_only` ignora lo sniff.
+                effective_read_cfg, _ = merge_read_cfg(
+                    source=read_source_used,
+                    suggested=suggested_read_cfg,
+                    overrides=read_cfg,
+                )
+            effective_read_cfg = {
+                key: value for key, value in effective_read_cfg.items() if value is not None
+            }
+            read_cfg_used = effective_read_cfg
 
             try:
-                profile = profile_with_read_cfg(tmp_path, sniff, effective_read_cfg)
+                profile = profile_with_read_cfg(
+                    tmp_path, sniff, effective_read_cfg, read_mode=read_mode_used
+                )
             except Exception as exc:
                 logger.warning("DuckDB profile failed for %s: %s", url, exc)
                 return PreviewResult(
@@ -315,6 +348,9 @@ def preview_url(
                     delim_suggested=delim,
                     decimal_suggested=dec,
                     skip_suggested=skip,
+                    read_cfg=read_cfg_used,
+                    read_mode=read_mode_used,
+                    read_source=read_source_used,
                 )
 
             # Alcuni CSV PA (es. consip/amministrazioni) hanno un header che
@@ -323,14 +359,16 @@ def preview_url(
             # il warning dice cosa aggiungere a clean.read.
             profile_warnings = profile.get("warnings") or []
             if (
-                not profile.get("columns_raw")
+                read_cfg is None
+                and not profile.get("columns_raw")
                 and any(str(w).startswith("profile_failed:") for w in profile_warnings)
                 and b'"' in content
                 and not effective_read_cfg.get("quote")
             ):
                 retry_cfg = {**effective_read_cfg, "quote": '"', "escape": '"'}
-                retry = profile_with_read_cfg(tmp_path, sniff, retry_cfg)
+                retry = profile_with_read_cfg(tmp_path, sniff, retry_cfg, read_mode=read_mode_used)
                 if retry.get("columns_raw"):
+                    read_cfg_used = retry_cfg
                     retry["warnings"] = list(retry.get("warnings") or []) + [
                         "profile_retry_quote: profiled with quote='\"' escape='\"' "
                         "after the default read failed; add quote/escape to clean.read "
@@ -407,6 +445,9 @@ def preview_url(
             skip_suggested=skip,
             columns=columns_raw,
             col_types=col_types,
+            read_cfg=read_cfg_used,
+            read_mode=read_mode_used,
+            read_source=read_source_used,
             preview_row_count=preview_row_count,
             sample_rows_count=sample_rows_count,
             rows_scanned=rows_scanned,

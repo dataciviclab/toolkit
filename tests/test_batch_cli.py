@@ -8,6 +8,7 @@ import shutil
 from typer.testing import CliRunner
 
 from toolkit.cli.app import app
+from toolkit.cli import cmd_run
 from tests.helpers import write_text
 
 pytestmark = pytest.mark.contract
@@ -337,3 +338,46 @@ def test_run_batch_exit_nonzero_when_config_invalid(tmp_path: Path) -> None:
 
     assert result.exit_code != 0
     assert "FAILED" in result.output
+
+
+@pytest.mark.regression
+def test_batch_forwards_refresh_support(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``run --batch --refresh-support`` propaga il flag a ``_run_pipeline``.
+
+    Regressione: ``_run_batch`` non accettava ``refresh_support``, quindi il
+    flag del CLI veniva ignorato in batch: i support con output già presenti
+    restavano vecchi anche con ``--refresh-support``.
+    """
+    configs_file = _write_configs_file(tmp_path, "project")
+    captured: dict[str, object] = {}
+
+    def fake_run_pipeline(config: str, **kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {
+            "status": "passed",
+            "dataset_name": "batch_refresh",
+            "years": [2023],
+            "steps": {},
+        }
+
+    monkeypatch.setattr(cmd_run, "_run_pipeline", fake_run_pipeline)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--refresh-support"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["refresh_support"] is True
+
+    # Senza il flag resta False: il default non deve cambiare.
+    captured.clear()
+    result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file)],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert captured["refresh_support"] is False

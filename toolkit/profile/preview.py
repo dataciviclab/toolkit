@@ -234,13 +234,22 @@ def preview_url(
             reachable = True
             http_status = content_status
         final_url = fetched.get("final_url") or final_url
-        # Content-Length da fetch_content: su 206 con Content-Range e' la
-        # dimensione reale del file; altrimenti la lunghezza del chunk.
-        content_file_size = fetched.get("content_length") or len(content)
-        # Salva se la dimensione era nota prima di sovrascrivere
-        file_size_was_known = file_size is not None
-        if not file_size:
-            file_size = content_file_size
+        # Su 206 Content-Range è la dimensione reale del file e batte la HEAD
+        # (alcuni server dichiarano Content-Length sbagliati). Su 200 "full"
+        # il body è bounded: se la HEAD è più piccola del chunk è inaffidabile.
+        range_size = fetched.get("content_length")
+        full_download = fetched.get("method") == "full"
+        if range_size:
+            file_size = range_size
+            file_size_was_known = True
+        else:
+            file_size_was_known = file_size is not None
+            if full_download and (not file_size or file_size < len(content)):
+                file_size = len(content)
+                file_size_was_known = False
+            elif not file_size:
+                file_size = len(content)
+                file_size_was_known = False
 
         # ── 4. Sniff ─────────────────────────────────────────────────────────
         with tempfile.NamedTemporaryFile(
@@ -319,6 +328,11 @@ def preview_url(
             rows_scanned = profile.get("row_count")
             missingness_top = profile.get("missingness_top") or []
             warnings = profile.get("warnings") or []
+            # `profile_with_read_cfg` non solleva: ritorna colonne vuote e un
+            # warning `profile_failed`. Non spacciarlo per success.
+            status: PreviewStatus = "success"
+            if not columns_raw and any(str(w).startswith("profile_failed:") for w in warnings):
+                status = "profile_failed"
             mapping_suggestions = profile.get("mapping_suggestions", {})
             robust_read_suggested = profile.get("robust_read_suggested", False)
 
@@ -358,7 +372,7 @@ def preview_url(
 
         return PreviewResult(
             url=url,
-            status="success",
+            status=status,
             reachable=reachable,
             http_status=http_status,
             file_size=file_size,

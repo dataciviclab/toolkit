@@ -26,6 +26,7 @@ from toolkit.core.input_file import RawInputFile
 from toolkit.core.logging import get_logger
 from toolkit.core.paths import RAW_PROFILE, RAW_PROFILE_DIR
 from toolkit.core.io import read_json_or_none, write_json_atomic
+from toolkit.core.sql_utils import q_ident
 from toolkit.profile._sniff_encoding import is_binary_file as _is_binary_file, sniff_encoding
 from toolkit.profile._sniff_delimiter import sniff_decimal, sniff_delim, suggest_skip
 from toolkit.profile._column_profile import _build_mapping_suggestions, _normalize_colname
@@ -457,7 +458,7 @@ def _year_range_from_view(
 
     exprs: list[str] = []
     for col in date_cols:
-        ref = '"' + col.replace('"', '""') + '"'
+        ref = q_ident(col)
         exprs.append(f"MIN(EXTRACT(YEAR FROM {ref}))")
         exprs.append(f"MAX(EXTRACT(YEAR FROM {ref}))")
     row = con.execute(f"SELECT {', '.join(exprs)} FROM {RAW_INPUT_VIEW}").fetchone()
@@ -495,9 +496,10 @@ def _sample_profile_rows(
     if cols_to_profile:
         case_exprs: list[str] = []
         for c in cols_to_profile:
-            col_ref = f'"{c}"'
+            col_ref = q_ident(c)
+            alias = q_ident(f"{c}__missing")
             case_exprs.append(
-                f"SUM(CASE WHEN {col_ref} IS NULL OR TRIM(CAST({col_ref} AS VARCHAR)) = '' THEN 1 ELSE 0 END) AS \"{c}__missing\""
+                f"SUM(CASE WHEN {col_ref} IS NULL OR TRIM(CAST({col_ref} AS VARCHAR)) = '' THEN 1 ELSE 0 END) AS {alias}"
             )
 
         row = con.execute(

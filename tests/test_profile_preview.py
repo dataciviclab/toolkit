@@ -40,7 +40,15 @@ def _mock_probe(monkeypatch, result: dict | None = None, error: bool = False):
         )
 
 
-def _mock_fetch(monkeypatch, content: bytes = b"", error: bool = False, status_code: int = 200):
+def _mock_fetch(
+    monkeypatch,
+    content: bytes = b"",
+    error: bool = False,
+    status_code: int = 200,
+    *,
+    content_length: int | None = None,
+    method: str = "range",
+):
     """Mock fetch_content per non fare HTTP reale."""
     import toolkit.profile.preview as mod
 
@@ -59,7 +67,8 @@ def _mock_fetch(monkeypatch, content: bytes = b"", error: bool = False, status_c
                 "content_type": "text/csv",
                 "status_code": status_code,
                 "final_url": url,
-                "method": "range",
+                "method": method,
+                "content_length": content_length,
             },
         )
 
@@ -142,6 +151,52 @@ class TestPreviewUrl:
 
         assert result.status == "success"
         assert any("header_data_cols_mismatch" in warning for warning in result.warnings)
+
+    @pytest.mark.contract
+    def test_preview_prefers_content_range_over_head(self, monkeypatch):
+        """Su 206 la dimensione reale vince su una Content-Length HEAD sbagliata."""
+        content = b"a,b\n" + b"1,2\n" * 10
+        _mock_probe(monkeypatch, {"content_length": "20"})
+        _mock_fetch(
+            monkeypatch,
+            content,
+            status_code=206,
+            content_length=len(content) * 10,
+        )
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.file_size == len(content) * 10
+        assert result.sampled is True
+        assert result.row_count_estimate == 100
+
+    @pytest.mark.contract
+    def test_preview_marks_profile_failure_as_error(self, monkeypatch):
+        """Un profilo vuoto non è `success`: il warning `profile_failed` diventa status."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b"a,b\n1,2\n")
+
+        def _failed_profile(*args, **kwargs):
+            return {
+                "columns_raw": [],
+                "duckdb_types": [],
+                "sample_rows": [],
+                "missingness_top": [],
+                "row_count": None,
+                "mapping_suggestions": {},
+                "warnings": ["profile_failed: ParserError: bad identifier"],
+                "robust_read_suggested": False,
+            }
+
+        import toolkit.profile.preview as mod
+
+        monkeypatch.setattr(mod, "profile_with_read_cfg", _failed_profile)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "profile_failed"
+        assert result.columns == []
+        assert result.warnings == ["profile_failed: ParserError: bad identifier"]
 
     @pytest.mark.contract
     def test_preview_exposes_http_validators(self, monkeypatch):

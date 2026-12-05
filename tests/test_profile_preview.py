@@ -20,7 +20,7 @@ def _mock_probe(monkeypatch, result: dict | None = None, error: bool = False):
         "content_type": "text/csv",
         "content_disposition": None,
         "method": "head",
-        "content_length": "500",
+        "content_length": None,
     }
 
     import toolkit.profile.preview as mod
@@ -81,6 +81,86 @@ class TestPreviewUrl:
         assert isinstance(result.col_types, dict)
         assert set(result.col_types.keys()) == {"col1", "col2", "col3"}
         assert result.preview_row_count == 3
+        assert result.sample_rows_count == 3
+        assert result.rows_scanned == 3
+        assert result.row_count_estimate == 3
+        assert result.sampled is False
+        assert result.missingness_top == []
+        assert result.warnings == []
+
+    @pytest.mark.contract
+    def test_preview_row_count_is_sample_not_scanned(self, monkeypatch):
+        """`preview_row_count` resta il sample (max 50); `rows_scanned` è il chunk."""
+        header = "comune,anno\n"
+        rows = "".join(f"Comune{i},{2000 + i % 20}\n" for i in range(60))
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, (header + rows).encode())
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert result.rows_scanned == 60
+        assert result.sample_rows_count == 50
+        assert result.preview_row_count == 50
+        assert result.row_count_estimate == 60
+
+    @pytest.mark.contract
+    def test_preview_exposes_missingness(self, monkeypatch):
+        """La missingness calcolata dal profilo arriva nel PreviewResult."""
+        header = "comune,anno,valore\n"
+        rows = "".join(f"Bologna,2020,{'' if i % 3 == 0 else i}\n" for i in range(30))
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, (header + rows).encode())
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert result.missingness_top
+        assert result.missingness_top[0]["column"] == "valore"
+        assert result.missingness_top[0]["missing_pct"] > 0
+
+    @pytest.mark.contract
+    def test_preview_exposes_profile_warnings(self, monkeypatch):
+        """Un CSV con righe più larghe dell'header espone il warning del profilo."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b"a,b\n1,2,3\n4,5,6\n")
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert any("header_data_cols_mismatch" in warning for warning in result.warnings)
+
+    @pytest.mark.contract
+    def test_preview_exposes_http_validators(self, monkeypatch):
+        """ETag, Last-Modified e final_url della risposta arrivano nel risultato."""
+        _mock_probe(
+            monkeypatch,
+            {
+                "final_url": "https://example.test/final.csv",
+                "etag": '"abc"',
+                "last_modified": "Wed, 01 Jan 2025 00:00:00 GMT",
+            },
+        )
+        _mock_fetch(monkeypatch, b"a,b\n1,2\n")
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.final_url == "https://example.test/data.csv"
+        assert result.etag == '"abc"'
+        assert result.last_modified == "Wed, 01 Jan 2025 00:00:00 GMT"
+
+    @pytest.mark.contract
+    def test_preview_estimates_rows_on_sampled_chunk(self, monkeypatch):
+        """Con Content-Length > chunk, `sampled` è True e stima le righe totali."""
+        content = b"a,b\n" + b"1,2\n" * 10
+        _mock_probe(monkeypatch, {"content_length": str(len(content) * 10)})
+        _mock_fetch(monkeypatch, content)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.sampled is True
+        assert result.rows_scanned == 10
+        assert result.row_count_estimate == 100
 
     @pytest.mark.smoke
     def test_probe_failure_returns_error_status(self, monkeypatch):

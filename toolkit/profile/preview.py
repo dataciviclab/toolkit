@@ -28,7 +28,6 @@ from lab_connectors.discovery.infer import infer_granularity
 from lab_connectors.http import HttpClient
 
 from toolkit.profile.raw import profile_with_read_cfg, sniff_source_file
-from toolkit.quality.pa_csv_quality import assess_quality
 from toolkit.scout.http import fetch_content, probe_url_headers
 
 logger = logging.getLogger("toolkit.profile.preview")
@@ -59,6 +58,11 @@ class PreviewResult:
     file_size: int | None = None
     resource_format: str | None = None
 
+    # Validatori HTTP della fonte (dalla probe)
+    final_url: str | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+
     # Sniff
     encoding_suggested: str | None = None
     delim_suggested: str | None = None
@@ -68,7 +72,16 @@ class PreviewResult:
     # Profile
     columns: list[str] | None = None
     col_types: dict[str, str] | None = None
+    # ``preview_row_count`` è deprecato: è il numero di righe del sample
+    # (max 50), non dell'intero chunk. Usa ``sample_rows_count`` o
+    # ``rows_scanned``.
     preview_row_count: int | None = None
+    sample_rows_count: int | None = None
+    rows_scanned: int | None = None
+    row_count_estimate: int | None = None
+    sampled: bool = False
+    missingness_top: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     robust_read_suggested: bool = False
     mapping_suggestions: dict[str, Any] = field(default_factory=dict)
 
@@ -76,17 +89,6 @@ class PreviewResult:
     granularity: str = "non_determinato"
     year_min: int | None = None
     year_max: int | None = None
-
-    # Qualità PA (opzionale, solo se CSV)
-    quality_score: int | None = None
-    quality_structural_score: int | None = None
-    quality_semantic_score: int | None = None
-    quality_combined_score: int | None = None
-    quality_sampled: bool | None = None
-    quality_verdict: str | None = None
-    quality_flags: list[str] | None = None
-    quality_ontologies: dict[str, list[str]] | None = None
-    quality_note: str | None = None
 
 
 # ── Year extraction helpers ───────────────────────────────────────────────────
@@ -160,7 +162,7 @@ def preview_url(
     2. Risoluzione formato (solo CSV/TSV supportati)
     3. Range GET — download chunk (max 1MB)
     4. Sniff — encoding, delim, decimal, skip (saltabile con ``known_*``)
-    5. DuckDB profile — colonne, tipi, mapping, sample rows
+    5. DuckDB profile — colonne, tipi, mapping, sample rows, missingness, warning
     6. Infer — granularità, anno minimo/massimo
 
     Args:
@@ -173,6 +175,10 @@ def preview_url(
 
     Returns:
         ``PreviewResult`` con tutti i campi compilati o stato di errore.
+        ``rows_scanned`` sono le righe del chunk scaricato (max 1 MB),
+        ``sample_rows_count`` quelle del sample da 50 righe e
+        ``row_count_estimate`` la proiezione a file intero quando il chunk
+        è troncato. ``sampled`` dice se il chunk è troncato.
     """
     # ── 1. HEAD probe ────────────────────────────────────────────────────────
     _owns_client = client is None
@@ -186,6 +192,9 @@ def preview_url(
         reachable = probe.get("status_code", 0) < 400
         http_status = probe.get("status_code")
         file_size = _parse_content_length(probe)
+        final_url = probe.get("final_url") or url
+        etag = probe.get("etag")
+        last_modified = probe.get("last_modified")
 
         # ── 2. Risoluzione formato ───────────────────────────────────────────
         fmt = resolve_preview_kind(
@@ -224,6 +233,7 @@ def preview_url(
         if content_status and content_status < 400:
             reachable = True
             http_status = content_status
+        final_url = fetched.get("final_url") or final_url
         # Content-Length da fetch_content: su 206 con Content-Range e' la
         # dimensione reale del file; altrimenti la lunghezza del chunk.
         content_file_size = fetched.get("content_length") or len(content)
@@ -303,9 +313,26 @@ def preview_url(
             sample_rows = profile.get("sample_rows", [])
 
             col_types = dict(zip(columns_raw, duckdb_types)) if columns_raw else {}
-            preview_row_count = len(sample_rows) if sample_rows else None
+            sample_rows_count = len(sample_rows) if sample_rows else None
+            # Alias deprecato: storicamente era il conteggio del sample.
+            preview_row_count = sample_rows_count
+            rows_scanned = profile.get("row_count")
+            missingness_top = profile.get("missingness_top") or []
+            warnings = profile.get("warnings") or []
             mapping_suggestions = profile.get("mapping_suggestions", {})
             robust_read_suggested = profile.get("robust_read_suggested", False)
+
+            # Chunk troncato: Content-Length noto e maggiore del chunk, oppure
+            # dimensione ignota e chunk pari alla soglia preview.
+            truncated = (file_size is not None and file_size > len(content)) or (
+                not file_size_was_known and len(content) >= 1024 * 1024
+            )
+            if rows_scanned is None:
+                row_count_estimate = None
+            elif truncated and file_size_was_known and file_size and content:
+                row_count_estimate = round(rows_scanned * file_size / len(content))
+            else:
+                row_count_estimate = rows_scanned if not truncated else None
 
             # ── 6. Infer ─────────────────────────────────────────────────────
             combined = (
@@ -322,63 +349,19 @@ def preview_url(
                     year_min = min(year_vals)
                     year_max = max(year_vals)
 
-            # ── 7. Qualità PA (solo CSV) ──────────────────────────────────────
-            quality_score: int | None = None
-            quality_structural_score: int | None = None
-            quality_semantic_score: int | None = None
-            quality_combined_score: int | None = None
-            quality_sampled: bool | None = None
-            quality_verdict: str | None = None
-            quality_flags: list[str] | None = None
-            quality_ontologies: dict[str, list[str]] | None = None
-            quality_note: str | None = None
-            try:
-                # Decodifica il contenuto per l'analisi qualità
-                csv_text = content.decode(enc or "utf-8", errors="replace")
-                # Rileva troncamento:
-                # - Content-Length noto e > chunk scaricato
-                # - Content-Length ignoto e chunk >= 1MB (soglia preview)
-                truncated = (file_size is not None and file_size > len(content)) or (
-                    not file_size_was_known and len(content) >= 1024 * 1024
-                )
-                qr = assess_quality(
-                    csv_text,
-                    sampled=truncated,
-                    known_sep=delim,
-                    known_encoding=enc,
-                    known_skip=skip,
-                )
-                quality_score = qr.score
-                quality_structural_score = qr.structural_score
-                quality_semantic_score = qr.semantic_score
-                quality_combined_score = qr.combined_score
-                quality_sampled = qr.sampled
-                quality_verdict = qr.verdict
-                quality_flags = qr.flags or None
-                quality_ontologies = qr.ontologies or None
-                quality_note = qr.note or None
-            except Exception as exc:
-                logger.debug("Quality check skipped for %s: %s", url, exc)
-
         finally:
             tmp_path.unlink(missing_ok=True)
 
         return PreviewResult(
-            quality_score=quality_score,
-            quality_structural_score=quality_structural_score,
-            quality_semantic_score=quality_semantic_score,
-            quality_combined_score=quality_combined_score,
-            quality_sampled=quality_sampled,
-            quality_verdict=quality_verdict,
-            quality_flags=quality_flags,
-            quality_ontologies=quality_ontologies,
-            quality_note=quality_note,
             url=url,
             status="success",
             reachable=reachable,
             http_status=http_status,
             file_size=file_size,
             resource_format=fmt.upper(),
+            final_url=final_url,
+            etag=etag,
+            last_modified=last_modified,
             encoding_suggested=enc,
             delim_suggested=delim,
             decimal_suggested=dec,
@@ -386,6 +369,12 @@ def preview_url(
             columns=columns_raw,
             col_types=col_types,
             preview_row_count=preview_row_count,
+            sample_rows_count=sample_rows_count,
+            rows_scanned=rows_scanned,
+            row_count_estimate=row_count_estimate,
+            sampled=truncated,
+            missingness_top=missingness_top,
+            warnings=warnings,
             robust_read_suggested=robust_read_suggested,
             mapping_suggestions=mapping_suggestions,
             granularity=granularity,

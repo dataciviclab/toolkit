@@ -185,7 +185,8 @@ def preview(
 ):
     """
     Preview remoto di un URL CSV/TSV: scarica un chunk, profila con DuckDB,
-    e restituisce colonne, tipi, granularità e intervallo anni.
+    e restituisce colonne, tipi, righe, missingness, warning, granularità
+    e intervallo anni.
 
     Solo CSV/TSV per ora. Usa ``toolkit scout <URL>`` per probe generico.
     """
@@ -217,24 +218,26 @@ def preview(
     typer.echo(f"  Skip rows:       {result.skip_suggested}")
     typer.echo(f"  Granularity:     {result.granularity}")
     typer.echo(f"  Year range:      {result.year_min} - {result.year_max}")
-    typer.echo(f"  Row count:       {result.preview_row_count}")
-    if result.quality_score is not None:
-        verdict_icon = {"buona": "✅", "accettabile": "⚠️", "scarsa": "🔴"}
-        icon = verdict_icon.get(result.quality_verdict or "", "")
-        typer.echo(
-            f"  Quality score:   {result.quality_score}/100 ({icon} {result.quality_verdict})"
+    typer.echo(f"  Rows scanned:    {result.rows_scanned}")
+    if result.sampled:
+        typer.echo(f"  Row estimate:    {result.row_count_estimate} (chunk troncato)")
+    typer.echo(f"  Sample rows:     {result.sample_rows_count}")
+    if result.col_types:
+        pairs = list(result.col_types.items())[:20]
+        rendered = ", ".join(f"{name}={dtype}" for name, dtype in pairs)
+        suffix = "" if len(result.col_types) <= 20 else f", ... +{len(result.col_types) - 20}"
+        typer.echo(f"  Types:           {rendered}{suffix}")
+    if result.missingness_top:
+        missing = ", ".join(
+            f"{item['column']}={item['missing_pct']:.1f}%" for item in result.missingness_top[:10]
         )
-        if result.quality_semantic_score is not None:
-            typer.echo(f"  Semantic:        {result.quality_semantic_score}/100 (indicativo)")
-        if result.quality_combined_score is not None:
-            typer.echo(f"  Combined:        {result.quality_combined_score}/100")
-        if result.quality_flags:
-            typer.echo(f"  Quality flags:   {', '.join(result.quality_flags)}")
-        if result.quality_ontologies:
-            families = sorted(result.quality_ontologies.keys())
-            typer.echo(f"  Ontologies:      {', '.join(families)}")
-        if result.quality_note:
-            typer.echo(f"  Quality note:    {result.quality_note}")
+        remaining = len(result.missingness_top) - 10
+        suffix = f", ... +{remaining}" if remaining > 0 else ""
+        typer.echo(f"  Missingness:     {missing}{suffix}")
+    if result.warnings:
+        typer.echo(f"  Warnings ({len(result.warnings)}):")
+        for warning in result.warnings:
+            typer.echo(f"    - {warning}")
     if result.columns:
         cols = result.columns
         typer.echo(f"  Columns ({len(cols)}): {', '.join(str(c) for c in cols[:20])}")

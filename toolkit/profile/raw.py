@@ -435,6 +435,41 @@ def _describe_columns(con: duckdb.DuckDBPyConnection) -> tuple[list[str], list[s
     return columns_raw, columns_norm, duckdb_types
 
 
+def _year_range_from_view(
+    con: duckdb.DuckDBPyConnection,
+    columns_raw: list[str],
+    duckdb_types: list[str],
+) -> tuple[int | None, int | None]:
+    """Estrae l'intervallo anni dalle colonne DATE/TIMESTAMP del profilo.
+
+    ``preview_url`` inferiva gli anni solo dai nomi colonna o dai primi 50
+    valori interi: una colonna ``data`` tipizzata DATE restava invisibile.
+    Qui la query gira sulla stessa view del profilo, quindi il range copre
+    tutte le righe del chunk (non il sample da 50).
+    """
+    date_cols = [
+        col
+        for col, dtype in zip(columns_raw, duckdb_types)
+        if dtype.upper().startswith(("DATE", "TIMESTAMP"))
+    ]
+    if not date_cols:
+        return None, None
+
+    exprs: list[str] = []
+    for col in date_cols:
+        ref = '"' + col.replace('"', '""') + '"'
+        exprs.append(f"MIN(EXTRACT(YEAR FROM {ref}))")
+        exprs.append(f"MAX(EXTRACT(YEAR FROM {ref}))")
+    row = con.execute(f"SELECT {', '.join(exprs)} FROM {RAW_INPUT_VIEW}").fetchone()
+    if row is None:
+        return None, None
+    mins = [value for value in row[0::2] if value is not None]
+    maxs = [value for value in row[1::2] if value is not None]
+    if not mins or not maxs:
+        return None, None
+    return int(min(mins)), int(max(maxs))
+
+
 def _sample_profile_rows(
     con: duckdb.DuckDBPyConnection,
     columns_raw: list[str],
@@ -549,6 +584,8 @@ def profile_with_read_cfg(
         - sample_rows (list[dict])
         - missingness_top (list[dict])
         - row_count (int | None)
+        - year_min (int | None)
+        - year_max (int | None)
         - mapping_suggestions (dict)
         - warnings (list[str]): extended with runtime-specific warnings
         - robust_read_suggested (bool): True if robust preset was needed
@@ -557,6 +594,8 @@ def profile_with_read_cfg(
     warnings = list(sniff_hints.get("warnings") or [])
     robust_read_suggested = False
     row_count: int | None = None
+    year_min: int | None = None
+    year_max: int | None = None
 
     try:
         with safe_connect() as con:
@@ -603,6 +642,7 @@ def profile_with_read_cfg(
             duckdb_type_map: dict[str, str] = {
                 raw: dtype for raw, dtype in zip(columns_raw, duckdb_types)
             }
+            year_min, year_max = _year_range_from_view(con, columns_raw, duckdb_types)
             sample_rows, missingness_top, null_counts = _sample_profile_rows(con, columns_raw)
             mapping_suggestions = _build_mapping_suggestions(
                 columns_raw, sample_rows, duckdb_types=duckdb_type_map
@@ -617,6 +657,7 @@ def profile_with_read_cfg(
         mapping_suggestions = {}
         robust_read_suggested = True
         row_count = None
+        year_min, year_max = None, None
 
     return {
         "columns_raw": columns_raw,
@@ -626,6 +667,8 @@ def profile_with_read_cfg(
         "missingness_top": missingness_top,
         "null_counts": null_counts,
         "row_count": row_count,
+        "year_min": year_min,
+        "year_max": year_max,
         "mapping_suggestions": mapping_suggestions,
         "warnings": warnings,
         "robust_read_suggested": robust_read_suggested,

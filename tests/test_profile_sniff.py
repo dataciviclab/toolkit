@@ -343,6 +343,25 @@ def test_profile_with_read_cfg_reads_exactly_like_runtime(tmp_path: Path):
 
 
 @pytest.mark.policy
+def test_profile_with_read_cfg_extracts_year_range_from_date_columns(tmp_path: Path):
+    """Una colonna DATE produce year_min/year_max dal chunk, non dal sample."""
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_text(
+        "data,valore\n2019-01-01,1\n2020-06-30,2\n2024-12-31,3\n",
+        encoding="utf-8",
+    )
+    sniff_hints = sniff_source_file(csv_path)
+    result = profile_with_read_cfg(
+        csv_path,
+        sniff_hints,
+        {"delim": ",", "encoding": "utf-8", "header": True},
+    )
+
+    assert result["year_min"] == 2019
+    assert result["year_max"] == 2024
+
+
+@pytest.mark.policy
 def test_profile_with_read_cfg_retry_sets_robust_read_suggested(tmp_path: Path):
     """Quando la config dichiarata non basta e serve il preset robusto, il flag è True.
 

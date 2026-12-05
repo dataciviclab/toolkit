@@ -105,6 +105,19 @@ class TestPreviewUrl:
         assert result.row_count_estimate == 60
 
     @pytest.mark.contract
+    def test_preview_year_range_from_date_column(self, monkeypatch):
+        """Una colonna DATE produce year_min/year_max, non None."""
+        content = b"data,valore\n2019-01-01,1\n2024-12-31,2\n"
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, content)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert result.year_min == 2019
+        assert result.year_max == 2024
+
+    @pytest.mark.contract
     def test_preview_exposes_missingness(self, monkeypatch):
         """La missingness calcolata dal profilo arriva nel PreviewResult."""
         header = "comune,anno,valore\n"

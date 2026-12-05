@@ -340,14 +340,18 @@ def preview_url(
             )
             granularity = infer_granularity(combined)
 
-            year_min, year_max = _extract_years_from_columns(columns_raw)
+            year_min = profile.get("year_min")
+            year_max = profile.get("year_max")
 
-            # Fallback: anni da sample rows
-            if year_min is None and sample_rows:
-                year_vals = extract_year_values_from_sample(sample_rows, columns_raw)
-                if year_vals:
-                    year_min = min(year_vals)
-                    year_max = max(year_vals)
+            # Fallback: nomi colonna e sample rows (per CSV senza tipi DATE)
+            if year_min is None and year_max is None:
+                year_min, year_max = _extract_years_from_columns(columns_raw)
+
+                if year_min is None and sample_rows:
+                    year_vals = extract_year_values_from_sample(sample_rows, columns_raw)
+                    if year_vals:
+                        year_min = min(year_vals)
+                        year_max = max(year_vals)
 
         finally:
             tmp_path.unlink(missing_ok=True)

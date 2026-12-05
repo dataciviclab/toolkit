@@ -67,7 +67,7 @@ def run_preflight(
     1. **Config check**: valida dataset.yml con ``validate_config``.
     2. **Probe + preview**: per ogni anno e ogni fonte remota:
        - ``http_file`` / ``http_post_file`` (CSV) → ``preview_url``
-         (reachability + encoding + schema)
+         (reachability + encoding + schema + righe + warning)
        - ``ckan`` → ``probe_url_headers`` (reachability)
        - ``local_file``, ``sdmx``, ``sparql`` → skip (non timeoutano)
     3. **SQL check** (solo con ``sql_check=True``):
@@ -101,6 +101,9 @@ def run_preflight(
                         "delim": str | None,
                         "columns": list[str] | None,
                         "col_types": dict[str, str] | None,
+                        "rows_scanned": int | None,
+                        "missingness_top": list[dict],
+                        "warnings": list[str],
                     },
                     ...
                 ],
@@ -168,6 +171,9 @@ def run_preflight(
                 "delim": None,
                 "columns": None,
                 "col_types": None,
+                "rows_scanned": None,
+                "missingness_top": [],
+                "warnings": [],
             }
 
             if stype in ("http_file", "http_post_file"):
@@ -209,6 +215,9 @@ def run_preflight(
                 entry["delim"] = preview.delim_suggested
                 entry["columns"] = preview.columns
                 entry["col_types"] = getattr(preview, "col_types", None)
+                entry["rows_scanned"] = getattr(preview, "rows_scanned", None)
+                entry["missingness_top"] = getattr(preview, "missingness_top", []) or []
+                entry["warnings"] = getattr(preview, "warnings", []) or []
 
                 # Cache per anni successivi (se URL non ha {year})
                 _probe_cache[url] = {
@@ -222,6 +231,9 @@ def run_preflight(
                         "delim",
                         "columns",
                         "col_types",
+                        "rows_scanned",
+                        "missingness_top",
+                        "warnings",
                     )
                     if k in entry
                 }

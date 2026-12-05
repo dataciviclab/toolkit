@@ -222,6 +222,8 @@ class TestPreflightOps:
         assert src["encoding"] == "utf-8"
         assert src["delim"] == ","
         assert src["columns"] == ["comune", "anno", "valore"]
+        assert src["rows_scanned"] == 10
+        assert src["warnings"] == []
         assert "quality_score" not in src
         assert "quality_verdict" not in src
 

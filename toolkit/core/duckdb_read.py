@@ -439,6 +439,16 @@ def _execute_csv_mode(
     return ReadInfo(source=source, params_used=params_used)
 
 
+def _force_eager(con: duckdb.DuckDBPyConnection) -> None:
+    """Esegue una query sulla view per far scattare gli errori di parsing.
+
+    DuckDB crea la view in modo lazy: un CSV malformato non fallisce al
+    ``CREATE VIEW`` ma al primo SELECT. Il profilo deve forzare quel SELECT
+    *dentro* il try del fallback strict→robust, altrimenti il retry non parte.
+    """
+    con.execute(f"SELECT COUNT(*) FROM {RAW_INPUT_VIEW}").fetchone()
+
+
 def _read_csv_relation(
     con: duckdb.DuckDBPyConnection,
     input_files: list[RawInputFile],
@@ -446,24 +456,31 @@ def _read_csv_relation(
     *,
     mode: str,
     logger,
+    eager: bool = False,
 ) -> ReadInfo:
     if mode == "robust":
-        return _execute_csv_mode(
+        info = _execute_csv_mode(
             con,
             input_files,
             robust_preset(read_cfg),
             source="robust",
             logger=logger,
         )
+        if eager:
+            _force_eager(con)
+        return info
 
     try:
-        return _execute_csv_mode(
+        info = _execute_csv_mode(
             con,
             input_files,
             read_cfg,
             source="strict",
             logger=logger,
         )
+        if eager:
+            _force_eager(con)
+        return info
     except Exception as exc:
         if mode == "strict":
             raise ValueError(
@@ -471,6 +488,13 @@ def _read_csv_relation(
             ) from exc
 
         short_msg = f"{type(exc).__name__}: {exc}"
+        # Un read fallito lascia la transazione DuckDB in stato aborted: il
+        # retry robusto sullo stesso connection fallirebbe con un errore
+        # diverso (o con lo stesso). Riporta la connessione a uno stato pulito.
+        try:
+            con.rollback()
+        except Exception:
+            pass
         # Capture what the strict config had before robust preset is applied.
         # This determines whether robust had to use workarounds that strict didn't.
         strict_null_padding = read_cfg.get("null_padding", False)
@@ -494,6 +518,8 @@ def _read_csv_relation(
                 source="robust",
                 logger=logger,
             )
+            if eager:
+                _force_eager(con)
             # Log AFTER successful robust execution — never before.
             if workaround_was_needed:
                 logger.warning(
@@ -528,6 +554,7 @@ def read_raw_to_relation(
     logger,
     *,
     bind_raw_input: bool = True,
+    eager: bool = False,
 ) -> ReadInfo:
     if not bind_raw_input:
         # Compose senza RAW (raw.enabled=false): il CLEAN legge i support
@@ -571,4 +598,5 @@ def read_raw_to_relation(
         read_cfg,
         mode=normalized_mode,
         logger=logger,
+        eager=eager,
     )

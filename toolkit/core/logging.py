@@ -7,6 +7,7 @@ from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
+from rich.console import Console
 from rich.logging import RichHandler
 
 _ASCII_FALLBACKS = {
@@ -81,6 +82,7 @@ def get_logger(
 
     logger.addHandler(
         RichHandler(
+            console=Console(stderr=True),
             rich_tracebacks=True,
             show_path=False,
             show_level=True,

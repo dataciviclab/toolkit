@@ -362,6 +362,29 @@ def test_profile_with_read_cfg_extracts_year_range_from_date_columns(tmp_path: P
 
 
 @pytest.mark.policy
+def test_profile_fallback_forces_eager_read(tmp_path: Path):
+    """Un errore di parsing lazy (al primo SELECT) deve attivare il retry robusto.
+
+    Regressione: DuckDB crea la view in modo lazy, quindi un CSV con quote
+    non chiusa falliva dentro `_sample_profile_rows` e il profilo restituiva
+    zero colonne, senza passare al preset robusto.
+    """
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_text('a,b\n1,2\n"unterminated\n', encoding="utf-8")
+    sniff_hints = sniff_source_file(csv_path)
+
+    result = profile_with_read_cfg(
+        csv_path,
+        sniff_hints,
+        {"delim": ",", "encoding": "utf-8", "header": True},
+    )
+
+    assert result["columns_raw"] == ["a", "b"]
+    assert result["robust_read_suggested"] is True
+    assert any("profile_read_retry" in warning for warning in result["warnings"])
+
+
+@pytest.mark.policy
 def test_profile_with_read_cfg_retry_sets_robust_read_suggested(tmp_path: Path):
     """Quando la config dichiarata non basta e serve il preset robusto, il flag è True.
 

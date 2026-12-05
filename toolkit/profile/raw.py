@@ -425,6 +425,7 @@ def create_profile_relation(
         cfg,
         read_mode,
         logger if logger is not None else get_logger("toolkit.profile"),
+        eager=True,
     )
 
 

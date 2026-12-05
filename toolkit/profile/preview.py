@@ -317,6 +317,27 @@ def preview_url(
                     skip_suggested=skip,
                 )
 
+            # Alcuni CSV PA (es. consip/amministrazioni) hanno un header che
+            # inizia con `#`: il reader di default fallisce, ma con quote/escape
+            # espliciti legge. Ritenta solo per diagnosi, non cambia il runtime:
+            # il warning dice cosa aggiungere a clean.read.
+            profile_warnings = profile.get("warnings") or []
+            if (
+                not profile.get("columns_raw")
+                and any(str(w).startswith("profile_failed:") for w in profile_warnings)
+                and b'"' in content
+                and not effective_read_cfg.get("quote")
+            ):
+                retry_cfg = {**effective_read_cfg, "quote": '"', "escape": '"'}
+                retry = profile_with_read_cfg(tmp_path, sniff, retry_cfg)
+                if retry.get("columns_raw"):
+                    retry["warnings"] = list(retry.get("warnings") or []) + [
+                        "profile_retry_quote: profiled with quote='\"' escape='\"' "
+                        "after the default read failed; add quote/escape to clean.read "
+                        "to read the same file"
+                    ]
+                    profile = retry
+
             columns_raw = profile.get("columns_raw", [])
             duckdb_types = profile.get("duckdb_types", [])
             sample_rows = profile.get("sample_rows", [])

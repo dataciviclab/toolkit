@@ -171,6 +171,51 @@ class TestPreviewUrl:
         assert result.row_count_estimate == 100
 
     @pytest.mark.contract
+    def test_preview_retries_profile_with_quote(self, monkeypatch):
+        """Un header con `#` che fallisce al primo read viene riprovato con quote/escape."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b'#a,b\n"1","2"\n')
+
+        calls: list[dict] = []
+
+        def _profile(*args, **kwargs):
+            cfg = args[2]
+            calls.append(dict(cfg))
+            if len(calls) == 1:
+                return {
+                    "columns_raw": [],
+                    "duckdb_types": [],
+                    "sample_rows": [],
+                    "missingness_top": [],
+                    "row_count": None,
+                    "mapping_suggestions": {},
+                    "warnings": ["profile_failed: InvalidInputError: bad header"],
+                    "robust_read_suggested": False,
+                }
+            return {
+                "columns_raw": ["#a", "b"],
+                "duckdb_types": ["VARCHAR", "VARCHAR"],
+                "sample_rows": [{"#a": "1", "b": "2"}],
+                "missingness_top": [],
+                "row_count": 1,
+                "mapping_suggestions": {},
+                "warnings": [],
+                "robust_read_suggested": True,
+            }
+
+        import toolkit.profile.preview as mod
+
+        monkeypatch.setattr(mod, "profile_with_read_cfg", _profile)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert result.columns == ["#a", "b"]
+        assert calls[1]["quote"] == '"'
+        assert calls[1]["escape"] == '"'
+        assert any("profile_retry_quote" in warning for warning in result.warnings)
+
+    @pytest.mark.contract
     def test_preview_marks_profile_failure_as_error(self, monkeypatch):
         """Un profilo vuoto non è `success`: il warning `profile_failed` diventa status."""
         _mock_probe(monkeypatch)

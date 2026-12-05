@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Deprecated
+
+- **Server MCP `toolkit`**: deprecato il 2026-12-05, rimozione prevista il 2026-12-19. Le capacità restano nella CLI (`toolkit inspect config`, `inspect runs`, `contract`, `registry`, `scout`, `preview`); discovery org-wide e dati pubblicati passano a dcl-mcp (`find`, `gcs_query`). Istruzioni del server e README lo dichiarano; il codice resta invariato fino alla rimozione.
+
 ### Added
 
 - **`raw.sources[].args.format` per SPARQL**: passa `format=<valore>` all'endpoint (es. `csv`, `application/sparql-results+json`). Serve ai Virtuoso che ignorano l'header `Accept` e scelgono il formato solo via query param, come `sparql-noipa.mef.gov.it`: senza `format` la stessa query torna XML (201901: 20k righe in ~4s), con `format=csv` torna CSV diretto (`previdenziali 202601`: 138.654 righe in 12s invece di 42s + parsing XML). Default assente = comportamento storico invariato; il query param è aggiunto sia al POST sia al GET, preservando un'eventuale query string esistente.

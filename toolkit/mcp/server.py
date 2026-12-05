@@ -1,4 +1,8 @@
-"""Toolkit MCP server.
+"""Toolkit MCP server — DEPRECATO.
+
+Deprecato il 2026-12-05, rimozione prevista il 2026-12-19. La CLI ``toolkit``
+copre le stesse capacità (stesso backend ``toolkit.domain.layer``); per i
+dati pubblicati usare il server ``dataciviclab`` (dcl-mcp).
 
 Espone 4 tool aggregati per ispezione dataset, query, pipeline e fonti.
 
@@ -49,6 +53,16 @@ from .registry_ops import (
 mcp = create_mcp_server(
     name="toolkit",
     instructions=(
+        "⚠️ DEPRECATO (2026-12-05) — questo server sarà rimosso il 2026-12-19.\n"
+        "Sostituti:\n"
+        "- SQL/schema/preview/profile locale → `toolkit inspect config` "
+        "(`-m sql|schema|preview|profile`, `-l raw|clean|mart`)\n"
+        "- run history → `toolkit inspect runs`\n"
+        "- contratti → `toolkit contract`\n"
+        "- registry → `toolkit registry list|show`\n"
+        "- probe/CKAN/link da URL → `toolkit scout <url>`\n"
+        "- preview CSV/TSV remoto → `toolkit preview <url>`\n"
+        "- dati pubblicati (clean/mart su GCS) → server `dataciviclab` (dcl-mcp, `gcs_query`)\n\n"
         "Toolkit pipeline server — ispeziona dataset, esegue query, "
         "e fornisce contratti per agenti AI.\n\n"
         "Routing: discovery org-wide, dati published (clean/mart su GCS) e "
@@ -75,6 +89,8 @@ mcp = create_mcp_server(
 @mcp.tool(
     description=(
         "Ispezione dataset: find, overview, status.\n\n"
+        "[DEPRECATO 2026-12-05 → rimozione 2026-12-19]\n"
+        "Usa la CLI `toolkit` (inspect config / inspect runs).\n\n"
         "Actions:\n"
         "- find: cerca dataset per slug/testo/source (params: query, layer, limit, source, stage, status_filter). "
         "È la vista live su workspace+GCS (registry committati, sviluppo locale): "
@@ -170,6 +186,8 @@ def toolkit_dataset(
 @mcp.tool(
     description=(
         "Query dati: SQL su dataset (raw/clean/mart) o preview URL CSV/TSV.\n\n"
+        "[DEPRECATO 2026-12-05 → rimozione 2026-12-19]\n"
+        "Usa la CLI `toolkit` (inspect config -m sql / preview).\n\n"
         "Actions:\n"
         "- run: esegui SQL su uno o piu' dataset\n"
         "  Params: datasets (list[str]), sql, layer, mode, year, limit, dry_run, config_path, mart_index, mart_name, table\n"
@@ -250,6 +268,8 @@ def toolkit_query(
 @mcp.tool(
     description=(
         "Pipeline toolkit: contratti, run history e registry.\n\n"
+        "[DEPRECATO 2026-12-05 → rimozione 2026-12-19]\n"
+        "Usa la CLI `toolkit` (contract / inspect runs / registry).\n\n"
         "Actions:\n"
         "- contract: contratti pipeline per layer (params: layer)\n"
         "- runs: lista run records (params: config_path, year, since, until, status, limit, cross_year)\n"
@@ -321,6 +341,8 @@ def toolkit_pipeline(
 @mcp.tool(
     description=(
         "Fonti dati esterne: probe HTTP, CKAN, HTML links, SPARQL.\n\n"
+        "[DEPRECATO 2026-12-05 → rimozione 2026-12-19]\n"
+        "Usa la CLI `toolkit` (scout <url>).\n\n"
         "Actions:\n"
         "- probe: reachability + routing auto (params: url, timeout)\n"
         "- ckan: fetch dataset CKAN (params: endpoint, package_id, timeout)\n"

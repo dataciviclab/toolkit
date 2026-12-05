@@ -759,6 +759,7 @@ def _run_batch(
     root: str | None = None,
     json_output: bool = False,
     dry_run: bool = False,
+    refresh_support: bool = False,
 ) -> None:
     """Esegue piu' config in sequenza e stampa un report aggregato.
 
@@ -775,6 +776,8 @@ def _run_batch(
         root: Override root output.
         json_output: Output JSON.
         dry_run: Solo plan senza esecuzione.
+        refresh_support: Rigenera i support anche se gli output esistono
+            (stesso significato di ``toolkit run --refresh-support``).
     """
     config_paths = _read_config_list(Path(batch_file))
 
@@ -803,6 +806,7 @@ def _run_batch(
                     sample_bytes=sample_bytes,
                     root=root,
                     dry_run=dry_run,
+                    refresh_support=refresh_support,
                 )
                 status = "SUCCESS" if results["status"] == "passed" else "FAILED"
                 # In dry-run, un esito ok e' un piano valido, non una run eseguita
@@ -1296,6 +1300,7 @@ def register(app: typer.Typer) -> None:
                 root=root,
                 json_output=json_output,
                 dry_run=dry_run,
+                refresh_support=refresh_support,
             )
             return
         # Unifica --year e --years

@@ -663,6 +663,11 @@ def read_raw_to_relation(
             raise TypeError(f"Expected Path or RawInputFile, got {type(f)}")
 
     exts = {f.path.suffix.lower() for f in normalized}
+    if read_cfg.get("encoding") == "auto" and not exts <= {".csv", ".tsv", ".txt"}:
+        raise ValueError(
+            f"clean.read.encoding: auto supporta solo file .csv/.tsv/.txt; ricevuti: {sorted(exts)}"
+        )
+
     if exts <= {".parquet"}:
         info = _execute_parquet_read(con, normalized)
         logger.info("read_csv params used: source=parquet params={}")

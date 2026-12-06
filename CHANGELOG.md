@@ -51,6 +51,7 @@
 
 ### Fixed
 
+- **`encoding: auto` su estensioni non CSV**: se il read contiene `.csv` insieme a `.xls`/`.parquet`, `read_raw_to_relation` fallisce subito con `clean.read.encoding: auto supporta solo file .csv/.tsv/.txt`, invece di lasciare che DuckDB risponda `The CSV Reader does not support the encoding: "auto"`.
 - **`rejected_rows` ora sono reali**: il probe di `ignore_errors` usava `SELECT count(*)`, che non popola `reject_errors`, e il probe strict falliva prima lasciando la connessione aborted. Ora il reject probe fa `COPY (SELECT * FROM read_csv(...)) TO devnull` (legge tutte le colonne, non materializza) e il probe strict gira dopo. Verificato su Consip `gare-asp`: 20 righe `INVALID ENCODING` su 22.143, non più `None`.
 - **`preview`: il chunk viene tagliato all'ultimo record completo**: il Range GET da 1 MB può fermarsi a metà di un campo quotato (Consip `gareasp`). DuckDB, anche col preset robusto, non sempre recupera un record con quote non chiusa; `preview_url` ora taglia il testo all'ultimo newline fuori dalle quote prima di profilarlo. `gareasp` passa da `profile_failed` a 25 colonne e 1.844 righe (2026) con la config quote/escape.
 - **Log su stderr, `--json` parsabile**: `RichHandler` ora scrive su `Console(stderr=True)`. Prima i warning finivano su stdout e un comando `--json` con warning produceva output non-JSON (visto su `toolkit preview` di Consip/MEF): andava estratto l'ultimo oggetto a mano.

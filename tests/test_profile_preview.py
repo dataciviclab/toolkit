@@ -48,6 +48,7 @@ def _mock_fetch(
     *,
     content_length: int | None = None,
     method: str = "range",
+    final_url: str | None = None,
 ):
     """Mock fetch_content per non fare HTTP reale."""
     import toolkit.profile.preview as mod
@@ -66,7 +67,7 @@ def _mock_fetch(
                 "content": content,
                 "content_type": "text/csv",
                 "status_code": status_code,
-                "final_url": url,
+                "final_url": url if final_url is None else final_url,
                 "method": method,
                 "content_length": content_length,
             },
@@ -321,13 +322,27 @@ class TestPreviewUrl:
                 "last_modified": "Wed, 01 Jan 2025 00:00:00 GMT",
             },
         )
-        _mock_fetch(monkeypatch, b"a,b\n1,2\n")
+        _mock_fetch(
+            monkeypatch,
+            b"a,b\n1,2\n",
+            final_url="https://example.test/redirected.csv",
+        )
 
         result = preview_url("https://example.test/data.csv")
 
-        assert result.final_url == "https://example.test/data.csv"
+        assert result.final_url == "https://example.test/redirected.csv"
         assert result.etag == '"abc"'
         assert result.last_modified == "Wed, 01 Jan 2025 00:00:00 GMT"
+
+    @pytest.mark.contract
+    def test_preview_falls_back_to_probe_final_url(self, monkeypatch):
+        """Se il fetch non espone final_url, resta quello della probe."""
+        _mock_probe(monkeypatch, {"final_url": "https://example.test/from-probe.csv"})
+        _mock_fetch(monkeypatch, b"a,b\n1,2\n", final_url="")
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.final_url == "https://example.test/from-probe.csv"
 
     @pytest.mark.contract
     def test_preview_estimates_rows_on_sampled_chunk(self, monkeypatch):

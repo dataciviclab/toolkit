@@ -25,6 +25,7 @@ from typing import Any
 from lab_connectors.http import HttpClient
 
 from toolkit.core.exceptions import DownloadError
+from toolkit.plugins._http_utils import merge_headers
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +44,12 @@ class DbnomicsSource:
         page_size: int = 1000,
         max_pages: int = 200,
         base_url: str | None = None,
+        headers: dict[str, str] | None = None,
     ):
         self.timeout = timeout
         self.retries = retries
         self.user_agent = user_agent or "dataciviclab-toolkit-dbnomics/0.1"
+        self.headers = dict(headers or {})
         self.page_size = max(1, min(int(page_size), 1000))  # API cap 1000
         self.max_pages = max(1, int(max_pages))
         self.base_url = (base_url or DBNOMICS_BASE).rstrip("/")
@@ -155,7 +158,7 @@ class DbnomicsSource:
     def _get_json(self, path: str, params: dict[str, str]) -> dict:
         # path = "{provider}/{dataset}" → GET /v22/series/{provider}/{dataset}
         url = f"{self.base_url}/series/{path.lstrip('/')}"
-        result = self._client.get(url, params=params)
+        result = self._client.get(url, params=params, headers=merge_headers(self.headers))
         if not result.is_ok or result.response is None:
             err = result.err
             raise DownloadError(f"dbnomics request failed: {err or 'no response'} for {url}")

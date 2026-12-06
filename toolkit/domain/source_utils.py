@@ -26,7 +26,7 @@ def resolve_source(src, year: int) -> dict[str, Any]:
 
     client = src.get("client") if isinstance(src, dict) else getattr(src, "client", None)
     if not client:
-        client_keys = ("timeout", "retries", "max_retries", "user_agent")
+        client_keys = ("timeout", "retries", "max_retries", "user_agent", "headers")
         if isinstance(src, dict):
             client = {key: src.get(key) for key in client_keys if src.get(key) is not None}
         else:

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 from lab_connectors.http import HttpClient
 
 from toolkit.core.exceptions import DownloadError
-from toolkit.plugins._http_utils import truncate_at_line
+from toolkit.plugins._http_utils import merge_headers, truncate_at_line
 
 logger = logging.getLogger(__name__)
 
@@ -145,10 +145,17 @@ def _force_https(url: str) -> str:
 class CkanSource:
     """Resolve a CKAN resource via resource_show, then download its current URL."""
 
-    def __init__(self, timeout: int = 60, retries: int = 2, user_agent: str | None = None):
+    def __init__(
+        self,
+        timeout: int = 60,
+        retries: int = 2,
+        user_agent: str | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         self.timeout = timeout
         self.retries = retries
         self.user_agent = user_agent or "dataciviclab-toolkit/0.1"
+        self.headers = dict(headers or {})
         self._client = HttpClient(
             timeout=timeout,
             max_retries=retries,
@@ -156,7 +163,7 @@ class CkanSource:
         )
 
     def _get_json(self, url: str, params: dict[str, Any]) -> dict:
-        result = self._client.get(url, params=params)
+        result = self._client.get(url, params=params, headers=merge_headers(self.headers))
         if result.is_ok and result.response is not None:
             response = result.response
             if response.status_code != 200:
@@ -169,10 +176,10 @@ class CkanSource:
         raise DownloadError(str(err) if err else f"Failed to fetch CKAN metadata from {url}")
 
     def _download_bytes(self, url: str, sample_bytes: int | None = None) -> bytes:
-        headers = None
+        range_headers = None
         if sample_bytes is not None:
-            headers = {"Range": f"bytes=0-{sample_bytes - 1}"}
-        result = self._client.get(url, headers=headers)
+            range_headers = {"Range": f"bytes=0-{sample_bytes - 1}"}
+        result = self._client.get(url, headers=merge_headers(self.headers, range_headers))
         if result.is_ok and result.response is not None:
             response = result.response
             if response.status_code not in (200, 206):

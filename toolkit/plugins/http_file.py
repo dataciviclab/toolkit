@@ -8,7 +8,7 @@ import subprocess
 from lab_connectors.http import HttpClient
 
 from toolkit.core.exceptions import DownloadError
-from toolkit.plugins._http_utils import is_non_truncable_url, truncate_at_line
+from toolkit.plugins._http_utils import is_non_truncable_url, merge_headers, truncate_at_line
 
 logger = logging.getLogger("toolkit.plugins.http_file")
 
@@ -20,10 +20,17 @@ class HttpFileSource:
     HttpResult into toolkit's DownloadError contract.
     """
 
-    def __init__(self, timeout: int = 60, retries: int = 2, user_agent: str | None = None):
+    def __init__(
+        self,
+        timeout: int = 60,
+        retries: int = 2,
+        user_agent: str | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         self.timeout = timeout
         self.retries = retries
         self.user_agent = user_agent or "dataciviclab-toolkit/0.1"
+        self.headers = dict(headers or {})
         self._client = HttpClient(
             timeout=timeout,
             max_retries=retries,
@@ -39,9 +46,10 @@ class HttpFileSource:
             )
             sample_bytes = None
 
-        headers = None
+        range_headers = None
         if sample_bytes is not None:
-            headers = {"Range": f"bytes=0-{sample_bytes - 1}"}
+            range_headers = {"Range": f"bytes=0-{sample_bytes - 1}"}
+        headers = merge_headers(self.headers, range_headers)
         result = self._client.get(url, headers=headers)
         if result.is_ok and result.response is not None:
             status = result.response.status_code
@@ -49,7 +57,9 @@ class HttpFileSource:
                 # AEM/Akamai e simili bloccano requests (anche via proxy) ma
                 # accettano wget: unico fallback verificato su open-pnrr.
                 if status in (403, 407):
-                    content = _try_wget(url, self.timeout, self.user_agent, sample_bytes)
+                    content = _try_wget(
+                        url, self.timeout, self.user_agent, sample_bytes, self.headers
+                    )
                     if content is not None:
                         return content
                     proxy = _get_proxy_from_env()
@@ -60,7 +70,7 @@ class HttpFileSource:
                             url,
                         )
                         return _fetch_via_curl(
-                            url, proxy, self.timeout, self.user_agent, sample_bytes
+                            url, proxy, self.timeout, self.user_agent, sample_bytes, self.headers
                         )
                 raise DownloadError(f"HTTP {status} for {url}")
             content = result.response.content
@@ -80,7 +90,9 @@ class HttpFileSource:
                     result.err
                     or f"HTTP {result.response.status_code if result.response else 'no response'}",
                 )
-                return _fetch_via_curl(url, proxy, self.timeout, self.user_agent, sample_bytes)
+                return _fetch_via_curl(
+                    url, proxy, self.timeout, self.user_agent, sample_bytes, self.headers
+                )
 
         err = result.err
         raise DownloadError(str(err) if err else f"Failed to fetch {url}")
@@ -100,6 +112,7 @@ def _try_wget(
     timeout: int,
     user_agent: str,
     sample_bytes: int | None = None,
+    headers: dict[str, str] | None = None,
 ) -> bytes | None:
     """Scarica l'URL con wget diretto; ``None`` se non disponibile o fallisce.
 
@@ -120,9 +133,10 @@ def _try_wget(
         "--tries=1",
         "-O",
         "-",
-        "--",
-        url,
     ]
+    for key, value in (headers or {}).items():
+        cmd.append(f"--header={key}: {value}")
+    cmd += ["--", url]
     try:
         result = subprocess.run(cmd, capture_output=True, timeout=timeout + 5)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -149,6 +163,7 @@ def _fetch_via_curl(
     timeout: int,
     user_agent: str,
     sample_bytes: int | None = None,
+    headers: dict[str, str] | None = None,
 ) -> bytes:
     """Scarica URL tramite curl con proxy.
 
@@ -171,6 +186,8 @@ def _fetch_via_curl(
         "-w",
         "\n%{http_code}",
     ]
+    for key, value in (headers or {}).items():
+        cmd += ["-H", f"{key}: {value}"]
     if sample_bytes is not None:
         cmd += ["-r", f"0-{sample_bytes - 1}"]
     cmd += ["--", url]

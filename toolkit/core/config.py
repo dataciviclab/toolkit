@@ -653,6 +653,11 @@ class RawSourceConfig:
             _validate_incremental(raw_incremental, args, field_name)
             incremental = raw_incremental
         stype = str(d.get("type", "http_file"))
+        if stype in {"local_file", "script"} and client.get("headers"):
+            raise ValueError(
+                f"{field_name}.client.headers non è applicabile a type={stype}: "
+                "la fonte non fa richieste HTTP"
+            )
         freshness = _validate_freshness(d.get("freshness"), stype, field_name)
         return RawSourceConfig(
             name=d.get("name"),

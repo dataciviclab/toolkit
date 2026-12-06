@@ -476,7 +476,11 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
             },
             module="toolkit.plugins.sparql",
             class_name="SparqlSource",
-            factory=lambda cls: lambda **client: cls(timeout=client.get("timeout", 60)),
+            factory=lambda cls: (
+                lambda **client: cls(
+                    timeout=client.get("timeout", 60), headers=client.get("headers")
+                )
+            ),
             fetch=_fetch_sparql,
             ext_mode="fixed",
             fixed_ext=".csv",

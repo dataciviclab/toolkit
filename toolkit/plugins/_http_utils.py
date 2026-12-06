@@ -52,3 +52,16 @@ def truncate_at_line(content: bytes, sample_bytes: int) -> bytes:
     if last_newline > 0:
         content = content[: last_newline + 1]
     return content
+
+
+def merge_headers(
+    base: dict[str, str] | None, extra: dict[str, str] | None = None
+) -> dict[str, str]:
+    """Unisce gli header di config (``client.headers``) con quelli della richiesta.
+
+    ``extra`` vince sulle chiavi omonime: gli header richiesti dal plugin
+    (es. ``Accept``, ``Range``) devono prevalere su quelli generici dell'utente.
+    Ritorna sempre un dict (anche vuoto), così i consumer possono leggerlo
+    senza guardie sul ``None``.
+    """
+    return {**(base or {}), **(extra or {})}

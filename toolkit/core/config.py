@@ -644,6 +644,12 @@ class RawSourceConfig:
             )
         else:
             raise ValueError(f"{field_name}.client must be a mapping")
+        headers = client.get("headers")
+        if headers is not None and (
+            not isinstance(headers, dict)
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items())
+        ):
+            raise ValueError(f"{field_name}.client.headers must be a mapping of string to string")
         args = d.get("args", {})
         raw_incremental = d.get("incremental")
         incremental: dict | None = None

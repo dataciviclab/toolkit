@@ -90,6 +90,8 @@ def _write_test_config(path: Path) -> Path:
                 "        timeout: 30",
                 "        retries: 3",
                 '        user_agent: "test-ua"',
+                "        headers:",
+                '          X-Test: "1"',
                 "      args:",
                 '        url: "https://example.org/data_{year}.csv"',
                 "    - name: ckan_portal",
@@ -355,6 +357,34 @@ class TestPreflightOps:
         assert captured["read_cfg"]["quote"] == '"'
         assert captured["read_cfg"]["escape"] == '"'
         client.close()
+
+    @pytest.mark.policy
+    def test_preflight_passes_headers_to_preview(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _mock_http
+    ) -> None:
+        """`client.headers` arriva a preview_url, non resta nel dict del client."""
+        captured: dict = {}
+        fake = SimpleNamespace(
+            status="success",
+            reachable=True,
+            http_status=200,
+            file_size=1024,
+            resource_format="CSV",
+            encoding_suggested="utf-8",
+            delim_suggested=",",
+            columns=["comune", "anno", "valore"],
+        )
+
+        def fake_preview(url, **kwargs):
+            captured.update(kwargs)
+            return fake
+
+        monkeypatch.setattr("toolkit.profile.preview.preview_url", fake_preview)
+        config_path = _write_test_config(tmp_path)
+        run_preflight(str(config_path))
+
+        assert captured["headers"] == {"X-Test": "1"}
+        captured["client"].close()
 
     @pytest.mark.policy
     def test_preflight_fails_when_profile_fails(

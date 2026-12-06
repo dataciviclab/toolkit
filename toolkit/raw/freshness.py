@@ -29,9 +29,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from lab_connectors.http.probe import PROBE_TIMEOUT, probe_url_headers
+from lab_connectors.http.probe import PROBE_TIMEOUT
 
 from toolkit.core.source_types import supports_probe
+from toolkit.scout.http import probe_url_headers
 
 DEFAULT_USER_AGENT = "dataciviclab-toolkit/0.1"
 
@@ -65,6 +66,7 @@ def probe_fingerprint(
             str(url),
             timeout=int(client.get("timeout") or timeout),
             user_agent=str(client.get("user_agent") or DEFAULT_USER_AGENT),
+            headers=client.get("headers"),
         )
     except Exception:  # noqa: BLE001 — probe best-effort, il fetch resta la verità
         return None

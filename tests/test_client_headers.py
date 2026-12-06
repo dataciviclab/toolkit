@@ -155,3 +155,100 @@ def test_resolve_source_keeps_headers_for_preflight() -> None:
     resolved = resolve_source(src.to_dict(), 2024)
 
     assert resolved["client"]["headers"] == HEADERS
+
+
+@pytest.mark.policy
+def test_headers_must_be_string_mapping() -> None:
+    """`headers` non è solo accettato: deve essere dict[str, str]."""
+    with pytest.raises(ValueError, match=r"client\.headers must be a mapping"):
+        RawSourceConfig.from_dict({"name": "x", "type": "http_file", "client": {"headers": "X: 1"}})
+
+    with pytest.raises(ValueError, match=r"client\.headers must be a mapping"):
+        RawSourceConfig.from_dict(
+            {"name": "x", "type": "http_file", "client": {"headers": {"X": 1}}}
+        )
+
+
+@pytest.mark.contract
+def test_probe_sends_config_headers() -> None:
+    """La HEAD del preflight porta gli header di config (non solo il dict)."""
+    from toolkit.scout.http import probe_url_headers
+
+    fake = FakeHttpClient()
+    url = "https://example.test/dati.csv"
+    fake.responses[url] = HttpResult(
+        response=fake_response(200, headers={"Content-Type": "text/csv", "Content-Length": "10"}),
+        err=None,
+    )
+
+    probe_url_headers(url, client=fake, headers=HEADERS)
+
+    assert fake.requests[0][0] == "HEAD"
+    assert fake.requests[0][2]["headers"] == HEADERS
+
+
+@pytest.mark.contract
+def test_fetch_content_sends_config_headers_and_range() -> None:
+    """Il Range GET del preview porta header di config + Range."""
+    from toolkit.scout.http import fetch_content
+
+    fake = FakeHttpClient()
+    url = "https://example.test/dati.csv"
+    fake.responses[url] = HttpResult(response=fake_response(200, text="a,b\n1,2\n"), err=None)
+
+    fetch_content(url, client=fake, headers=HEADERS, max_bytes=10)
+
+    sent = fake.requests[0][2]["headers"]
+    assert sent["X-Test"] == "1"
+    assert sent["Range"] == "bytes=0-9"
+
+
+@pytest.mark.contract
+def test_preview_forwards_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`preview_url` passa gli header a probe_url_headers."""
+    from toolkit.profile.preview import preview_url
+
+    captured: dict = {}
+
+    def fake_probe(url: str, **kwargs):
+        captured.update(kwargs)
+        return {
+            "status_code": 404,
+            "content_type": None,
+            "content_disposition": None,
+            "content_length": None,
+            "final_url": url,
+            "method": "head",
+        }
+
+    monkeypatch.setattr("toolkit.profile.preview.probe_url_headers", fake_probe)
+
+    # URL senza estensione riconoscibile: si ferma dopo la probe, senza GET.
+    result = preview_url("https://example.test/download", client=object(), headers=HEADERS)
+
+    assert result.status == "unsupported_format"
+    assert captured["headers"] == HEADERS
+
+
+@pytest.mark.contract
+def test_probe_fingerprint_sends_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Il fingerprint della fonte (`freshness: probe`) usa gli header di config."""
+    from toolkit.raw.freshness import probe_fingerprint
+
+    captured: dict = {}
+
+    def fake_probe(url: str, **kwargs):
+        captured.update(kwargs)
+        return {
+            "status_code": 200,
+            "final_url": url,
+            "content_length": 10,
+            "etag": '"abc"',
+            "last_modified": None,
+        }
+
+    monkeypatch.setattr("toolkit.raw.freshness.probe_url_headers", fake_probe)
+
+    probe_fingerprint("http_file", {"headers": HEADERS}, {"url": "https://example.test/x.csv"})
+
+    assert captured["headers"] == HEADERS

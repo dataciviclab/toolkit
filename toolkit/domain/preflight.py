@@ -218,11 +218,16 @@ def run_preflight(
                 # preview_url fa probe + sniff + profile in un colpo solo
                 from toolkit.profile.preview import preview_url
 
-                preview_client = _preview_client(resolved.get("client"))
+                source_client = resolved.get("client")
+                preview_client = _preview_client(source_client)
+                source_headers = (
+                    source_client.get("headers") if isinstance(source_client, dict) else None
+                )
                 try:
                     preview = preview_url(
                         url,
                         client=preview_client,
+                        headers=source_headers,
                         read_cfg=read_overrides,
                         read_source=read_source,
                         read_mode=read_mode,

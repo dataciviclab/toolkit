@@ -247,7 +247,7 @@ def load_manifest(yml_path: Path) -> DatasetManifest | None:
     Ritorna None se il config non è leggibile o non ha ``dataset.name``.
     """
     try:
-        cfg = load_config(str(yml_path), strict_config=False)
+        cfg = load_config(str(yml_path))
     except Exception:
         return None
     if not cfg.dataset:

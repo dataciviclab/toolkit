@@ -23,7 +23,7 @@ import logging
 from lab_connectors.http import HttpClient
 
 from toolkit.core.exceptions import DownloadError
-from toolkit.plugins._http_utils import is_non_truncable_url, truncate_at_line
+from toolkit.plugins._http_utils import is_non_truncable_url, merge_headers, truncate_at_line
 
 logger = logging.getLogger("toolkit.plugins.http_post_file")
 
@@ -40,10 +40,17 @@ class HttpPostFileSource:
        set ``max_retries=0`` in ``raw.sources[].client``.
     """
 
-    def __init__(self, timeout: int = 60, retries: int = 2, user_agent: str | None = None):
+    def __init__(
+        self,
+        timeout: int = 60,
+        retries: int = 2,
+        user_agent: str | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         self.timeout = timeout
         self.retries = retries
         self.user_agent = user_agent or "dataciviclab-toolkit/0.1"
+        self.headers = dict(headers or {})
         self._client = HttpClient(
             timeout=timeout,
             max_retries=retries,
@@ -75,9 +82,10 @@ class HttpPostFileSource:
             )
             sample_bytes = None
 
-        headers = None
+        range_headers = None
         if sample_bytes is not None:
-            headers = {"Range": f"bytes=0-{sample_bytes - 1}"}
+            range_headers = {"Range": f"bytes=0-{sample_bytes - 1}"}
+        headers = merge_headers(self.headers, range_headers)
         # File download via POST is idempotent — safe to retry
         result = self._client.post(url, data=data, headers=headers, retries=self.retries)
         if result.is_ok and result.response is not None:

@@ -157,6 +157,7 @@ def preview_url(
     url: str,
     client: HttpClient | None = None,
     *,
+    headers: dict[str, str] | None = None,
     known_encoding: str | None = None,
     known_delim: str | None = None,
     known_decimal: str | None = None,
@@ -178,6 +179,8 @@ def preview_url(
     Args:
         url: URL del file CSV/TSV remoto.
         client: HttpClient opzionale (con circuit breaker).
+        headers: Header di config della fonte (``client.headers``), applicati
+            sia alla HEAD probe sia al Range GET.
         known_encoding: Se già noto (da inventory), salta sniff encoding.
         known_delim: Se già noto, salta sniff delim.
         known_decimal: Se già noto, salta sniff decimal.
@@ -202,7 +205,7 @@ def preview_url(
     client = client or HttpClient(timeout=(5, 10))
     try:
         try:
-            probe = probe_url_headers(url, client=client)
+            probe = probe_url_headers(url, client=client, headers=headers)
         except (RuntimeError, Exception):
             return PreviewResult(url=url, status="probe_failed", reachable=False)
 
@@ -233,7 +236,7 @@ def preview_url(
 
         # ── 3. Range GET ─────────────────────────────────────────────────────
         try:
-            fetched = fetch_content(url, client=client, max_bytes=1024 * 1024)
+            fetched = fetch_content(url, client=client, max_bytes=1024 * 1024, headers=headers)
         except RuntimeError:
             return PreviewResult(
                 url=url,

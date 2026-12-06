@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from lab_connectors.http import HttpResult
@@ -1163,8 +1165,23 @@ def test_fetch_all_datasets_header_diverso_e_errore():
         source.fetch_all_datasets("https://portal.example.org/api/3", ["ds-a", "ds-b"])
 
 
-def test_fetch_all_datasets_skip_salta_dataset_fallito(caplog):
-    """on_error='skip' → il dataset che risponde 404 viene saltato con warning."""
+def test_fetch_all_datasets_skip_salta_dataset_fallito():
+    """on_error='skip' → il dataset che risponde 404 viene saltato con warning.
+
+    Handler locale sul logger del plugin: ``get_logger`` imposta
+    ``propagate = False`` (output solo su stderr), quindi ``caplog`` non vede
+    il record e il test dipendeva dall'ordine dei test nel worker xdist.
+    """
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    logger = logging.getLogger("toolkit.plugins.ckan")
+    handler = _Collect()
+    logger.addHandler(handler)
+
     fake = FakeHttpClient()
     fake.responses["https://portal.example.org/api/3/action/package_show"] = _package_show_by_id(
         {
@@ -1180,13 +1197,16 @@ def test_fetch_all_datasets_skip_salta_dataset_fallito(caplog):
     source = CkanSource()
     source._client = fake
 
-    payload, origin = source.fetch_all_datasets(
-        "https://portal.example.org/api/3", ["ds-a", "ds-b"], on_error="skip"
-    )
+    try:
+        payload, origin = source.fetch_all_datasets(
+            "https://portal.example.org/api/3", ["ds-a", "ds-b"], on_error="skip"
+        )
+    finally:
+        logger.removeHandler(handler)
 
     assert origin == "2_datasets.csv"
     assert payload == b"a,b\n3,4\n"
-    assert "salto ds-a" in caplog.text
+    assert any("salto ds-a" in record.getMessage() for record in records)
 
 
 def test_fetch_all_datasets_fail_interrompe_al_primo_dataset():

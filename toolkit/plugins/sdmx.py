@@ -13,6 +13,7 @@ import requests
 from lab_connectors.http import HttpClient
 
 from toolkit.core.exceptions import DownloadError
+from toolkit.plugins._http_utils import merge_headers
 
 logger = logging.getLogger("toolkit.plugins.sdmx")
 
@@ -235,10 +236,12 @@ class SdmxSource:
         user_agent: str | None = None,
         data_base_url: str | None = None,
         metadata_base_url: str | None = None,
+        headers: dict[str, str] | None = None,
     ):
         self.timeout = timeout
         self.retries = retries
         self.user_agent = user_agent or "dataciviclab-toolkit/0.1"
+        self.headers = dict(headers or {})
         # Default ISTAT: esploradati serve sia metadata che dati. Il vecchio
         # sdmx.istat.it risponde 302 → root → loop (endpoint morto, issue #444);
         # con il default su esploradati esce dai metadata candidates per dedup.
@@ -445,11 +448,13 @@ class SdmxSource:
         params: dict[str, str] | None = None,
     ) -> tuple[str, str]:
         url = f"{_normalize_base_url(base_url)}/{path.lstrip('/')}"
-        custom_headers: dict[str, str] = {}
+        accept_headers: dict[str, str] = {}
         if accept:
-            custom_headers["Accept"] = accept
+            accept_headers["Accept"] = accept
 
-        result = self._client.get(url, params=params, headers=custom_headers)
+        result = self._client.get(
+            url, params=params, headers=merge_headers(self.headers, accept_headers)
+        )
 
         if result.is_ok and result.response is not None:
             response = result.response

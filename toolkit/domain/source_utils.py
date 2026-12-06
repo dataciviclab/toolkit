@@ -26,7 +26,7 @@ def resolve_source(src, year: int) -> dict[str, Any]:
 
     client = src.get("client") if isinstance(src, dict) else getattr(src, "client", None)
     if not client:
-        client_keys = ("timeout", "retries", "max_retries", "user_agent")
+        client_keys = ("timeout", "retries", "max_retries", "user_agent", "headers")
         if isinstance(src, dict):
             client = {key: src.get(key) for key in client_keys if src.get(key) is not None}
         else:
@@ -35,10 +35,18 @@ def resolve_source(src, year: int) -> dict[str, Any]:
             }
 
     raw_url = (args.get("url") if isinstance(args, dict) else getattr(args, "url", "")) or ""
+    url = str(raw_url).replace("{year}", str(year))
+    if isinstance(args, dict) and "url_suffix_by_year" in args:
+        # Stessa risoluzione del run reale (#548): il suffisso per anno fa
+        # parte dell'URL scaricato. Riusa _format_args per non duplicare la
+        # regola tra preflight/probe e raw.
+        from toolkit.raw._fetch_utils import _format_args
+
+        url = str(_format_args(args, year).get("url") or url)
     return {
         "stype": stype,
         "args": args,
         "name": name,
         "client": client,
-        "url": str(raw_url).replace("{year}", str(year)),
+        "url": url,
     }

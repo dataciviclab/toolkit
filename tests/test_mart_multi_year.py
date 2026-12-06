@@ -250,7 +250,7 @@ def test_mart_output_paths_multi_year_resolve_to_dataset_level(tmp_path: Path) -
         encoding="utf-8",
     )
 
-    cfg = load_config(str(cfg_path), strict_config=False)
+    cfg = load_config(str(cfg_path))
     payload = payload_for_year(cfg, 2022)
     outputs = payload["paths"]["mart"]["outputs"]
 

@@ -19,6 +19,7 @@ from lab_connectors.http import HttpClient
 from lab_connectors.http.sparql import curl_sparql as _curl_sparql
 
 from toolkit.core.exceptions import DownloadError, EmptyResultError
+from toolkit.plugins._http_utils import merge_headers
 
 # Il rendering dei letterali SPARQL è condiviso con il fetch incrementale
 # ({since}): un'unica implementazione in toolkit.core.literals.
@@ -51,7 +52,8 @@ class SparqlSource:
     Se POST fallisce (403, timeout), prova GET URL-encoded (Virtuoso, WAF).
     """
 
-    def __init__(self, timeout: int = 60):
+    def __init__(self, timeout: int = 60, headers: dict[str, str] | None = None):
+        self.headers = dict(headers or {})
         self._client = HttpClient(timeout=timeout, user_agent=_SPARQL_USER_AGENT)
         # Retry dedicati per le pagine successive (la prima ha retries in _do_fetch).
         # Un errore su una pagina NON è "fine dati": va ritentato e, se persiste,
@@ -86,6 +88,7 @@ class SparqlSource:
                 "application/sparql-results+json" if is_json else "text/csv,text/plain;q=0.5"
             ),
         }
+        headers = merge_headers(self.headers, headers) or {}
         broad_accept = (
             "application/sparql-results+xml,"
             "application/sparql-results+json,application/json,text/csv"
@@ -122,7 +125,7 @@ class SparqlSource:
         if post_status is None or 400 <= post_status < 500:
             url = _with_query_param(endpoint, "query", q)
             url = _with_query_param(url, "format", output_format)
-            get_headers = {"Accept": broad_accept}
+            get_headers = merge_headers(self.headers, {"Accept": broad_accept})
             result = self._client.get(url, headers=get_headers)
             get_status = (
                 result.response.status_code

@@ -298,7 +298,7 @@ def test_inspect_profile_passes_read_mode(tmp_path: Path):
         raw_year.mkdir(parents=True)
         (raw_year / "dirty.csv").write_text("col1;col2\n1;2;3\n4;5\n", encoding="utf-8")
 
-        cfg = load_config(str(proj / "dataset.yml"), strict_config=False)
+        cfg = load_config(str(proj / "dataset.yml"))
         run_profile(cfg, [2024], logging.getLogger("test.inspect"))
 
         profile = json.loads((raw_year / RAW_PROFILE_DIR / RAW_PROFILE).read_text())

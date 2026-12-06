@@ -35,7 +35,7 @@ def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
     Raises:
         FileNotFoundError: config o directory non trovata.
     """
-    cfg = load_config(config_path, strict_config=False)
+    cfg = load_config(config_path)
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
     paths = _payload_for_year(cfg, _target_year)
 
@@ -99,7 +99,7 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     Raises:
         FileNotFoundError: config non trovata.
     """
-    cfg = load_config(config_path, strict_config=False)
+    cfg = load_config(config_path)
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
     paths = _payload_for_year(cfg, _target_year)
 
@@ -259,7 +259,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     Raises:
         FileNotFoundError: config non trovata.
     """
-    cfg = load_config(config_path, strict_config=False)
+    cfg = load_config(config_path)
 
     years = list(cfg.years or [])
     target_year = year or (years[0] if years else None)

@@ -48,6 +48,7 @@ from toolkit.plugins.ckan import (  # noqa: E402
     detect_ckan_in_html,  # noqa: F401
     extract_ckan_dataset_id,  # noqa: F401
 )
+from toolkit.plugins._http_utils import merge_headers  # noqa: E402
 from toolkit.plugins.sdmx import SDMX_NS_FULL as _SDMX_NS  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -68,6 +69,36 @@ def _mk_client(
     )
 
 
+class _HeaderClient:
+    """Proxy che aggiunge header di config a ogni richiesta di un HttpClient.
+
+    ``lab_connectors.http.HttpClient`` non ha header di sessione e
+    ``probe_url_headers`` accetta solo un client: questo adapter evita di
+    duplicare la probe e mantiene il per-richiesta come unico punto in cui
+    gli header vengono applicati. Gli header della chiamata vincono su quelli
+    di config (es. ``Range``).
+    """
+
+    def __init__(self, client: HttpClient, headers: dict[str, str] | None):
+        self._client = client
+        self._headers = dict(headers or {})
+
+    def _kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        return {**kwargs, "headers": merge_headers(self._headers, kwargs.get("headers"))}
+
+    def head(self, url: str, **kwargs: Any) -> Any:
+        return self._client.head(url, **self._kwargs(kwargs))
+
+    def get(self, url: str, **kwargs: Any) -> Any:
+        return self._client.get(url, **self._kwargs(kwargs))
+
+    def post(self, url: str, *args: Any, **kwargs: Any) -> Any:
+        return self._client.post(url, *args, **self._kwargs(kwargs))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
 # ---------------------------------------------------------------------------
 # HTTP probe: HEAD preferito, GET+Range fallback
 # ---------------------------------------------------------------------------
@@ -80,10 +111,14 @@ def probe_url_headers(
     user_agent: str = DEFAULT_USER_AGENT,
     client: HttpClient | None = None,
     circuit_threshold: int = 0,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """HEAD con retry, GET+Range fallback. Ritorna header info + reachability.
 
     Implementato in ``lab_connectors.http.probe`` (evita doppio retry).
+    ``headers`` sono gli header di config della fonte (``client.headers``):
+    senza, una fonte che li richiede risponde 403 anche se il download
+    funzionerebbe.
     """
     from lab_connectors.http.probe import probe_url_headers as _probe
 
@@ -91,7 +126,10 @@ def probe_url_headers(
         client = _mk_client(
             timeout=timeout, user_agent=user_agent, circuit_threshold=circuit_threshold
         )
-    return _probe(url, timeout=timeout, user_agent=user_agent, client=client)
+    probe_client: Any = client
+    if headers:
+        probe_client = _HeaderClient(client, headers)
+    return _probe(url, timeout=timeout, user_agent=user_agent, client=probe_client)
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +144,7 @@ def fetch_content(
     timeout: int = DEFAULT_TIMEOUT,
     user_agent: str = DEFAULT_USER_AGENT,
     client: HttpClient | None = None,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """GET bounded: Range header + fallback streaming, mai oltre ``max_bytes``.
 
@@ -142,7 +181,11 @@ def fetch_content(
                 return int(total_str)
         return None
 
-    range_result = client.get(url, headers={"Range": f"bytes=0-{max_bytes - 1}"}, stream=True)
+    range_result = client.get(
+        url,
+        headers=merge_headers(headers, {"Range": f"bytes=0-{max_bytes - 1}"}),
+        stream=True,
+    )
     if range_result.is_ok and range_result.response is not None:
         resp = range_result.response
         try:
@@ -161,7 +204,7 @@ def fetch_content(
         finally:
             getattr(resp, "close", lambda: None)()
 
-    full_result = client.get(url, stream=True)
+    full_result = client.get(url, headers=merge_headers(headers), stream=True)
     if full_result.is_ok and full_result.response is not None:
         resp = full_result.response
         try:

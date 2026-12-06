@@ -122,7 +122,7 @@ Opzioni utili ma avanzate:
 
 Uso consigliato:
 
-- repo dataset nuovi: configurazione esplicita e `--strict-config`
+- repo dataset nuovi: configurazione esplicita, senza alias legacy
 - `inspect config -l raw -m profile` se vuoi vedere il profilo RAW a schermo senza aprire il JSON
 - `inspect config --diff` quando vuoi confrontare rapidamente hints e colonne tra piu anni senza aprire a mano i metadata RAW
 
@@ -167,5 +167,4 @@ ancora verifiche su dati reali: chiave operativa stabile e regole di conflitto.
 Per i repo nuovi:
 
 - usa la shape canonica documentata in [config-schema.md](./config-schema.md)
-- usa `--strict-config` nei comandi CLI
 - non basarti su alias o campi legacy nei notebook e negli script del repo dataset

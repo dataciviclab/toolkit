@@ -18,7 +18,10 @@ from toolkit.core.paths import RAW_PROFILE, layer_dataset_dir, layer_year_dir
 from toolkit.scout.pool import ProbePool, probe_fmt
 from toolkit.core.run_context import RunContext
 from toolkit.domain.common import iter_selected_years
-from toolkit.domain.source_utils import resolve_source as _resolve_source
+from toolkit.domain.source_utils import (
+    resolve_source as _resolve_source,
+    source_applies_to_year as _source_applies_to_year,
+)
 from toolkit.mart.run import run_mart, run_mart_multi_year
 from toolkit.mart.validate import run_mart_validation
 from toolkit.raw.run import run_raw
@@ -149,6 +152,8 @@ def _run_probe(cfg, year: int, logger, pool=None) -> None:
     try:
         futures = []
         for src in sources:
+            if not _source_applies_to_year(src, year):
+                continue
             resolved = _resolve_source(src, year)
             stype, name, args = resolved["stype"], resolved["name"], resolved["args"]
             if stype in ("http_file", "http_post_file"):

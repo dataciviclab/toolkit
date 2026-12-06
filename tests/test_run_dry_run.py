@@ -610,6 +610,43 @@ def test_probe_calls_probe_url_headers_for_http_source(monkeypatch) -> None:
 
 
 @pytest.mark.contract
+def test_probe_skips_source_for_other_year(monkeypatch) -> None:
+    """#589: il probe non sonda fonti dichiarate per un altro anno."""
+    calls = []
+    monkeypatch.setattr(
+        "toolkit.scout.http.probe_url_headers",
+        lambda url, timeout=5, client=None: (
+            calls.append(url) or {"status_code": 200, "content_type": "text/csv"}
+        ),
+    )
+    from toolkit.cli.cmd_run import _run_probe
+
+    _run_probe(
+        _FakeCfg(
+            [
+                {
+                    "name": "s_2023",
+                    "type": "http_file",
+                    "year": 2023,
+                    "args": {"url": "https://example.com/2023.csv"},
+                },
+                {
+                    "name": "s_2024",
+                    "type": "http_file",
+                    "year": 2024,
+                    "args": {"url": "https://example.com/2024.csv"},
+                },
+            ]
+        ),
+        2024,
+        logging.getLogger("t"),
+    )
+
+    assert len(calls) == 1
+    assert "2024" in calls[0]
+
+
+@pytest.mark.contract
 def test_probe_skips_local_file(monkeypatch) -> None:
     """Probe step does NOT call probe_url_headers for local_file sources."""
     calls = []

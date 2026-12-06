@@ -451,8 +451,93 @@ class CkanSource:
                 )
             return buffer.getvalue(), f"{dataset_id}_split.zip"
 
-        all_chunks: list[bytes] = []
-        downloaded = 0
+        all_chunks = self._download_csv_resources(
+            portal_url,
+            dataset_id,
+            api_url,
+            csv_resources,
+            prefer_datastore=prefer_datastore,
+            sample_bytes=sample_bytes,
+        )
+
+        # Return a synthetic URL ending with .csv so the toolkit infers the
+        # right extension.
+        return self._concat_csv(all_chunks), f"{dataset_id}_all.csv"
+
+    @staticmethod
+    def _header_line(payload: bytes) -> bytes:
+        """Prima riga (header) di un payload CSV."""
+        first_nl = payload.find(b"\n")
+        return payload if first_nl == -1 else payload[:first_nl]
+
+    @classmethod
+    def _strip_header(cls, payload: bytes) -> bytes:
+        """Payload CSV senza la prima riga (header)."""
+        first_nl = payload.find(b"\n")
+        return payload if first_nl == -1 else payload[first_nl + 1 :]
+
+    @classmethod
+    def _concat_csv(cls, chunks: list[bytes]) -> bytes:
+        """Concatena CSV omogenei tenendo l'header solo del primo.
+
+        Ogni chunk finisce con il proprio newline (``\\n`` o ``\\r\\n``),
+        quindi si usa ``b""`` join — non ``b"\\n"`` — per non raddoppiare
+        i terminatori di riga.
+        """
+        if not chunks:
+            raise DownloadError("No CSV chunks to concatenate")
+        return chunks[0] + b"".join(cls._strip_header(chunk) for chunk in chunks[1:])
+
+    def _download_all_csv_chunks(
+        self,
+        portal_url: str,
+        dataset_id: str,
+        *,
+        prefer_datastore: bool = True,
+        sample_bytes: int | None = None,
+    ) -> list[bytes]:
+        """Scarica tutte le risorse CSV/ZIP di un dataset e le restituisce grezze.
+
+        Ogni elemento della lista è un CSV con il proprio header: la
+        concatenazione (e la rimozione degli header duplicati) è responsabilità
+        del chiamante, così ``fetch_all_datasets`` può validare che gli header
+        siano omogenei prima di unire dataset diversi.
+        """
+        api_url = _normalize_package_show_url(portal_url)
+        metadata = self._get_json(api_url, {"id": dataset_id})
+        result = metadata.get("result") or {}
+        resources = result.get("resources") or []
+        if not resources:
+            raise DownloadError(f"CKAN package_show returned no resources for dataset {dataset_id}")
+
+        csv_resources = [r for r in resources if self._is_csv_resource(r)]
+        if not csv_resources:
+            raise DownloadError(
+                f"No CSV/ZIP resources found in dataset {dataset_id} "
+                f"(available formats: {set(r.get('format', '?').upper() for r in resources)})"
+            )
+
+        return self._download_csv_resources(
+            portal_url,
+            dataset_id,
+            api_url,
+            csv_resources,
+            prefer_datastore=prefer_datastore,
+            sample_bytes=sample_bytes,
+        )
+
+    def _download_csv_resources(
+        self,
+        portal_url: str,
+        dataset_id: str,
+        api_url: str,
+        csv_resources: list[dict],
+        *,
+        prefer_datastore: bool = True,
+        sample_bytes: int | None = None,
+    ) -> list[bytes]:
+        """Scarica le risorse CSV indicate, estraendo gli ZIP, e le restituisce grezze."""
+        chunks: list[bytes] = []
         for resource in csv_resources:
             outcome = self._try_resource(
                 resource, prefer_datastore, portal_url, api_url, sample_bytes=sample_bytes
@@ -472,28 +557,89 @@ class CkanSource:
                     # valid ZIP without CSV inside → skip this resource
                     continue
 
-            # Skip header on subsequent files (use ``downloaded`` counter,
-            # not enumerate index, because earlier resources may have failed).
-            if downloaded == 0:
-                all_chunks.append(raw)
-            else:
-                first_nl = raw.find(b"\n")
-                if first_nl != -1:
-                    all_chunks.append(raw[first_nl + 1 :])
-                else:
-                    all_chunks.append(raw)
-            downloaded += 1
+            chunks.append(raw)
 
-        if not all_chunks:
+        if not chunks:
             raise DownloadError(f"Failed to download any resource from dataset {dataset_id}")
+        return chunks
 
-        # Concatenate all CSV chunks. Each chunk already ends with its own
-        # newline (``\\n`` or ``\\r\\n``), so we use ``b""`` join — not
-        # ``b"\\n"`` — to avoid doubling line terminators.
-        # Return a synthetic URL ending with .csv so the toolkit infers the
-        # right extension.
-        synthetic_url = f"{dataset_id}_all.csv"
-        return b"".join(all_chunks), synthetic_url
+    def fetch_all_datasets(
+        self,
+        portal_url: str,
+        dataset_ids: list[str],
+        *,
+        prefer_datastore: bool = True,
+        on_error: str = "fail",
+    ) -> tuple[bytes, str]:
+        """Concatena tutte le risorse CSV di più dataset CKAN omogenei.
+
+        Serve ai portali che pubblicano lo stesso schema in N dataset separati
+        (es. OpenGA: una dataset per sede). Il risultato è un unico CSV con
+        l'header del primo dataset; gli header dei successivi vengono rimossi
+        solo dopo aver verificato che siano **identici**, perché una colonna in
+        più o in meno produrrebbe righe disallineate in silenzio.
+
+        Args:
+            portal_url: base del portale CKAN.
+            dataset_ids: dataset da scaricare, nell'ordine in cui concatenare.
+            prefer_datastore: usa il DataStore CKAN se attivo.
+            on_error: ``"fail"`` (default) interrompe al primo dataset fallito;
+                ``"skip"`` lo salta con un warning e prosegue.
+
+        Returns:
+            ``(payload, origin)`` con origin sintetica ``<n>_datasets.csv``.
+        """
+        if on_error not in {"fail", "skip"}:
+            raise ValueError(f"on_error deve essere 'fail' o 'skip', non {on_error!r}")
+
+        ids = [str(ds_id).strip() for ds_id in dataset_ids if str(ds_id).strip()]
+        if not ids:
+            raise DownloadError("dataset_ids è vuoto: serve almeno un dataset CKAN")
+
+        header: bytes | None = None
+        chunks: list[bytes] = []
+        failed: list[str] = []
+        for index, dataset_id in enumerate(ids, start=1):
+            try:
+                dataset_chunks = self._download_all_csv_chunks(
+                    portal_url, dataset_id, prefer_datastore=prefer_datastore
+                )
+            except DownloadError as exc:
+                if on_error == "fail":
+                    raise DownloadError(
+                        f"dataset CKAN {dataset_id} ({index}/{len(ids)}) fallito: {exc}"
+                    ) from exc
+                logger.warning(
+                    "dataset_ids: salto %s (%d/%d): %s", dataset_id, index, len(ids), exc
+                )
+                failed.append(dataset_id)
+                continue
+
+            dataset_payload = self._concat_csv(dataset_chunks)
+            dataset_header = self._header_line(dataset_payload)
+            if header is None:
+                header = dataset_header
+                chunks.append(dataset_payload)
+            elif dataset_header != header:
+                raise DownloadError(
+                    f"header CKAN diverso per dataset {dataset_id} ({index}/{len(ids)}): "
+                    f"atteso {header[:200]!r}, trovato {dataset_header[:200]!r}"
+                )
+            else:
+                chunks.append(self._strip_header(dataset_payload))
+
+            logger.info(
+                "dataset_ids: [%d/%d] %s (%d byte)",
+                index,
+                len(ids),
+                dataset_id,
+                len(dataset_payload),
+            )
+
+        if not chunks:
+            raise DownloadError(f"Nessun dataset CKAN scaricato su {len(ids)}: falliti {failed}")
+
+        return b"".join(chunks), f"{len(ids)}_datasets.csv"
 
     def fetch(
         self,

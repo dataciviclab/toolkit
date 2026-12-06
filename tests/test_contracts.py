@@ -193,3 +193,17 @@ def test_contract_cli_output() -> None:
     assert parsed["version"] == "1"
     assert "clean" in parsed
     assert "mart" in parsed
+
+
+def test_contract_ckan_dataset_id_keys() -> None:
+    """Il contratto CKAN deve esporre le chiavi che il codice legge davvero.
+
+    ``dataset_id`` (singolo) e ``dataset_ids`` (lista di dataset omogenei):
+    un ``package_id`` fantasma manderebbe l'utente su una chiave ignorata.
+    """
+    from toolkit.contracts.pipeline import CONTRACTS
+
+    ckan = next(s for s in CONTRACTS["raw"]["source_types"] if s["type"] == "ckan")
+    assert "dataset_id" in ckan["args"]
+    assert "dataset_ids" in ckan["args"]
+    assert "package_id" not in ckan["args"]

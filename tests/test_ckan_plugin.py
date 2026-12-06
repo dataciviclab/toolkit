@@ -1092,3 +1092,220 @@ def test_fetch_ckan_split_resources_senza_download_all_e_errore(monkeypatch):
                 "split_resources": True,
             },
         )
+
+
+# ---------------------------------------------------------------------------
+# fetch_all_datasets — più dataset CKAN omogenei (es. OpenGA, una per sede)
+# ---------------------------------------------------------------------------
+
+
+def _package_show_by_id(mapping: dict[str, HttpResult]):
+    """Callable FakeHttpClient: risponde a package_show in base a params["id"]."""
+
+    def _handler(url: str, **kwargs) -> HttpResult:
+        dataset_id = (kwargs.get("params") or {}).get("id")
+        return mapping[str(dataset_id)]
+
+    return _handler
+
+
+def test_fetch_all_datasets_concatena_dataset_omogenei():
+    """Due dataset con lo stesso schema → un CSV, header del primo soltanto."""
+    fake = FakeHttpClient()
+    fake.responses["https://portal.example.org/api/3/action/package_show"] = _package_show_by_id(
+        {
+            "ds-a": _all_resources_package("ds-a", [_csv_resource("a1")]),
+            "ds-b": _all_resources_package("ds-b", [_csv_resource("b1")]),
+        }
+    )
+    fake.responses["https://dl.example.org/a1.zip"] = HttpResult(
+        response=fake_response(200, text="a,b\n1,2\n"),
+        err=None,
+    )
+    fake.responses["https://dl.example.org/b1.zip"] = HttpResult(
+        response=fake_response(200, text="a,b\n3,4\n"),
+        err=None,
+    )
+
+    source = CkanSource()
+    source._client = fake
+
+    payload, origin = source.fetch_all_datasets(
+        "https://portal.example.org/api/3", ["ds-a", "ds-b"]
+    )
+
+    assert origin == "2_datasets.csv"
+    assert payload == b"a,b\n1,2\n3,4\n"
+
+
+def test_fetch_all_datasets_header_diverso_e_errore():
+    """Header diversi tra dataset → errore esplicito, non righe disallineate."""
+    fake = FakeHttpClient()
+    fake.responses["https://portal.example.org/api/3/action/package_show"] = _package_show_by_id(
+        {
+            "ds-a": _all_resources_package("ds-a", [_csv_resource("a1")]),
+            "ds-b": _all_resources_package("ds-b", [_csv_resource("b1")]),
+        }
+    )
+    fake.responses["https://dl.example.org/a1.zip"] = HttpResult(
+        response=fake_response(200, text="a,b\n1,2\n"),
+        err=None,
+    )
+    fake.responses["https://dl.example.org/b1.zip"] = HttpResult(
+        response=fake_response(200, text="a,c\n3,4\n"),
+        err=None,
+    )
+
+    source = CkanSource()
+    source._client = fake
+
+    with pytest.raises(DownloadError, match="header CKAN diverso per dataset ds-b"):
+        source.fetch_all_datasets("https://portal.example.org/api/3", ["ds-a", "ds-b"])
+
+
+def test_fetch_all_datasets_skip_salta_dataset_fallito(caplog):
+    """on_error='skip' → il dataset che risponde 404 viene saltato con warning."""
+    fake = FakeHttpClient()
+    fake.responses["https://portal.example.org/api/3/action/package_show"] = _package_show_by_id(
+        {
+            "ds-a": HttpResult(response=fake_response(404), err=None),
+            "ds-b": _all_resources_package("ds-b", [_csv_resource("b1")]),
+        }
+    )
+    fake.responses["https://dl.example.org/b1.zip"] = HttpResult(
+        response=fake_response(200, text="a,b\n3,4\n"),
+        err=None,
+    )
+
+    source = CkanSource()
+    source._client = fake
+
+    payload, origin = source.fetch_all_datasets(
+        "https://portal.example.org/api/3", ["ds-a", "ds-b"], on_error="skip"
+    )
+
+    assert origin == "2_datasets.csv"
+    assert payload == b"a,b\n3,4\n"
+    assert "salto ds-a" in caplog.text
+
+
+def test_fetch_all_datasets_fail_interrompe_al_primo_dataset():
+    """on_error='fail' (default) → errore che nomina il dataset e la posizione."""
+    fake = FakeHttpClient()
+    fake.responses["https://portal.example.org/api/3/action/package_show"] = _package_show_by_id(
+        {
+            "ds-a": HttpResult(response=fake_response(404), err=None),
+            "ds-b": _all_resources_package("ds-b", [_csv_resource("b1")]),
+        }
+    )
+    fake.responses["https://dl.example.org/b1.zip"] = HttpResult(
+        response=fake_response(200, text="a,b\n3,4\n"),
+        err=None,
+    )
+
+    source = CkanSource()
+    source._client = fake
+
+    with pytest.raises(DownloadError, match=r"ds-a \(1/2\) fallito"):
+        source.fetch_all_datasets("https://portal.example.org/api/3", ["ds-a", "ds-b"])
+
+
+def test_fetch_all_datasets_tutti_falliti_e_errore():
+    fake = FakeHttpClient()
+    fake.responses["https://portal.example.org/api/3/action/package_show"] = _package_show_by_id(
+        {"ds-a": HttpResult(response=fake_response(404), err=None)}
+    )
+
+    source = CkanSource()
+    source._client = fake
+
+    with pytest.raises(DownloadError, match="Nessun dataset CKAN scaricato"):
+        source.fetch_all_datasets("https://portal.example.org/api/3", ["ds-a"], on_error="skip")
+
+
+def test_fetch_all_datasets_on_error_invalid():
+    source = CkanSource()
+    with pytest.raises(ValueError, match="on_error"):
+        source.fetch_all_datasets("https://portal.example.org/api/3", ["ds-a"], on_error="boh")
+
+
+def test_fetch_ckan_dataset_ids_dispatch(monkeypatch):
+    """Il dispatch passa lista, prefer_datastore e on_error a fetch_all_datasets."""
+    from toolkit.core.registry import registry
+    from toolkit.core.source_types import _fetch_ckan
+
+    captured: dict = {}
+
+    def fake_fetch_all_datasets(self, *args, **kwargs):
+        captured["args"] = args
+        captured.update(kwargs)
+        return b"payload", "2_datasets.csv"
+
+    monkeypatch.setattr(registry, "create", lambda *a, **k: CkanSource())
+    monkeypatch.setattr(CkanSource, "fetch_all_datasets", fake_fetch_all_datasets)
+
+    payload, origin = _fetch_ckan(
+        "ckan",
+        {},
+        {
+            "portal_url": "https://portal.example.org/api/3",
+            "dataset_ids": ["ds-a", "ds-b"],
+            "prefer_datastore": "false",
+            "on_error": "skip",
+        },
+    )
+
+    assert payload == b"payload"
+    assert origin == "2_datasets.csv"
+    assert captured["args"] == (
+        "https://portal.example.org/api/3",
+        ["ds-a", "ds-b"],
+    )
+    assert captured["prefer_datastore"] is False
+    assert captured["on_error"] == "skip"
+
+
+def test_fetch_ckan_dataset_ids_default_on_error_fail(monkeypatch):
+    from toolkit.core.registry import registry
+    from toolkit.core.source_types import _fetch_ckan
+
+    captured: dict = {}
+
+    def fake_fetch_all_datasets(self, *args, **kwargs):
+        captured.update(kwargs)
+        return b"payload", "1_datasets.csv"
+
+    monkeypatch.setattr(registry, "create", lambda *a, **k: CkanSource())
+    monkeypatch.setattr(CkanSource, "fetch_all_datasets", fake_fetch_all_datasets)
+
+    _fetch_ckan(
+        "ckan",
+        {},
+        {
+            "portal_url": "https://portal.example.org/api/3",
+            "dataset_ids": ["ds-a"],
+        },
+    )
+    assert captured["on_error"] == "fail"
+
+
+@pytest.mark.parametrize(
+    ("args", "match"),
+    [
+        (
+            {"dataset_id": "pkg-1", "dataset_ids": ["ds-a"]},
+            "alternativi",
+        ),
+        ({"dataset_ids": ["ds-a"], "split_resources": True}, "split_resources"),
+        ({"dataset_ids": ["ds-a"], "sample_bytes": 1000}, "sample_bytes"),
+        ({"dataset_ids": ["ds-a"], "resource_id": "res-1"}, "resource_id"),
+        ({"dataset_ids": []}, "lista non vuota"),
+        ({"dataset_ids": "ds-a"}, "lista non vuota"),
+    ],
+)
+def test_fetch_ckan_dataset_ids_validazioni(args, match):
+    from toolkit.core.source_types import _fetch_ckan
+
+    payload = {"portal_url": "https://portal.example.org/api/3", **args}
+    with pytest.raises(ValueError, match=match):
+        _fetch_ckan("ckan", {}, payload)

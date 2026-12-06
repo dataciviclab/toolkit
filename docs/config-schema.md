@@ -271,6 +271,35 @@ Serve ai dataset che pubblicano un FULL + delta mensili e in cui la sostituzione
 va fatta **per chiave applicativa** (es. per CIG) e non per riga: abilita
 `clean.read.source_file: true`, che espone `__source_file` in `raw_input`.
 
+`dataset_ids` (più dataset omogenei, es. una sede per dataset):
+
+```yaml
+raw:
+  sources:
+    - name: openga
+      type: ckan
+      args:
+        portal_url: https://openga.giustizia-amministrativa.it
+        dataset_ids:
+          - cds-decreti
+          - tar-lombardia-milano-decreti
+          - tar-lazio-roma-decreti
+        prefer_datastore: false
+        filename: raw_input.csv
+```
+
+- `dataset_ids` è alternativo a `dataset_id`: scarica tutte le risorse CSV/ZIP
+  di **ogni** dataset e le concatena in un unico CSV (un solo file RAW)
+- l'header è quello del primo dataset; gli header dei successivi vengono rimossi
+  solo se **identici** — un header diverso è un errore esplicito, perché
+  altrimenti produrrebbe righe disallineate in silenzio
+- `on_error: fail` (default) interrompe al primo dataset fallito;
+  `on_error: skip` lo salta con un warning e prosegue
+- non compatibile con `split_resources`, `sample_bytes`, `resource_id`,
+  `resource_name` (sono opzioni per singolo dataset/risorsa)
+- l'ordine righe segue l'ordine della lista: usalo per rendere deterministico
+  l'output
+
 Esempio `sdmx`:
 
 ```yaml

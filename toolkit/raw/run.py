@@ -15,6 +15,7 @@ from toolkit.core.metadata import (
 from toolkit.core.paths import RAW_PROFILE, layer_year_dir, to_root_relative
 from toolkit.core.logging import short_path
 from toolkit.core.registry import register_builtin_plugins
+from toolkit.domain.source_utils import source_applies_to_year
 from toolkit.profile.raw import (
     sniff_source_file,
     profile_raw,
@@ -237,9 +238,10 @@ def run_raw(
         source_written: list[str] = []
 
         # Skip source if year is specified and doesn't match the requested year
-        source_year = source.get("year")
-        if source_year is not None and int(source_year) != year:
-            logger.info(f"SKIP source '{name}' (year={source_year} != requested year={year})")
+        if not source_applies_to_year(source, year):
+            logger.info(
+                f"SKIP source '{name}' (year={source.get('year')} != requested year={year})"
+            )
             continue
 
         # ── Fetch incrementale (append-only) ────────────────────────────

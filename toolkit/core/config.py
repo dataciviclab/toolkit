@@ -665,10 +665,18 @@ class RawSourceConfig:
                 "la fonte non fa richieste HTTP"
             )
         freshness = _validate_freshness(d.get("freshness"), stype, field_name)
+        year_value = d.get("year")
+        if year_value is not None:
+            if isinstance(year_value, bool) or not (
+                isinstance(year_value, int)
+                or (isinstance(year_value, str) and year_value.strip().isdigit())
+            ):
+                raise ValueError(f"{field_name}.year must be an integer (got {year_value!r})")
+            year_value = int(year_value)
         return RawSourceConfig(
             name=d.get("name"),
             type=stype,
-            year=d.get("year"),
+            year=year_value,
             args=args,
             primary=parse_bool(d.get("primary", False), "raw.sources[].primary"),
             optional=parse_bool(d.get("optional", False), "raw.sources[].optional"),

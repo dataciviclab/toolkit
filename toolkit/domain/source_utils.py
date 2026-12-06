@@ -12,18 +12,13 @@ from typing import Any
 def source_applies_to_year(src, year: int) -> bool:
     """``True`` se la fonte è attiva per l'anno richiesto.
 
-    Stessa regola di ``raw/run.py``: una fonte con ``year`` esplicito vale solo
-    per quell'anno; senza ``year`` vale per tutti. Serve a preflight e probe,
-    che altrimenti sondano anche le fonti di altri anni.
+    Regola unica condivisa da run, preflight e probe: una fonte con ``year``
+    esplicito vale solo per quell'anno; senza ``year`` vale per tutti.
+    ``RawSourceConfig.from_dict`` valida che ``year`` sia un intero (o stringa
+    numerica) e lo normalizza, quindi qui il cast non maschera valori invalidi.
     """
     raw_year = src.get("year") if isinstance(src, dict) else getattr(src, "year", None)
-    if raw_year is None or raw_year == "":
-        return True
-    try:
-        return int(raw_year) == year
-    except (TypeError, ValueError):
-        # Tipo invalido: lo segnala la validazione config, non nascondere la fonte.
-        return True
+    return raw_year is None or int(raw_year) == year
 
 
 def resolve_source(src, year: int) -> dict[str, Any]:

@@ -362,6 +362,25 @@ def test_profile_with_read_cfg_extracts_year_range_from_date_columns(tmp_path: P
 
 
 @pytest.mark.policy
+def test_profile_encoding_auto_normalizes_mixed_csv(tmp_path: Path):
+    """encoding: auto decodifica righe UTF-8 e CP1252 senza perdere record."""
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_bytes(b"a,b\n1,2\n3,citt\xe0\n4,sanit\xc3\xa0\n")
+    sniff_hints = sniff_source_file(csv_path)
+
+    result = profile_with_read_cfg(
+        csv_path,
+        sniff_hints,
+        {"delim": ",", "encoding": "auto", "header": True},
+    )
+
+    assert result["columns_raw"] == ["a", "b"]
+    assert result["row_count"] == 3
+    assert not result.get("rejected_rows")
+    assert result["ignore_errors_strict_readable"] is not False
+
+
+@pytest.mark.policy
 def test_profile_exposes_rejected_rows(tmp_path: Path):
     """Con ignore_errors il profilo riporta le righe scartate e i motivi."""
     csv_path = tmp_path / "data.csv"

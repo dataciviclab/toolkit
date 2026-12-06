@@ -344,7 +344,7 @@ Note pratiche per `http_post_file`:
 | `source` | `auto \| config_only` | `auto` |
 | `delim` | `string \| null` | `null` |
 | `header` | `bool` | `true` |
-| `encoding` | `string \| null` | `null` |
+| `encoding` | `string \| "auto" \| null` | `null` |
 | `decimal` | `string \| null` | `null` |
 | `skip` | `int \| null` | `null` |
 | `auto_detect` | `bool \| null` | `null` |
@@ -353,6 +353,7 @@ Note pratiche per `http_post_file`:
 | `escape` | `string \| null` | `null` |
 | `comment` | `string \| null` | `null` |
 | `ignore_errors` | `bool \| null` | `null` |
+| `allow_rejected_rows` | `bool \| null` | `null` |
 | `strict_mode` | `bool \| null` | `null` |
 | `null_padding` | `bool \| null` | `null` |
 | `parallel` | `bool \| null` | `null` |
@@ -374,6 +375,8 @@ Note pratiche per `http_post_file`:
 
 Note pratiche:
 
+- **`clean.read.encoding: auto`**: decodifica il CSV riga per riga (`utf-8` → `cp1252` → `iso-8859-1`) e normalizza a UTF-8 prima di DuckDB. Serve ai file con encoding misto (es. Consip): il raw resta intatto, non si perdono righe. Il decode avviene solo su `.csv`/`.tsv`/`.txt`.
+- **`clean.read.allow_rejected_rows`**: senza questo opt-out, un clean con `rejected_rows > 0` fa fallire la validazione. Le righe scartate da `ignore_errors` non sono più un warning silenzioso.
 - **Macro SQL standard**: il toolkit carica automaticamente 8 macro DuckDB
   (`normalize_string`, `cast_int`, `cast_bigint`, `cast_double`,
   `normalize_italian_number`, `normalize_italian_integer`, `decode_flag`,

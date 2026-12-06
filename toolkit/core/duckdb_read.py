@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -289,6 +290,8 @@ def _execute_csv_read(
         if health["rejected_rows"] > 0:
             params_used["rejected_rows"] = health["rejected_rows"]
             params_used["reject_reasons"] = health["reject_reasons"]
+        if read_cfg.get("allow_rejected_rows"):
+            params_used["allow_rejected_rows"] = True
 
     # Build inject CASE expressions if needed
     inject_exprs, inject_names = _build_inject_expressions(input_files, all_inject_cols)
@@ -465,6 +468,72 @@ def _force_eager(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(f"SELECT COUNT(*) FROM {RAW_INPUT_VIEW}").fetchone()
 
 
+def _read_csv_mixed_encoding(
+    con: duckdb.DuckDBPyConnection,
+    input_files: list[RawInputFile],
+    read_cfg: dict[str, Any],
+    *,
+    mode: str,
+    logger,
+    eager: bool,
+) -> ReadInfo:
+    """Legge CSV con encoding misto normalizzandoli a UTF-8 in un temp file.
+
+    Il raw originale non viene toccato. La view finale legge una temp table:
+    così i file normalizzati possono essere cancellati subito dopo la
+    materializzazione, senza dipendere dal ciclo di vita della connessione.
+    """
+    from toolkit.core.normalize import decode_csv_mixed
+
+    with tempfile.TemporaryDirectory(prefix="dcl-csv-auto-") as tmp:
+        normalized: list[RawInputFile] = []
+        for index, source in enumerate(input_files):
+            text = decode_csv_mixed(source.path.read_bytes())
+            # Mantiene il nome originale: il filename= di DuckDB e i warning
+            # continuano a puntare al file della fonte.
+            target_dir = Path(tmp) / str(index)
+            target_dir.mkdir()
+            target = target_dir / source.path.name
+            target.write_text(text, encoding="utf-8", newline="")
+            normalized.append(RawInputFile(path=target, inject_column=source.inject_column))
+
+        normalized_cfg = dict(read_cfg)
+        normalized_cfg["encoding"] = "utf-8"
+        normalized_cfg.pop("allow_rejected_rows", None)
+        info = _read_csv_relation(
+            con,
+            normalized,
+            normalized_cfg,
+            mode=mode,
+            logger=logger,
+            eager=False,
+        )
+
+        # Materializza raw_input e l'eventuale raw_input_source su temp table,
+        # poi sostituisce le view: i file normalizzati possono sparire.
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE _tk_raw_snapshot AS SELECT * FROM {RAW_INPUT_VIEW}"
+        )
+        con.execute(f"CREATE OR REPLACE VIEW {RAW_INPUT_VIEW} AS SELECT * FROM _tk_raw_snapshot")
+        try:
+            con.execute(
+                f"CREATE OR REPLACE TEMP TABLE _tk_raw_source_snapshot AS "
+                f"SELECT * FROM {RAW_INPUT_SOURCE_VIEW}"
+            )
+            con.execute(
+                f"CREATE OR REPLACE VIEW {RAW_INPUT_SOURCE_VIEW} AS "
+                f"SELECT * FROM _tk_raw_source_snapshot"
+            )
+        except duckdb.Error:
+            pass
+
+        if eager:
+            _force_eager(con)
+        info.params_used["encoding"] = "auto"
+        info.params_used["encoding_normalized"] = "utf-8"
+        return info
+
+
 def _read_csv_relation(
     con: duckdb.DuckDBPyConnection,
     input_files: list[RawInputFile],
@@ -601,6 +670,16 @@ def read_raw_to_relation(
     if exts <= {".xlsx", ".xls", ".ods"}:
         result = _execute_excel_read(con, [f.path for f in normalized], read_cfg, logger=logger)
         return ReadInfo(source=result["source"], params_used=result["params_used"])
+
+    if read_cfg.get("encoding") == "auto" and exts <= {".csv", ".tsv", ".txt"}:
+        return _read_csv_mixed_encoding(
+            con,
+            normalized,
+            read_cfg,
+            mode=_validate_read_mode(mode),
+            logger=logger,
+            eager=eager,
+        )
 
     normalized_mode = _validate_read_mode(mode)
     if read_cfg.get("all_varchar") is not None and read_cfg.get("columns"):

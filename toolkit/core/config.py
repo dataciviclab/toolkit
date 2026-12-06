@@ -344,6 +344,7 @@ class CleanReadConfig:
     trim_whitespace: bool = True
     sample_size: int | None = None
     sheet_name: str | int | None = None
+    allow_rejected_rows: bool | None = None
     # Provenienza per riga: espone `__source_file` (nome del file raw) nella
     # view raw_input. Serve ai dataset con risorse full + delta, dove la
     # sostituzione va fatta per chiave applicativa e non per riga.

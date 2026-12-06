@@ -30,6 +30,7 @@ ALLOWED_READ_CSV_KEYS = {
     "glob",
     "prefer_from_raw_run",
     "allow_ambiguous",
+    "allow_rejected_rows",
     "include",
     "columns",
     "normalize_rows_to_columns",

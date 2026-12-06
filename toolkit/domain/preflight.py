@@ -74,8 +74,9 @@ def run_preflight(
        - ``local_file``, ``sdmx``, ``sparql`` → skip (non timeoutano)
 
        Con ``sql_only=True`` questo passo è saltato del tutto (nessuna
-       richiesta HTTP, ``sources`` vuoto): serve al gate CI che valida solo
-       config e sintassi SQL.
+       richiesta HTTP, ``sources`` vuoto) e ``sql_check`` viene implicato:
+       un "sql-only" che non controlla il SQL sarebbe un passe-partout
+       silenzioso.
     3. **SQL check** (solo con ``sql_check=True``):
        - ``sql_syntax``: parse-only di clean.sql/mart.sql, senza binding.
          E' deterministico anche senza RAW, quindi adatto alla CI/PR. Gli
@@ -127,6 +128,11 @@ def run_preflight(
                 "status": "passed" | "failed",
             }
     """
+    if sql_only:
+        # Il flag esiste per il gate SQL: senza il check restituirebbe
+        # "passed" senza aver verificato la sintassi.
+        sql_check = True
+
     cfg = load_config(config)
 
     clean_cfg = ensure_dict(getattr(cfg, "clean", None) or {})

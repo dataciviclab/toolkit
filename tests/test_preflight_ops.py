@@ -163,11 +163,15 @@ class TestPreflightOps:
         assert result["status"] == "passed"
 
     @pytest.mark.policy
-    def test_sql_only_without_sql_check_is_config_only(
+    def test_sql_only_implies_sql_check(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """--sql-only senza --sql-check resta solo config check."""
+        """--sql-only senza --sql-check controlla comunque la sintassi."""
         config_path = _write_test_config(tmp_path)
+        sql_dir = config_path.parent / "sql"
+        sql_dir.mkdir()
+        (sql_dir / "clean.sql").write_text("select comune from raw_input", encoding="utf-8")
+        (sql_dir / "mart.sql").write_text("select * from clean_input", encoding="utf-8")
         monkeypatch.setattr(
             "toolkit.profile.preview.preview_url",
             lambda *a, **k: (_ for _ in ()).throw(AssertionError("rete")),
@@ -176,7 +180,7 @@ class TestPreflightOps:
         result = run_preflight(str(config_path), sql_only=True)
 
         assert result["sources"] == []
-        assert result["sql_syntax"] == {}
+        assert result["sql_syntax"]["ok"] is True
         assert result["status"] == "passed"
 
     @pytest.mark.policy

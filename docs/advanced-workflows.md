@@ -94,7 +94,7 @@ Per il solo verdetto bloccante aggiungi `--sql-only`: salta probe e preview, `so
 toolkit run preflight --config dataset.yml --sql-check --sql-only --json
 ```
 
-Il tempo non dipende più dalle fonti: su `open-inps/inps-bilancio-gestionale` (4 source con ~15 s di latenza ciascuna) il gate passa da ~157 s a **meno di 1 s**. `--sql-only` è ortogonale a `--sql-check`: senza, resta il solo config check.
+Il tempo non dipende più dalle fonti: su `open-inps/inps-bilancio-gestionale` (4 source con ~15 s di latenza ciascuna) il gate passa da ~157 s a **meno di 1 s**. `--sql-only` implica `--sql-check`: non esiste un "sql-only" che non verifichi il SQL.
 
 È il comando giusto per lo step bloccante della CI. Il binding advisory (`sql_validation`) richiede il preview e quindi la rete: va in un job separato o non bloccante.
 

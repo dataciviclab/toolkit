@@ -1192,7 +1192,10 @@ def run_preflight_cmd(
     sql_only: bool = typer.Option(
         False,
         "--sql-only",
-        help="Salta probe/preview: solo config check + sintassi SQL, nessuna richiesta HTTP",
+        help=(
+            "Salta probe/preview: solo config check + sintassi SQL "
+            "(implica --sql-check), nessuna richiesta HTTP"
+        ),
     ),
     json_output: bool = typer.Option(False, "--json", help="Output JSON report"),
 ):

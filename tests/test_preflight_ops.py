@@ -31,20 +31,17 @@ def _mock_http(monkeypatch: pytest.MonkeyPatch) -> None:
         columns = ["comune", "anno", "valore"]
         col_types = {"comune": "VARCHAR", "anno": "BIGINT", "valore": "DOUBLE"}
         preview_row_count = 10
+        sample_rows_count = 10
+        rows_scanned = 10
+        row_count_estimate = 10
+        sampled = False
+        missingness_top = []
+        warnings = []
         robust_read_suggested = False
         mapping_suggestions = {}
         granularity = "comune"
         year_min = 2020
         year_max = 2025
-        quality_score = 85
-        quality_structural_score = 85
-        quality_semantic_score = 80
-        quality_combined_score = 83
-        quality_sampled = True
-        quality_verdict = "buona"
-        quality_flags = []
-        quality_ontologies = {}
-        quality_note = None
 
     monkeypatch.setattr(
         "toolkit.profile.preview.preview_url",
@@ -211,7 +208,7 @@ class TestPreflightOps:
 
     @pytest.mark.policy
     def test_preflight_reports_http_file_source(self, tmp_path: Path, _mock_http) -> None:
-        """http_file CSV: reachable, colonne, quality score."""
+        """http_file CSV: reachable, colonne, nessun campo quality legacy."""
         config_path = _write_test_config(tmp_path)
         result = run_preflight(str(config_path))
 
@@ -225,8 +222,8 @@ class TestPreflightOps:
         assert src["encoding"] == "utf-8"
         assert src["delim"] == ","
         assert src["columns"] == ["comune", "anno", "valore"]
-        assert src["quality_score"] == 85
-        assert src["quality_verdict"] == "buona"
+        assert "quality_score" not in src
+        assert "quality_verdict" not in src
 
     @pytest.mark.policy
     def test_preflight_deduplicates_same_url_across_years(self, tmp_path: Path, _mock_http) -> None:
@@ -286,8 +283,6 @@ class TestPreflightOps:
             encoding_suggested="utf-8",
             delim_suggested=",",
             columns=["comune", "anno", "valore"],
-            quality_score=85,
-            quality_verdict="buona",
         )
 
         def fake_preview(url, **kwargs):

@@ -1,4 +1,4 @@
-"""Pre-flight check: validate config + probe reachability + preview CSV quality.
+"""Pre-flight check: validate config + probe reachability + preview CSV profile.
 
 Implementazione condivisa tra CLI (``toolkit run preflight``) e MCP.
 """
@@ -67,7 +67,7 @@ def run_preflight(
     1. **Config check**: valida dataset.yml con ``validate_config``.
     2. **Probe + preview**: per ogni anno e ogni fonte remota:
        - ``http_file`` / ``http_post_file`` (CSV) → ``preview_url``
-         (reachability + quality score + encoding + schema)
+         (reachability + encoding + schema)
        - ``ckan`` → ``probe_url_headers`` (reachability)
        - ``local_file``, ``sdmx``, ``sparql`` → skip (non timeoutano)
     3. **SQL check** (solo con ``sql_check=True``):
@@ -101,8 +101,6 @@ def run_preflight(
                         "delim": str | None,
                         "columns": list[str] | None,
                         "col_types": dict[str, str] | None,
-                        "quality_score": int | None,
-                        "quality_verdict": str | None,
                     },
                     ...
                 ],
@@ -170,8 +168,6 @@ def run_preflight(
                 "delim": None,
                 "columns": None,
                 "col_types": None,
-                "quality_score": None,
-                "quality_verdict": None,
             }
 
             if stype in ("http_file", "http_post_file"):
@@ -196,7 +192,7 @@ def run_preflight(
                     results["sources"].append(entry)
                     continue
 
-                # preview_url fa probe + sniff + quality in un colpo solo
+                # preview_url fa probe + sniff + profile in un colpo solo
                 from toolkit.profile.preview import preview_url
 
                 preview_client = _preview_client(resolved.get("client"))
@@ -213,8 +209,6 @@ def run_preflight(
                 entry["delim"] = preview.delim_suggested
                 entry["columns"] = preview.columns
                 entry["col_types"] = getattr(preview, "col_types", None)
-                entry["quality_score"] = preview.quality_score
-                entry["quality_verdict"] = preview.quality_verdict
 
                 # Cache per anni successivi (se URL non ha {year})
                 _probe_cache[url] = {
@@ -228,8 +222,6 @@ def run_preflight(
                         "delim",
                         "columns",
                         "col_types",
-                        "quality_score",
-                        "quality_verdict",
                     )
                     if k in entry
                 }

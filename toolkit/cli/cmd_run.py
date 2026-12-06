@@ -1187,7 +1187,7 @@ def run_preflight_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output JSON report"),
 ):
     """Pre-flight check: valida config, verifica raggiungibilita' fonti,
-    e per CSV scarica un preview con quality score PA.
+    e per CSV scarica un preview con tipi e colonne.
 
     Non esegue la pipeline — solo diagnostica preventiva.
     """
@@ -1217,8 +1217,6 @@ def run_preflight_cmd(
             if src.get("url"):
                 parts.append(src["url"])
             parts.append(f"{icon} {src['status']}")
-            if src.get("quality_score") is not None:
-                parts.append(f"quality={src['quality_score']}/100")
             if src.get("columns"):
                 parts.append(f"{len(src['columns'])} colonne")
             typer.echo(f"   {'  '.join(parts)}")

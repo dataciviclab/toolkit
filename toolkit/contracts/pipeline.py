@@ -242,7 +242,7 @@ _CLI_COMMANDS: list[dict[str, str]] = [
     },
     {
         "command": "toolkit run preflight --config dataset.yml",
-        "description": "Diagnostica: valida config, verifica fonti, quality score CSV.",
+        "description": "Diagnostica: valida config, verifica fonti, profila CSV.",
         "when": "Prima di run all, per scoprire problemi.",
     },
     {

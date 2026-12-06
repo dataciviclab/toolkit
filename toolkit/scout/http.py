@@ -126,9 +126,10 @@ def probe_url_headers(
         client = _mk_client(
             timeout=timeout, user_agent=user_agent, circuit_threshold=circuit_threshold
         )
+    probe_client: Any = client
     if headers:
-        client = _HeaderClient(client, headers)
-    return _probe(url, timeout=timeout, user_agent=user_agent, client=client)
+        probe_client = _HeaderClient(client, headers)
+    return _probe(url, timeout=timeout, user_agent=user_agent, client=probe_client)
 
 
 # ---------------------------------------------------------------------------

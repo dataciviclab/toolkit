@@ -138,6 +138,52 @@ class TestPreflightOps:
         assert result["status"] == "passed"
 
     @pytest.mark.policy
+    def test_sql_only_skips_network_and_sources(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--sql-only: nessuna richiesta HTTP, sources vuoto, sintassi SQL ok."""
+        config_path = _write_test_config(tmp_path)
+        sql_dir = config_path.parent / "sql"
+        sql_dir.mkdir()
+        (sql_dir / "clean.sql").write_text("select comune from raw_input", encoding="utf-8")
+        (sql_dir / "mart.sql").write_text("select * from clean_input", encoding="utf-8")
+
+        def _boom(*args, **kwargs):
+            raise AssertionError("sql_only non deve fare richieste HTTP")
+
+        monkeypatch.setattr("toolkit.profile.preview.preview_url", _boom)
+        monkeypatch.setattr("toolkit.scout.http.probe_url_headers", _boom)
+
+        result = run_preflight(str(config_path), sql_check=True, sql_only=True)
+
+        assert result["sources"] == []
+        assert result["years"] == [2022, 2023]
+        assert result["sql_syntax"]["ok"] is True
+        assert result["sql_validation"] == []
+        assert result["status"] == "passed"
+
+    @pytest.mark.policy
+    def test_sql_only_implies_sql_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--sql-only senza --sql-check controlla comunque la sintassi."""
+        config_path = _write_test_config(tmp_path)
+        sql_dir = config_path.parent / "sql"
+        sql_dir.mkdir()
+        (sql_dir / "clean.sql").write_text("select comune from raw_input", encoding="utf-8")
+        (sql_dir / "mart.sql").write_text("select * from clean_input", encoding="utf-8")
+        monkeypatch.setattr(
+            "toolkit.profile.preview.preview_url",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("rete")),
+        )
+
+        result = run_preflight(str(config_path), sql_only=True)
+
+        assert result["sources"] == []
+        assert result["sql_syntax"]["ok"] is True
+        assert result["status"] == "passed"
+
+    @pytest.mark.policy
     def test_sql_check_reports_syntax_without_raw(self, tmp_path: Path, _mock_http) -> None:
         """Con --sql-check il parse-only gira anche senza RAW e senza schema."""
         config_path = _write_test_config(tmp_path)

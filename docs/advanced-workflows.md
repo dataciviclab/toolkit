@@ -86,6 +86,18 @@ toolkit run preflight --config dataset.yml --sql-check --json
 
 In CI conviene bloccare sulla sintassi (deterministica) e lasciare il binding advisory: l'euristica senza schema produce falsi negativi su SQL validi.
 
+### `toolkit run preflight --sql-only` (gate CI senza rete)
+
+Per il solo verdetto bloccante aggiungi `--sql-only`: salta probe e preview, `sources` resta vuoto e `sql_validation` pure. Fa **solo** config check + `sql_syntax`, senza alcuna richiesta HTTP.
+
+```bash
+toolkit run preflight --config dataset.yml --sql-check --sql-only --json
+```
+
+Il tempo non dipende più dalle fonti: su `open-inps/inps-bilancio-gestionale` (4 source con ~15 s di latenza ciascuna) il gate passa da ~157 s a **meno di 1 s**. `--sql-only` implica `--sql-check`: non esiste un "sql-only" che non verifichi il SQL.
+
+È il comando giusto per lo step bloccante della CI. Il binding advisory (`sql_validation`) richiede il preview e quindi la rete: va in un job separato o non bloccante.
+
 ### `toolkit run --dry-run` (locale)
 
 Stampa il piano di esecuzione e valida il binding senza eseguire i layer. Senza schema reale costruisce un `raw_input` sintetico, inferendo le colonne dagli errori del binder e provando i tipi in cascata (`read.columns` → `VARCHAR` → `INTEGER` → `TIMESTAMP`). È utile per una verifica veloce in locale, ma non è un gate affidabile: su SQL che mescolano stringhe e numerici, o che usano `SELECT COLUMNS('regex')`, può fallire pur essendo valido. Quando i tipi sono noti (`clean.read.columns` con tipo, preview, profilo) la validazione diventa deterministica.

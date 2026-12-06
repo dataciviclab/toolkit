@@ -62,6 +62,7 @@ def run_preflight(
     *,
     years_arg: str | None = None,
     sql_check: bool = False,
+    sql_only: bool = False,
 ) -> dict[str, Any]:
     """Pre-flight check per un dataset config.
 
@@ -71,6 +72,11 @@ def run_preflight(
          (reachability + encoding + schema + righe + warning)
        - ``ckan`` → ``probe_url_headers`` (reachability)
        - ``local_file``, ``sdmx``, ``sparql`` → skip (non timeoutano)
+
+       Con ``sql_only=True`` questo passo è saltato del tutto (nessuna
+       richiesta HTTP, ``sources`` vuoto) e ``sql_check`` viene implicato:
+       un "sql-only" che non controlla il SQL sarebbe un passe-partout
+       silenzioso.
     3. **SQL check** (solo con ``sql_check=True``):
        - ``sql_syntax``: parse-only di clean.sql/mart.sql, senza binding.
          E' deterministico anche senza RAW, quindi adatto alla CI/PR. Gli
@@ -122,6 +128,11 @@ def run_preflight(
                 "status": "passed" | "failed",
             }
     """
+    if sql_only:
+        # Il flag esiste per il gate SQL: senza il check restituirebbe
+        # "passed" senza aver verificato la sintassi.
+        sql_check = True
+
     cfg = load_config(config)
 
     clean_cfg = ensure_dict(getattr(cfg, "clean", None) or {})
@@ -153,6 +164,10 @@ def run_preflight(
     # ── 2. Anni ─────────────────────────────────────────────────────────
     selected_years = iter_selected_years(cfg, year_arg=None, years_arg=years_arg)
     results["years"] = list(selected_years)
+    if sql_only:
+        # Nessun probe/preview: il loop delle fonti non gira, `years` resta
+        # nel report per l'eventuale binding e per i consumer CI.
+        selected_years = []
 
     # ── 3. Per anno, per fonte ──────────────────────────────────────────
     # Riutilizza _resolve_source di cmd_run per normalizzare le fonti

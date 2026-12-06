@@ -1189,6 +1189,14 @@ def run_preflight_cmd(
         "--sql-check",
         help="Valida clean.sql/mart.sql: sintassi (bloccante, senza RAW) + binding col preview (advisory)",
     ),
+    sql_only: bool = typer.Option(
+        False,
+        "--sql-only",
+        help=(
+            "Salta probe/preview: solo config check + sintassi SQL "
+            "(implica --sql-check), nessuna richiesta HTTP"
+        ),
+    ),
     json_output: bool = typer.Option(False, "--json", help="Output JSON report"),
 ):
     """Pre-flight check: valida config, verifica raggiungibilita' fonti,
@@ -1198,7 +1206,7 @@ def run_preflight_cmd(
     """
     from toolkit.domain.preflight import run_preflight
 
-    result = run_preflight(config, years_arg=years, sql_check=sql_check)
+    result = run_preflight(config, years_arg=years, sql_check=sql_check, sql_only=sql_only)
 
     if json_output:
         from toolkit.cli.common import echo_json
@@ -1213,6 +1221,9 @@ def run_preflight_cmd(
         else:
             for e in ck.get("errors", []):
                 typer.echo(f"   Config: 🔴 {e}")
+
+        if sql_only:
+            typer.echo("   Fonti: non sondate (--sql-only)")
 
         for src in result["sources"]:
             if src["status"] == "skipped":

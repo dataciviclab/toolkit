@@ -89,20 +89,43 @@ def _sdmx_root_from_url(url: str) -> str:
 def _fetch_ckan(stype: str, client: dict, formatted_args: dict) -> tuple[bytes, str]:
     from toolkit.core.registry import registry
 
-    # Validazione di config prima di istanziare il plugin: un errore qui deve
-    # uscire anche quando il tipo non e' registrato (es. dry-run, test).
-    if formatted_args.get("split_resources", False) and not formatted_args.get(
+    dataset_ids = formatted_args.get("dataset_ids")
+    if dataset_ids is not None:
+        if formatted_args.get("dataset_id") is not None:
+            raise ValueError("ckan: dataset_id e dataset_ids sono alternativi")
+        if formatted_args.get("split_resources"):
+            raise ValueError("ckan: split_resources non e' compatibile con dataset_ids")
+        if formatted_args.get("sample_bytes") is not None:
+            raise ValueError("ckan: sample_bytes non e' compatibile con dataset_ids")
+        if (
+            formatted_args.get("resource_id") is not None
+            or formatted_args.get("resource_name") is not None
+        ):
+            raise ValueError("ckan: resource_id/resource_name non sono compatibili con dataset_ids")
+        if not isinstance(dataset_ids, list) or not dataset_ids:
+            raise ValueError("ckan: dataset_ids deve essere una lista non vuota")
+    elif formatted_args.get("split_resources", False) and not formatted_args.get(
         "download_all", False
     ):
+        # Validazione di config prima di istanziare il plugin: un errore qui deve
+        # uscire anche quando il tipo non e' registrato (es. dry-run, test).
         raise ValueError(
             "split_resources richiede download_all: true: senza, viene scaricata una sola "
             "risorsa e l'opzione resterebbe ignorata in silenzio"
         )
+
     src = registry.create(stype, **(client or {}))
     sample_bytes = formatted_args.get("sample_bytes")
     prefer_datastore = formatted_args.get("prefer_datastore", True)
     if isinstance(prefer_datastore, str):
         prefer_datastore = prefer_datastore.strip().lower() not in {"false", "0", "no", "off"}
+    if dataset_ids is not None:
+        return src.fetch_all_datasets(
+            formatted_args["portal_url"],
+            [str(ds_id) for ds_id in dataset_ids],
+            prefer_datastore=bool(prefer_datastore),
+            on_error=str(formatted_args.get("on_error") or "fail"),
+        )
     if formatted_args.get("download_all", False):
         return src.fetch_all(
             formatted_args["portal_url"],
@@ -360,10 +383,19 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
             description="Scarica risorse da un portale CKAN via API.",
             args={
                 "portal_url": "URL del portale CKAN (es. https://dati.gov.it)",
-                "package_id": "ID del dataset CKAN",
+                "dataset_id": "ID del dataset CKAN (alternativo a dataset_ids)",
+                "dataset_ids": (
+                    "Lista di dataset CKAN omogenei (stesso schema): scarica tutte le "
+                    "risorse CSV/ZIP di ognuno e le concatena in un unico CSV. "
+                    "Alternativo a dataset_id; non compatibile con split_resources."
+                ),
                 "resource_id": "ID specifico della risorsa (opzionale)",
                 "filename": "nome locale (opzionale)",
                 "prefer_datastore": "Usa il DataStore CKAN se attivo (default true). Imposta false per forzare il CSV diretto.",
+                "on_error": (
+                    "Con dataset_ids: 'fail' (default) interrompe al primo dataset "
+                    "fallito, 'skip' lo salta con un warning."
+                ),
             },
             module="toolkit.plugins.ckan",
             class_name="CkanSource",

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from toolkit.core.config import load_config
+from toolkit.core.config import RawSourceConfig, load_config
 
 
 # ---------------------------------------------------------------------------
@@ -563,6 +563,27 @@ def test_load_config_allows_root_outside_repo_without_repo_root_guard(tmp_path: 
     cfg = load_config(yml)
 
     assert cfg.root == (tmp_path / "outside").resolve()
+
+
+# ---------------------------------------------------------------------------
+# Source year
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.contract
+def test_source_year_accepts_int_and_numeric_string():
+    """`raw.sources[].year` è normalizzato a int, come lo usa raw/run.py."""
+    assert RawSourceConfig.from_dict({"name": "s", "year": 2024}).year == 2024
+    assert RawSourceConfig.from_dict({"name": "s", "year": "2024"}).year == 2024
+    assert RawSourceConfig.from_dict({"name": "s"}).year is None
+
+
+@pytest.mark.policy
+@pytest.mark.parametrize("bad", ["abc", "", True, 2024.5, "2024a"])
+def test_source_year_rejects_non_integer(bad):
+    """Un `year` invalido non deve arrivare né al run né al preflight."""
+    with pytest.raises(ValueError, match=r"\.year must be an integer"):
+        RawSourceConfig.from_dict({"name": "s", "year": bad})
 
 
 # ---------------------------------------------------------------------------

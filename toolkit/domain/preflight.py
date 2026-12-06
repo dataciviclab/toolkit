@@ -157,7 +157,10 @@ def run_preflight(
     # ── 3. Per anno, per fonte ──────────────────────────────────────────
     # Riutilizza _resolve_source di cmd_run per normalizzare le fonti
     # (dict vs oggetto) — stesso parsing di _run_probe.
-    from toolkit.domain.source_utils import resolve_source as _norm
+    from toolkit.domain.source_utils import (
+        resolve_source as _norm,
+        source_applies_to_year as _applies,
+    )
 
     # Cache URL → risultato probe. Se stesso URL per anni diversi,
     # riusa il risultato invece di rifare la chiamata HTTP.
@@ -165,6 +168,8 @@ def run_preflight(
 
     for year in selected_years:
         for src in cfg.raw.sources or []:
+            if not _applies(src, year):
+                continue
             resolved = _norm(src, year)
             stype = resolved["stype"]
             args = resolved["args"]

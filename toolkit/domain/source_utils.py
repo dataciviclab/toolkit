@@ -9,6 +9,18 @@ from __future__ import annotations
 from typing import Any
 
 
+def source_applies_to_year(src, year: int) -> bool:
+    """``True`` se la fonte è attiva per l'anno richiesto.
+
+    Regola unica condivisa da run, preflight e probe: una fonte con ``year``
+    esplicito vale solo per quell'anno; senza ``year`` vale per tutti.
+    ``RawSourceConfig.from_dict`` valida che ``year`` sia un intero (o stringa
+    numerica) e lo normalizza, quindi qui il cast non maschera valori invalidi.
+    """
+    raw_year = src.get("year") if isinstance(src, dict) else getattr(src, "year", None)
+    return raw_year is None or int(raw_year) == year
+
+
 def resolve_source(src, year: int) -> dict[str, Any]:
     """Normalizza una fonte raw.sources in dict con stype, name, args, url.
 

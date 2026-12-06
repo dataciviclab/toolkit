@@ -324,6 +324,51 @@ class TestPreflightOps:
         assert http_sources[0]["url"] == "https://example.org/dati2024_04.12.2025.csv"
 
     @pytest.mark.policy
+    def test_preflight_only_probes_sources_of_selected_year(
+        self, tmp_path: Path, _mock_http
+    ) -> None:
+        """#589: una fonte con `year` esplicito vale solo per quell'anno."""
+        config_dir = tmp_path / "by_year"
+        config_dir.mkdir()
+        config_path = config_dir / "dataset.yml"
+        config_path.write_text(
+            "\n".join(
+                [
+                    f'root: "{(config_dir / "out").as_posix()}"',
+                    "dataset:",
+                    '  name: "by_year"',
+                    "  source_id: test_local",
+                    "  years: [2024, 2025]",
+                    "raw:",
+                    "  sources:",
+                    "    - name: s_2024",
+                    "      type: http_file",
+                    "      year: 2024",
+                    "      args:",
+                    '        url: "https://example.org/2024.csv"',
+                    "    - name: s_2025",
+                    "      type: http_file",
+                    "      year: 2025",
+                    "      args:",
+                    '        url: "https://example.org/2025.csv"',
+                    "    - name: s_tutti",
+                    "      type: http_file",
+                    "      args:",
+                    '        url: "https://example.org/tutti_{year}.csv"',
+                    "clean:",
+                    '  sql: "sql/clean.sql"',
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        result = run_preflight(str(config_path), years_arg="2024")
+
+        assert [s["name"] for s in result["sources"]] == ["s_2024", "s_tutti"]
+        assert {s["year"] for s in result["sources"]} == {2024}
+        assert all("2025" not in (s["url"] or "") for s in result["sources"])
+
+    @pytest.mark.policy
     def test_preflight_passes_source_client_to_preview(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _mock_http
     ) -> None:

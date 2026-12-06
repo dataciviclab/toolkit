@@ -286,6 +286,42 @@ class TestPreflightOps:
         assert all(s["status"] == "success" for s in csv_sources)
 
     @pytest.mark.policy
+    def test_preflight_applies_url_suffix_by_year(self, tmp_path: Path, _mock_http) -> None:
+        """#548: il probe usa l'URL col suffisso annuale, come il run reale."""
+        config_dir = tmp_path / "suffix_config"
+        config_dir.mkdir()
+        config_path = config_dir / "dataset.yml"
+        config_path.write_text(
+            "\n".join(
+                [
+                    f'root: "{(config_dir / "out").as_posix()}"',
+                    "dataset:",
+                    '  name: "preflight_suffix"',
+                    "  source_id: test_local",
+                    "  years: [2024]",
+                    "raw:",
+                    "  sources:",
+                    "    - name: aifa_csv",
+                    "      type: http_file",
+                    "      primary: true",
+                    "      args:",
+                    '        url: "https://example.org/dati{year}"',
+                    "        url_suffix_by_year:",
+                    '          2024: "_04.12.2025.csv"',
+                    "clean:",
+                    '  sql: "sql/clean.sql"',
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        result = run_preflight(str(config_path))
+
+        http_sources = [s for s in result["sources"] if s["type"] == "http_file"]
+        assert len(http_sources) == 1
+        assert http_sources[0]["url"] == "https://example.org/dati2024_04.12.2025.csv"
+
+    @pytest.mark.policy
     def test_preflight_passes_source_client_to_preview(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _mock_http
     ) -> None:

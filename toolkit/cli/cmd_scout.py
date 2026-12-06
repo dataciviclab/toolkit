@@ -216,6 +216,11 @@ def preview(
     typer.echo(f"  Encoding:        {result.encoding_suggested}")
     typer.echo(f"  Delimiter:       {result.delim_suggested}")
     typer.echo(f"  Skip rows:       {result.skip_suggested}")
+    if result.read_cfg:
+        rendered_cfg = ", ".join(
+            f"{key}={value!r}" for key, value in result.read_cfg.items() if key != "columns"
+        )
+        typer.echo(f"  Read config:     {rendered_cfg} ({result.read_source}/{result.read_mode})")
     typer.echo(f"  Granularity:     {result.granularity}")
     typer.echo(f"  Year range:      {result.year_min} - {result.year_max}")
     typer.echo(f"  Rows scanned:    {result.rows_scanned}")
@@ -234,6 +239,14 @@ def preview(
         remaining = len(result.missingness_top) - 10
         suffix = f", ... +{remaining}" if remaining > 0 else ""
         typer.echo(f"  Missingness:     {missing}{suffix}")
+    if result.rejected_rows:
+        reasons = ", ".join(
+            f"{reason}={count}" for reason, count in sorted(result.reject_reasons.items())
+        )
+        suffix = f" ({reasons})" if reasons else ""
+        typer.echo(f"  Rejected rows:   {result.rejected_rows}{suffix}")
+    if result.strict_readable is False:
+        typer.echo("  Read health:     NON leggibile senza ignore_errors")
     if result.warnings:
         typer.echo(f"  Warnings ({len(result.warnings)}):")
         for warning in result.warnings:

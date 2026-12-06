@@ -37,6 +37,12 @@ def _mock_http(monkeypatch: pytest.MonkeyPatch) -> None:
         sampled = False
         missingness_top = []
         warnings = []
+        rejected_rows = 3
+        reject_reasons = {"Invalid unicode": 3}
+        strict_readable = False
+        read_cfg = {"delim": ",", "header": True}
+        read_mode = "fallback"
+        read_source = "auto"
         robust_read_suggested = False
         mapping_suggestions = {}
         granularity = "comune"
@@ -96,6 +102,12 @@ def _write_test_config(path: Path) -> Path:
                 '        path: "data/local.csv"',
                 "clean:",
                 '  sql: "sql/clean.sql"',
+                "  read_mode: strict",
+                "  read_source: config_only",
+                "  read:",
+                "    source: config_only",
+                "    quote: '\"'",
+                "    escape: '\"'",
                 "mart:",
                 "  tables:",
                 '    - name: "mart_test"',
@@ -222,6 +234,11 @@ class TestPreflightOps:
         assert src["encoding"] == "utf-8"
         assert src["delim"] == ","
         assert src["columns"] == ["comune", "anno", "valore"]
+        assert src["rows_scanned"] == 10
+        assert src["warnings"] == []
+        assert src["rejected_rows"] == 3
+        assert src["reject_reasons"] == {"Invalid unicode": 3}
+        assert src["strict_readable"] is False
         assert "quality_score" not in src
         assert "quality_verdict" not in src
 
@@ -297,7 +314,39 @@ class TestPreflightOps:
         client = captured["client"]
         assert client is not None
         assert client.user_agent == "test-ua"
+        assert captured["read_mode"] == "strict"
+        assert captured["read_source"] == "config_only"
+        assert captured["read_cfg"]["quote"] == '"'
+        assert captured["read_cfg"]["escape"] == '"'
         client.close()
+
+    @pytest.mark.policy
+    def test_preflight_fails_when_profile_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Una fonte raggiungibile ma non profilabile rende il preflight fallito."""
+        fake = SimpleNamespace(
+            status="profile_failed",
+            reachable=True,
+            http_status=200,
+            resource_format="CSV",
+            encoding_suggested="latin-1",
+            delim_suggested=",",
+            columns=[],
+            col_types={},
+            read_cfg={},
+            read_mode="fallback",
+            read_source="auto",
+            rows_scanned=None,
+            missingness_top=[],
+            warnings=["profile_failed: cannot parse"],
+        )
+        monkeypatch.setattr("toolkit.profile.preview.preview_url", lambda *args, **kwargs: fake)
+        config_path = _write_test_config(tmp_path)
+
+        result = run_preflight(str(config_path))
+
+        assert result["status"] == "failed"
 
 
 # ── run_config_check ─────────────────────────────────────────────────────

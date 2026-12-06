@@ -40,7 +40,16 @@ def _mock_probe(monkeypatch, result: dict | None = None, error: bool = False):
         )
 
 
-def _mock_fetch(monkeypatch, content: bytes = b"", error: bool = False, status_code: int = 200):
+def _mock_fetch(
+    monkeypatch,
+    content: bytes = b"",
+    error: bool = False,
+    status_code: int = 200,
+    *,
+    content_length: int | None = None,
+    method: str = "range",
+    final_url: str | None = None,
+):
     """Mock fetch_content per non fare HTTP reale."""
     import toolkit.profile.preview as mod
 
@@ -58,8 +67,9 @@ def _mock_fetch(monkeypatch, content: bytes = b"", error: bool = False, status_c
                 "content": content,
                 "content_type": "text/csv",
                 "status_code": status_code,
-                "final_url": url,
-                "method": "range",
+                "final_url": url if final_url is None else final_url,
+                "method": method,
+                "content_length": content_length,
             },
         )
 
@@ -87,6 +97,29 @@ class TestPreviewUrl:
         assert result.sampled is False
         assert result.missingness_top == []
         assert result.warnings == []
+        assert result.read_cfg["delim"] == ","
+        assert result.read_cfg["header"] is True
+        assert result.read_mode == "fallback"
+        assert result.read_source == "auto"
+
+    @pytest.mark.contract
+    def test_preview_uses_read_cfg_overrides(self, monkeypatch):
+        """Con read_cfg del dataset la preview usa la stessa config del clean."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b'#a,b\n"1","2"\n')
+
+        result = preview_url(
+            "https://example.test/data.csv",
+            read_cfg={"quote": '"', "escape": '"'},
+            read_source="auto",
+            read_mode="fallback",
+        )
+
+        assert result.status == "success"
+        assert result.read_cfg["quote"] == '"'
+        assert result.read_cfg["escape"] == '"'
+        assert result.read_mode == "fallback"
+        assert result.read_source == "auto"
 
     @pytest.mark.contract
     def test_preview_row_count_is_sample_not_scanned(self, monkeypatch):
@@ -105,6 +138,32 @@ class TestPreviewUrl:
         assert result.row_count_estimate == 60
 
     @pytest.mark.contract
+    def test_preview_trims_incomplete_last_record(self, monkeypatch):
+        """Il chunk tagliato a metà record viene profilato solo fino all'ultimo newline."""
+        content = b'a,b\n"1","2"\n"3","unterminated'
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, content)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert result.columns == ["a", "b"]
+        assert result.rows_scanned == 1
+
+    @pytest.mark.contract
+    def test_preview_year_range_from_date_column(self, monkeypatch):
+        """Una colonna DATE produce year_min/year_max, non None."""
+        content = b"data,valore\n2019-01-01,1\n2024-12-31,2\n"
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, content)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert result.year_min == 2019
+        assert result.year_max == 2024
+
+    @pytest.mark.contract
     def test_preview_exposes_missingness(self, monkeypatch):
         """La missingness calcolata dal profilo arriva nel PreviewResult."""
         header = "comune,anno,valore\n"
@@ -120,6 +179,37 @@ class TestPreviewUrl:
         assert result.missingness_top[0]["missing_pct"] > 0
 
     @pytest.mark.contract
+    def test_preview_exposes_rejected_rows(self, monkeypatch):
+        """Le righe scartate da ignore_errors arrivano nel risultato."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b"a,b\n1,2\n")
+
+        def _profile(*args, **kwargs):
+            return {
+                "columns_raw": ["a", "b"],
+                "duckdb_types": ["BIGINT", "BIGINT"],
+                "sample_rows": [{"a": 1, "b": 2}],
+                "missingness_top": [],
+                "row_count": 1,
+                "mapping_suggestions": {},
+                "warnings": [],
+                "robust_read_suggested": True,
+                "rejected_rows": 4,
+                "reject_reasons": {"Invalid unicode": 4},
+                "ignore_errors_strict_readable": False,
+            }
+
+        import toolkit.profile.preview as mod
+
+        monkeypatch.setattr(mod, "profile_with_read_cfg", _profile)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.rejected_rows == 4
+        assert result.reject_reasons == {"Invalid unicode": 4}
+        assert result.strict_readable is False
+
+    @pytest.mark.contract
     def test_preview_exposes_profile_warnings(self, monkeypatch):
         """Un CSV con righe più larghe dell'header espone il warning del profilo."""
         _mock_probe(monkeypatch)
@@ -129,6 +219,97 @@ class TestPreviewUrl:
 
         assert result.status == "success"
         assert any("header_data_cols_mismatch" in warning for warning in result.warnings)
+
+    @pytest.mark.contract
+    def test_preview_prefers_content_range_over_head(self, monkeypatch):
+        """Su 206 la dimensione reale vince su una Content-Length HEAD sbagliata."""
+        content = b"a,b\n" + b"1,2\n" * 10
+        _mock_probe(monkeypatch, {"content_length": "20"})
+        _mock_fetch(
+            monkeypatch,
+            content,
+            status_code=206,
+            content_length=len(content) * 10,
+        )
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.file_size == len(content) * 10
+        assert result.sampled is True
+        assert result.row_count_estimate == 100
+
+    @pytest.mark.contract
+    def test_preview_retries_profile_with_quote(self, monkeypatch):
+        """Un header con `#` che fallisce al primo read viene riprovato con quote/escape."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b'#a,b\n"1","2"\n')
+
+        calls: list[dict] = []
+
+        def _profile(*args, **kwargs):
+            cfg = args[2]
+            calls.append(dict(cfg))
+            if len(calls) == 1:
+                return {
+                    "columns_raw": [],
+                    "duckdb_types": [],
+                    "sample_rows": [],
+                    "missingness_top": [],
+                    "row_count": None,
+                    "mapping_suggestions": {},
+                    "warnings": ["profile_failed: InvalidInputError: bad header"],
+                    "robust_read_suggested": False,
+                }
+            return {
+                "columns_raw": ["#a", "b"],
+                "duckdb_types": ["VARCHAR", "VARCHAR"],
+                "sample_rows": [{"#a": "1", "b": "2"}],
+                "missingness_top": [],
+                "row_count": 1,
+                "mapping_suggestions": {},
+                "warnings": [],
+                "robust_read_suggested": True,
+            }
+
+        import toolkit.profile.preview as mod
+
+        monkeypatch.setattr(mod, "profile_with_read_cfg", _profile)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "success"
+        assert result.columns == ["#a", "b"]
+        assert calls[1]["quote"] == '"'
+        assert calls[1]["escape"] == '"'
+        assert any("profile_retry_quote" in warning for warning in result.warnings)
+
+    @pytest.mark.contract
+    def test_preview_marks_profile_failure_as_error(self, monkeypatch):
+        """Un profilo vuoto non è `success`: il warning `profile_failed` diventa status."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b"a,b\n1,2\n")
+
+        def _failed_profile(*args, **kwargs):
+            return {
+                "columns_raw": [],
+                "duckdb_types": [],
+                "sample_rows": [],
+                "missingness_top": [],
+                "row_count": None,
+                "mapping_suggestions": {},
+                "warnings": ["profile_failed: ParserError: bad identifier"],
+                "robust_read_suggested": False,
+            }
+
+        import toolkit.profile.preview as mod
+
+        monkeypatch.setattr(mod, "profile_with_read_cfg", _failed_profile)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.status == "profile_failed"
+        assert result.columns == []
+        assert result.warnings == ["profile_failed: ParserError: bad identifier"]
 
     @pytest.mark.contract
     def test_preview_exposes_http_validators(self, monkeypatch):
@@ -141,13 +322,27 @@ class TestPreviewUrl:
                 "last_modified": "Wed, 01 Jan 2025 00:00:00 GMT",
             },
         )
-        _mock_fetch(monkeypatch, b"a,b\n1,2\n")
+        _mock_fetch(
+            monkeypatch,
+            b"a,b\n1,2\n",
+            final_url="https://example.test/redirected.csv",
+        )
 
         result = preview_url("https://example.test/data.csv")
 
-        assert result.final_url == "https://example.test/data.csv"
+        assert result.final_url == "https://example.test/redirected.csv"
         assert result.etag == '"abc"'
         assert result.last_modified == "Wed, 01 Jan 2025 00:00:00 GMT"
+
+    @pytest.mark.contract
+    def test_preview_falls_back_to_probe_final_url(self, monkeypatch):
+        """Se il fetch non espone final_url, resta quello della probe."""
+        _mock_probe(monkeypatch, {"final_url": "https://example.test/from-probe.csv"})
+        _mock_fetch(monkeypatch, b"a,b\n1,2\n", final_url="")
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.final_url == "https://example.test/from-probe.csv"
 
     @pytest.mark.contract
     def test_preview_estimates_rows_on_sampled_chunk(self, monkeypatch):

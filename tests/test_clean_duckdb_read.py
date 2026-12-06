@@ -81,6 +81,25 @@ def test_read_raw_to_relation_strict_returns_strict_info(tmp_path: Path):
 
 
 @pytest.mark.policy
+def test_read_raw_to_relation_rejects_auto_on_non_csv(tmp_path: Path):
+    """encoding: auto è solo per CSV/TSV/TXT: errore esplicito, non DuckDB."""
+    csv_file = tmp_path / "a.csv"
+    csv_file.write_text("a,b\n1,2\n", encoding="utf-8")
+    xls_file = tmp_path / "b.xls"
+    xls_file.write_bytes(b"not really xls")
+
+    with safe_connect() as con:
+        with pytest.raises(ValueError, match="encoding: auto supporta solo"):
+            duckdb_read.read_raw_to_relation(
+                con,
+                [csv_file, xls_file],
+                {"encoding": "auto", "header": True},
+                "strict",
+                logging.getLogger("tests.clean.duckdb_read.auto_mixed"),
+            )
+
+
+@pytest.mark.policy
 def test_read_raw_to_relation_passes_parallel_flag(tmp_path: Path):
     input_file = tmp_path / "ok.csv"
     input_file.write_text("a;b\n1;2\n", encoding="utf-8")

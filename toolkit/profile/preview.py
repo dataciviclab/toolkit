@@ -27,6 +27,7 @@ from lab_connectors.discovery.classify import resolve_preview_kind
 from lab_connectors.discovery.infer import infer_granularity
 from lab_connectors.http import HttpClient
 
+from toolkit.core.csv_read import merge_read_cfg
 from toolkit.profile.raw import profile_with_read_cfg, sniff_source_file
 from toolkit.scout.http import fetch_content, probe_url_headers
 
@@ -72,6 +73,9 @@ class PreviewResult:
     # Profile
     columns: list[str] | None = None
     col_types: dict[str, str] | None = None
+    read_cfg: dict[str, Any] = field(default_factory=dict)
+    read_mode: str = "fallback"
+    read_source: str = "auto"
     # ``preview_row_count`` è deprecato: è il numero di righe del sample
     # (max 50), non dell'intero chunk. Usa ``sample_rows_count`` o
     # ``rows_scanned``.
@@ -82,6 +86,9 @@ class PreviewResult:
     sampled: bool = False
     missingness_top: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    rejected_rows: int | None = None
+    reject_reasons: dict[str, int] = field(default_factory=dict)
+    strict_readable: bool | None = None
     robust_read_suggested: bool = False
     mapping_suggestions: dict[str, Any] = field(default_factory=dict)
 
@@ -154,6 +161,9 @@ def preview_url(
     known_delim: str | None = None,
     known_decimal: str | None = None,
     known_skip: int | None = None,
+    read_cfg: dict[str, Any] | None = None,
+    read_source: str | None = None,
+    read_mode: str | None = None,
 ) -> PreviewResult:
     """Preview remoto di un URL CSV/TSV.
 
@@ -172,9 +182,16 @@ def preview_url(
         known_delim: Se già noto, salta sniff delim.
         known_decimal: Se già noto, salta sniff decimal.
         known_skip: Se già noto, salta sniff skip.
+        read_cfg: Override di lettura dal ``clean.read`` del dataset (quote,
+            escape, columns, ...). Se assente, la preview usa solo lo sniff.
+        read_source: ``auto`` o ``config_only`` come nel clean. Default auto.
+        read_mode: ``strict``/``fallback``/``robust`` come nel clean.
+            Default fallback.
 
     Returns:
         ``PreviewResult`` con tutti i campi compilati o stato di errore.
+        ``read_cfg`` è la config effettivamente usata per il profilo;
+        ``read_mode``/``read_source`` dicono da dove viene.
         ``rows_scanned`` sono le righe del chunk scaricato (max 1 MB),
         ``sample_rows_count`` quelle del sample da 50 righe e
         ``row_count_estimate`` la proiezione a file intero quando il chunk
@@ -227,6 +244,11 @@ def preview_url(
             )
 
         content: bytes = fetched["content"]
+        chunk_bytes = len(content)
+        # Il chunk può tagliare l'ultimo record a metà (Capita su Consip:
+        # una quota apre prima del limite e chiude dopo). Profilare un record
+        # troncato fa fallire il reader anche col preset robusto.
+        content = _trim_csv_chunk(content)
         # HEAD può fallire (404/403) mentre il Range GET riesce: in quel caso
         # la fonte è raggiungibile e lo status effettivo è quello del GET.
         content_status = fetched.get("status_code")
@@ -234,13 +256,22 @@ def preview_url(
             reachable = True
             http_status = content_status
         final_url = fetched.get("final_url") or final_url
-        # Content-Length da fetch_content: su 206 con Content-Range e' la
-        # dimensione reale del file; altrimenti la lunghezza del chunk.
-        content_file_size = fetched.get("content_length") or len(content)
-        # Salva se la dimensione era nota prima di sovrascrivere
-        file_size_was_known = file_size is not None
-        if not file_size:
-            file_size = content_file_size
+        # Su 206 Content-Range è la dimensione reale del file e batte la HEAD
+        # (alcuni server dichiarano Content-Length sbagliati). Su 200 "full"
+        # il body è bounded: se la HEAD è più piccola del chunk è inaffidabile.
+        range_size = fetched.get("content_length")
+        full_download = fetched.get("method") == "full"
+        if range_size:
+            file_size = range_size
+            file_size_was_known = True
+        else:
+            file_size_was_known = file_size is not None
+            if full_download and (not file_size or file_size < len(content)):
+                file_size = len(content)
+                file_size_was_known = False
+            elif not file_size:
+                file_size = len(content)
+                file_size_was_known = False
 
         # ── 4. Sniff ─────────────────────────────────────────────────────────
         with tempfile.NamedTemporaryFile(
@@ -280,19 +311,38 @@ def preview_url(
                 sniff["header_line"] = None
 
             # ── 5. DuckDB profile ───────────────────────────────────────────
-            effective_read_cfg: dict[str, Any] = {}
+            read_source_used = read_source or "auto"
+            read_mode_used = read_mode or "fallback"
+            suggested_read_cfg: dict[str, Any] = {}
             if delim:
-                effective_read_cfg["delim"] = delim
+                suggested_read_cfg["delim"] = delim
             if enc:
-                effective_read_cfg["encoding"] = enc
+                suggested_read_cfg["encoding"] = enc
             if dec:
-                effective_read_cfg["decimal"] = dec
+                suggested_read_cfg["decimal"] = dec
             if skip:
-                effective_read_cfg["skip"] = skip
-            effective_read_cfg.setdefault("header", True)
+                suggested_read_cfg["skip"] = skip
+            suggested_read_cfg.setdefault("header", True)
+
+            if read_cfg is None:
+                effective_read_cfg = suggested_read_cfg
+            else:
+                # Stessa merge del CLEAN: sniff come "suggested", clean.read
+                # come override. `config_only` ignora lo sniff.
+                effective_read_cfg, _ = merge_read_cfg(
+                    source=read_source_used,
+                    suggested=suggested_read_cfg,
+                    overrides=read_cfg,
+                )
+            effective_read_cfg = {
+                key: value for key, value in effective_read_cfg.items() if value is not None
+            }
+            read_cfg_used = effective_read_cfg
 
             try:
-                profile = profile_with_read_cfg(tmp_path, sniff, effective_read_cfg)
+                profile = profile_with_read_cfg(
+                    tmp_path, sniff, effective_read_cfg, read_mode=read_mode_used
+                )
             except Exception as exc:
                 logger.warning("DuckDB profile failed for %s: %s", url, exc)
                 return PreviewResult(
@@ -306,7 +356,33 @@ def preview_url(
                     delim_suggested=delim,
                     decimal_suggested=dec,
                     skip_suggested=skip,
+                    read_cfg=read_cfg_used,
+                    read_mode=read_mode_used,
+                    read_source=read_source_used,
                 )
+
+            # Alcuni CSV PA (es. consip/amministrazioni) hanno un header che
+            # inizia con `#`: il reader di default fallisce, ma con quote/escape
+            # espliciti legge. Ritenta solo per diagnosi, non cambia il runtime:
+            # il warning dice cosa aggiungere a clean.read.
+            profile_warnings = profile.get("warnings") or []
+            if (
+                read_cfg is None
+                and not profile.get("columns_raw")
+                and any(str(w).startswith("profile_failed:") for w in profile_warnings)
+                and b'"' in content
+                and not effective_read_cfg.get("quote")
+            ):
+                retry_cfg = {**effective_read_cfg, "quote": '"', "escape": '"'}
+                retry = profile_with_read_cfg(tmp_path, sniff, retry_cfg, read_mode=read_mode_used)
+                if retry.get("columns_raw"):
+                    read_cfg_used = retry_cfg
+                    retry["warnings"] = list(retry.get("warnings") or []) + [
+                        "profile_retry_quote: profiled with quote='\"' escape='\"' "
+                        "after the default read failed; add quote/escape to clean.read "
+                        "to read the same file"
+                    ]
+                    profile = retry
 
             columns_raw = profile.get("columns_raw", [])
             duckdb_types = profile.get("duckdb_types", [])
@@ -319,18 +395,26 @@ def preview_url(
             rows_scanned = profile.get("row_count")
             missingness_top = profile.get("missingness_top") or []
             warnings = profile.get("warnings") or []
+            rejected_rows = profile.get("rejected_rows")
+            reject_reasons = profile.get("reject_reasons") or {}
+            strict_readable = profile.get("ignore_errors_strict_readable")
+            # `profile_with_read_cfg` non solleva: ritorna colonne vuote e un
+            # warning `profile_failed`. Non spacciarlo per success.
+            status: PreviewStatus = "success"
+            if not columns_raw and any(str(w).startswith("profile_failed:") for w in warnings):
+                status = "profile_failed"
             mapping_suggestions = profile.get("mapping_suggestions", {})
             robust_read_suggested = profile.get("robust_read_suggested", False)
 
             # Chunk troncato: Content-Length noto e maggiore del chunk, oppure
             # dimensione ignota e chunk pari alla soglia preview.
-            truncated = (file_size is not None and file_size > len(content)) or (
-                not file_size_was_known and len(content) >= 1024 * 1024
+            truncated = (file_size is not None and file_size > chunk_bytes) or (
+                not file_size_was_known and chunk_bytes >= 1024 * 1024
             )
             if rows_scanned is None:
                 row_count_estimate = None
-            elif truncated and file_size_was_known and file_size and content:
-                row_count_estimate = round(rows_scanned * file_size / len(content))
+            elif truncated and file_size_was_known and file_size and chunk_bytes:
+                row_count_estimate = round(rows_scanned * file_size / chunk_bytes)
             else:
                 row_count_estimate = rows_scanned if not truncated else None
 
@@ -340,21 +424,25 @@ def preview_url(
             )
             granularity = infer_granularity(combined)
 
-            year_min, year_max = _extract_years_from_columns(columns_raw)
+            year_min = profile.get("year_min")
+            year_max = profile.get("year_max")
 
-            # Fallback: anni da sample rows
-            if year_min is None and sample_rows:
-                year_vals = extract_year_values_from_sample(sample_rows, columns_raw)
-                if year_vals:
-                    year_min = min(year_vals)
-                    year_max = max(year_vals)
+            # Fallback: nomi colonna e sample rows (per CSV senza tipi DATE)
+            if year_min is None and year_max is None:
+                year_min, year_max = _extract_years_from_columns(columns_raw)
+
+                if year_min is None and sample_rows:
+                    year_vals = extract_year_values_from_sample(sample_rows, columns_raw)
+                    if year_vals:
+                        year_min = min(year_vals)
+                        year_max = max(year_vals)
 
         finally:
             tmp_path.unlink(missing_ok=True)
 
         return PreviewResult(
             url=url,
-            status="success",
+            status=status,
             reachable=reachable,
             http_status=http_status,
             file_size=file_size,
@@ -368,6 +456,9 @@ def preview_url(
             skip_suggested=skip,
             columns=columns_raw,
             col_types=col_types,
+            read_cfg=read_cfg_used,
+            read_mode=read_mode_used,
+            read_source=read_source_used,
             preview_row_count=preview_row_count,
             sample_rows_count=sample_rows_count,
             rows_scanned=rows_scanned,
@@ -375,6 +466,9 @@ def preview_url(
             sampled=truncated,
             missingness_top=missingness_top,
             warnings=warnings,
+            rejected_rows=rejected_rows,
+            reject_reasons=reject_reasons,
+            strict_readable=strict_readable,
             robust_read_suggested=robust_read_suggested,
             mapping_suggestions=mapping_suggestions,
             granularity=granularity,
@@ -385,6 +479,34 @@ def preview_url(
     finally:
         if _owns_client:
             client.close()
+
+
+def _trim_csv_chunk(content: bytes) -> bytes:
+    """Taglia il chunk all'ultimo newline fuori da un campo quotato.
+
+    Il Range GET può fermarsi a metà record. DuckDB, anche con
+    ``ignore_errors``, non sempre recupera un record con quote non chiusa
+    (visto su Consip ``gareasp``): meglio profilare solo record completi.
+    Se non ci sono newline, lascia il contenuto com'è.
+    """
+    if not content:
+        return content
+    in_quotes = False
+    last_newline = -1
+    i = 0
+    while i < len(content):
+        byte = content[i]
+        if byte == 0x22:  # '"'
+            if in_quotes and i + 1 < len(content) and content[i + 1] == 0x22:
+                i += 2
+                continue
+            in_quotes = not in_quotes
+        elif byte == 0x0A and not in_quotes:
+            last_newline = i
+        i += 1
+    if last_newline < 0:
+        return content
+    return content[: last_newline + 1]
 
 
 def _parse_content_length(probe: dict) -> int | None:

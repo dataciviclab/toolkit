@@ -54,6 +54,19 @@ def _split_read_cfg(explicit_cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[
     return selection_cfg, relation_overrides
 
 
+def resolve_read_overrides(clean_cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Restituisce ``(read_source, relation_overrides)`` dal blocco ``clean``.
+
+    Serve ai consumer che leggono lo stesso CSV fuori dal layer CLEAN (es.
+    ``run preflight``): prendono la config del dataset, non lo sniff auto.
+    Le chiavi di selezione (``mode``, ``include``, ``glob``, ...) restano fuori
+    dal read config relazionale.
+    """
+    normalized_source, explicit_cfg = _read_source_mode(clean_cfg or {})
+    _, relation_overrides = _split_read_cfg(explicit_cfg)
+    return normalized_source, relation_overrides
+
+
 def load_suggested_read(raw_year_dir: Path) -> dict[str, Any] | None:
     # 1. raw_profile.json (ricco, da DuckDB profiling) — priorità massima
     raw_profile_path = raw_year_dir / RAW_PROFILE_DIR / RAW_PROFILE

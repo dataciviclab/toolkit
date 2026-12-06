@@ -4,7 +4,7 @@ import logging
 
 import pytest
 
-from toolkit.core.logging import bind_logger, safe_console_text
+from toolkit.core.logging import bind_logger, get_logger, safe_console_text
 
 pytestmark = pytest.mark.pure_unit
 
@@ -40,3 +40,13 @@ def test_safe_console_text_falls_back_for_non_utf8_encoding():
     text = "GEN-SQL → output.sql"
 
     assert safe_console_text(text, encoding="cp1252") == "GEN-SQL -> output.sql"
+
+
+@pytest.mark.policy
+def test_get_logger_writes_to_stderr(capsys):
+    """I log non devono inquinare lo stdout dei comandi `--json`."""
+    get_logger("tests.stderr").warning("stderr-only-marker")
+
+    captured = capsys.readouterr()
+    assert "stderr-only-marker" not in captured.out
+    assert "stderr-only-marker" in captured.err

@@ -235,9 +235,15 @@ def validate_promotion(
     rejected_rows = read_params_used.get("rejected_rows")
     if isinstance(rejected_rows, int) and rejected_rows > 0:
         reasons = read_params_used.get("reject_reasons") or {}
-        warnings.append(
+        message = (
             f"CLEAN read ha scartato {rejected_rows} righe malformate (ignore_errors) — {reasons}"
         )
+        if read_params_used.get("allow_rejected_rows"):
+            warnings.append(message)
+        else:
+            errors.append(
+                message + " — dichiara clean.read.allow_rejected_rows: true per accettarle"
+            )
     if read_params_used.get("ignore_errors_strict_readable") is False:
         warnings.append(
             "CLEAN read: il RAW NON e' leggibile senza ignore_errors "

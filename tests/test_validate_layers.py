@@ -644,13 +644,8 @@ def test_validate_promotion_ignores_inject_column_in_read_params(tmp_path: Path)
 
 
 @pytest.mark.contract
-def test_validate_promotion_warns_on_ignore_errors_masking(tmp_path: Path):
-    """B4: i metadata clean con reject/masking producono warning in validazione.
-
-    Protegge l'esito visibile: ``read_params_used.rejected_rows`` e
-    ``ignore_errors_strict_readable=False`` devono diventare warning (e quindi
-    ``SUCCESS_WITH_WARNINGS`` nel run record).
-    """
+def test_validate_promotion_errors_on_ignore_errors_rejected_rows(tmp_path: Path):
+    """B4: i metadata clean con reject diventano errore, salvo opt-out esplicito."""
     root = tmp_path / "root"
     dataset = "test"
     year = 2024
@@ -689,10 +684,18 @@ def test_validate_promotion_warns_on_ignore_errors_masking(tmp_path: Path):
 
     result = validate_promotion(raw_dir, clean_dir, root=root)
 
-    assert result.ok
-    joined = "\n".join(result.warnings)
-    assert "scartato 2 righe" in joined
-    assert "NON e' leggibile senza ignore_errors" in joined
+    assert not result.ok
+    joined_errors = "\n".join(result.errors)
+    assert "scartato 2 righe" in joined_errors
+    assert "allow_rejected_rows" in joined_errors
+    assert "NON e' leggibile senza ignore_errors" in "\n".join(result.warnings)
+
+    # Opt-out esplicito: torna warning, non errore.
+    clean_meta["read_params_used"]["allow_rejected_rows"] = True
+    (clean_dir / "metadata.json").write_text(json.dumps(clean_meta), encoding="utf-8")
+    allowed = validate_promotion(raw_dir, clean_dir, root=root)
+    assert allowed.ok
+    assert "scartato 2 righe" in "\n".join(allowed.warnings)
 
 
 # ---------------------------------------------------------------------------

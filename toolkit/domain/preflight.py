@@ -10,6 +10,7 @@ from typing import Any
 
 from toolkit.core.config import ensure_dict, load_config
 from toolkit.core.dataset_loader import validate_config
+from toolkit.clean.read_config import resolve_read_overrides
 from toolkit.domain.common import iter_selected_years
 from toolkit.domain.sql_validation import (
     schema_from_preview,
@@ -67,7 +68,7 @@ def run_preflight(
     1. **Config check**: valida dataset.yml con ``validate_config``.
     2. **Probe + preview**: per ogni anno e ogni fonte remota:
        - ``http_file`` / ``http_post_file`` (CSV) → ``preview_url``
-         (reachability + encoding + schema)
+         (reachability + encoding + schema + righe + warning)
        - ``ckan`` → ``probe_url_headers`` (reachability)
        - ``local_file``, ``sdmx``, ``sparql`` → skip (non timeoutano)
     3. **SQL check** (solo con ``sql_check=True``):
@@ -101,6 +102,15 @@ def run_preflight(
                         "delim": str | None,
                         "columns": list[str] | None,
                         "col_types": dict[str, str] | None,
+                        "read_cfg": dict[str, Any],
+                        "read_mode": str,
+                        "read_source": str,
+                        "rows_scanned": int | None,
+                        "missingness_top": list[dict],
+                        "warnings": list[str],
+                        "rejected_rows": int | None,
+                        "reject_reasons": dict[str, int],
+                        "strict_readable": bool | None,
                     },
                     ...
                 ],
@@ -113,6 +123,10 @@ def run_preflight(
             }
     """
     cfg = load_config(config)
+
+    clean_cfg = ensure_dict(getattr(cfg, "clean", None) or {})
+    read_source, read_overrides = resolve_read_overrides(clean_cfg)
+    read_mode = str(clean_cfg.get("read_mode", "fallback"))
 
     results: dict[str, Any] = {
         "config": str(config) if config is not None else None,
@@ -168,6 +182,15 @@ def run_preflight(
                 "delim": None,
                 "columns": None,
                 "col_types": None,
+                "read_cfg": {},
+                "read_mode": read_mode,
+                "read_source": read_source,
+                "rows_scanned": None,
+                "missingness_top": [],
+                "warnings": [],
+                "rejected_rows": None,
+                "reject_reasons": {},
+                "strict_readable": None,
             }
 
             if stype in ("http_file", "http_post_file"):
@@ -197,7 +220,13 @@ def run_preflight(
 
                 preview_client = _preview_client(resolved.get("client"))
                 try:
-                    preview = preview_url(url, client=preview_client)
+                    preview = preview_url(
+                        url,
+                        client=preview_client,
+                        read_cfg=read_overrides,
+                        read_source=read_source,
+                        read_mode=read_mode,
+                    )
                 finally:
                     if preview_client is not None:
                         preview_client.close()
@@ -209,6 +238,15 @@ def run_preflight(
                 entry["delim"] = preview.delim_suggested
                 entry["columns"] = preview.columns
                 entry["col_types"] = getattr(preview, "col_types", None)
+                entry["read_cfg"] = getattr(preview, "read_cfg", {}) or {}
+                entry["read_mode"] = getattr(preview, "read_mode", read_mode)
+                entry["read_source"] = getattr(preview, "read_source", read_source)
+                entry["rows_scanned"] = getattr(preview, "rows_scanned", None)
+                entry["missingness_top"] = getattr(preview, "missingness_top", []) or []
+                entry["warnings"] = getattr(preview, "warnings", []) or []
+                entry["rejected_rows"] = getattr(preview, "rejected_rows", None)
+                entry["reject_reasons"] = getattr(preview, "reject_reasons", {}) or {}
+                entry["strict_readable"] = getattr(preview, "strict_readable", None)
 
                 # Cache per anni successivi (se URL non ha {year})
                 _probe_cache[url] = {
@@ -222,11 +260,22 @@ def run_preflight(
                         "delim",
                         "columns",
                         "col_types",
+                        "read_cfg",
+                        "read_mode",
+                        "read_source",
+                        "rows_scanned",
+                        "missingness_top",
+                        "warnings",
+                        "rejected_rows",
+                        "reject_reasons",
+                        "strict_readable",
                     )
                     if k in entry
                 }
 
                 if not preview.reachable:
+                    results["status"] = "failed"
+                elif preview.status == "profile_failed":
                     results["status"] = "failed"
 
             elif stype == "ckan":

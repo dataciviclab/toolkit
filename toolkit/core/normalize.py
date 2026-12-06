@@ -203,3 +203,37 @@ def decode_csv_bytes(
         Stringa CSV decodificata.
     """
     return decode_bytes(data, encodings=encodings)
+
+
+def decode_csv_mixed(
+    data: bytes,
+    encodings: tuple[str, ...] = ("utf-8", "cp1252", "iso-8859-1"),
+) -> str:
+    """Decodifica un CSV con encoding misto riga per riga.
+
+    I file PA possono mescolare righe UTF-8 e righe CP1252/Latin-1 (Consip:
+    ``Sanit\\xe0`` in un file altrimenti UTF-8). Un decode unico del file
+    costringe a scegliere un encoding e corrompe o scarta le altre righe.
+    Qui ogni riga prova gli encoding in ordine e viene normalizzata a UTF-8;
+    il fallback finale è Latin-1, che accetta qualsiasi byte e non perde righe.
+
+    Il BOM UTF-8 iniziale viene rimosso. I newline originali sono preservati.
+    """
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+
+    parts: list[str] = []
+    for line in data.splitlines(keepends=True):
+        for encoding in encodings:
+            try:
+                parts.append(line.decode(encoding))
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            parts.append(line.decode("iso-8859-1"))
+    return "".join(parts)

@@ -62,9 +62,11 @@ def mcp_preview_url(
     Returns:
         Dict con status, reachable, http_status, file_size, resource_format,
         final_url, etag, last_modified, encoding_suggested, delim_suggested,
-        decimal_suggested, skip_suggested, columns, col_types,
-        sample_rows_count, rows_scanned, row_count_estimate, sampled,
-        missingness_top, warnings, preview_row_count (deprecato),
+        decimal_suggested, skip_suggested, columns, col_types, read_cfg,
+        read_mode, read_source, sample_rows_count, rows_scanned,
+        row_count_estimate, sampled,
+        missingness_top, warnings, rejected_rows, reject_reasons,
+        strict_readable, preview_row_count (deprecato),
         mapping_suggestions, robust_read_suggested, granularity, year_min,
         year_max.
     """

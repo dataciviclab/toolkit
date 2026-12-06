@@ -16,6 +16,7 @@ import pytest
 from toolkit.core.normalize import (
     decode_bytes,
     decode_csv_bytes,
+    decode_csv_mixed,
     normalize_columns_map,
     normalize_number,
 )
@@ -251,6 +252,25 @@ class TestNormalizeColumnsMap:
         assert names[-1] == "voti_lista"
         assert "DATA" not in names
         assert indices == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+
+class TestDecodeCsvMixed:
+    """Contratto: ogni riga sceglie il proprio encoding, senza perdere righe."""
+
+    def test_mixed_utf8_and_cp1252(self) -> None:
+        data = "città\n".encode("utf-8") + "sanità\n".encode("cp1252")
+        assert decode_csv_mixed(data) == "città\nsanità\n"
+
+    def test_undefined_cp1252_byte_does_not_lose_line(self) -> None:
+        data = b"a,b\n1,2\n3,\x9d\n"
+        result = decode_csv_mixed(data)
+        assert "1,2" in result
+        assert "3," in result
+        assert "\ufffd" not in result
+
+    def test_bom_removed(self) -> None:
+        data = b"\xef\xbb\xbfa,b\n1,2\n"
+        assert decode_csv_mixed(data) == "a,b\n1,2\n"
 
 
 # ===========================================================================

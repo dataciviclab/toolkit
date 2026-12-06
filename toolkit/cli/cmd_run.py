@@ -1187,7 +1187,7 @@ def run_preflight_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output JSON report"),
 ):
     """Pre-flight check: valida config, verifica raggiungibilita' fonti,
-    e per CSV scarica un preview con tipi e colonne.
+    e per CSV scarica un preview con righe, tipi e colonne.
 
     Non esegue la pipeline — solo diagnostica preventiva.
     """
@@ -1217,6 +1217,14 @@ def run_preflight_cmd(
             if src.get("url"):
                 parts.append(src["url"])
             parts.append(f"{icon} {src['status']}")
+            if src.get("rows_scanned") is not None:
+                parts.append(f"{src['rows_scanned']} righe")
+            if src.get("warnings"):
+                parts.append(f"{len(src['warnings'])} warning")
+            if src.get("rejected_rows"):
+                parts.append(f"{src['rejected_rows']} righe scartate")
+            if src.get("strict_readable") is False:
+                parts.append("strict read fallisce")
             if src.get("columns"):
                 parts.append(f"{len(src['columns'])} colonne")
             typer.echo(f"   {'  '.join(parts)}")

@@ -26,6 +26,7 @@ from toolkit.core.input_file import RawInputFile
 from toolkit.core.logging import get_logger
 from toolkit.core.paths import RAW_PROFILE, RAW_PROFILE_DIR
 from toolkit.core.io import read_json_or_none, write_json_atomic
+from toolkit.core.sql_utils import q_ident
 from toolkit.profile._sniff_encoding import is_binary_file as _is_binary_file, sniff_encoding
 from toolkit.profile._sniff_delimiter import sniff_decimal, sniff_delim, suggest_skip
 from toolkit.profile._column_profile import _build_mapping_suggestions, _normalize_colname
@@ -424,6 +425,7 @@ def create_profile_relation(
         cfg,
         read_mode,
         logger if logger is not None else get_logger("toolkit.profile"),
+        eager=True,
     )
 
 
@@ -433,6 +435,41 @@ def _describe_columns(con: duckdb.DuckDBPyConnection) -> tuple[list[str], list[s
     columns_norm = [_normalize_colname(c) for c in columns_raw]
     duckdb_types = [str(r[1]) for r in cols]  # DuckDB-inferred types
     return columns_raw, columns_norm, duckdb_types
+
+
+def _year_range_from_view(
+    con: duckdb.DuckDBPyConnection,
+    columns_raw: list[str],
+    duckdb_types: list[str],
+) -> tuple[int | None, int | None]:
+    """Estrae l'intervallo anni dalle colonne DATE/TIMESTAMP del profilo.
+
+    ``preview_url`` inferiva gli anni solo dai nomi colonna o dai primi 50
+    valori interi: una colonna ``data`` tipizzata DATE restava invisibile.
+    Qui la query gira sulla stessa view del profilo, quindi il range copre
+    tutte le righe del chunk (non il sample da 50).
+    """
+    date_cols = [
+        col
+        for col, dtype in zip(columns_raw, duckdb_types)
+        if dtype.upper().startswith(("DATE", "TIMESTAMP"))
+    ]
+    if not date_cols:
+        return None, None
+
+    exprs: list[str] = []
+    for col in date_cols:
+        ref = q_ident(col)
+        exprs.append(f"MIN(EXTRACT(YEAR FROM {ref}))")
+        exprs.append(f"MAX(EXTRACT(YEAR FROM {ref}))")
+    row = con.execute(f"SELECT {', '.join(exprs)} FROM {RAW_INPUT_VIEW}").fetchone()
+    if row is None:
+        return None, None
+    mins = [value for value in row[0::2] if value is not None]
+    maxs = [value for value in row[1::2] if value is not None]
+    if not mins or not maxs:
+        return None, None
+    return int(min(mins)), int(max(maxs))
 
 
 def _sample_profile_rows(
@@ -460,9 +497,10 @@ def _sample_profile_rows(
     if cols_to_profile:
         case_exprs: list[str] = []
         for c in cols_to_profile:
-            col_ref = f'"{c}"'
+            col_ref = q_ident(c)
+            alias = q_ident(f"{c}__missing")
             case_exprs.append(
-                f"SUM(CASE WHEN {col_ref} IS NULL OR TRIM(CAST({col_ref} AS VARCHAR)) = '' THEN 1 ELSE 0 END) AS \"{c}__missing\""
+                f"SUM(CASE WHEN {col_ref} IS NULL OR TRIM(CAST({col_ref} AS VARCHAR)) = '' THEN 1 ELSE 0 END) AS {alias}"
             )
 
         row = con.execute(
@@ -549,6 +587,11 @@ def profile_with_read_cfg(
         - sample_rows (list[dict])
         - missingness_top (list[dict])
         - row_count (int | None)
+        - year_min (int | None)
+        - year_max (int | None)
+        - rejected_rows (int | None): righe scartate da ignore_errors
+        - reject_reasons (dict[str, int]): motivi delle righe scartate
+        - ignore_errors_strict_readable (bool | None): il file è leggibile senza ignore_errors?
         - mapping_suggestions (dict)
         - warnings (list[str]): extended with runtime-specific warnings
         - robust_read_suggested (bool): True if robust preset was needed
@@ -557,12 +600,16 @@ def profile_with_read_cfg(
     warnings = list(sniff_hints.get("warnings") or [])
     robust_read_suggested = False
     row_count: int | None = None
+    year_min: int | None = None
+    year_max: int | None = None
+    read_health: dict[str, Any] = {}
 
     try:
         with safe_connect() as con:
             info = create_profile_relation(
                 con, files, effective_read_cfg, read_mode=read_mode, logger=logger
             )
+            read_health = dict(info.params_used or {})
             if info.source == "robust":
                 # Il fallback strict→robust è dentro read_raw_to_relation: qui
                 # resta solo il fatto (e resta nel warning, con lo stesso tag
@@ -603,6 +650,7 @@ def profile_with_read_cfg(
             duckdb_type_map: dict[str, str] = {
                 raw: dtype for raw, dtype in zip(columns_raw, duckdb_types)
             }
+            year_min, year_max = _year_range_from_view(con, columns_raw, duckdb_types)
             sample_rows, missingness_top, null_counts = _sample_profile_rows(con, columns_raw)
             mapping_suggestions = _build_mapping_suggestions(
                 columns_raw, sample_rows, duckdb_types=duckdb_type_map
@@ -617,6 +665,8 @@ def profile_with_read_cfg(
         mapping_suggestions = {}
         robust_read_suggested = True
         row_count = None
+        year_min, year_max = None, None
+        read_health = {}
 
     return {
         "columns_raw": columns_raw,
@@ -626,6 +676,11 @@ def profile_with_read_cfg(
         "missingness_top": missingness_top,
         "null_counts": null_counts,
         "row_count": row_count,
+        "year_min": year_min,
+        "year_max": year_max,
+        "rejected_rows": read_health.get("rejected_rows"),
+        "reject_reasons": read_health.get("reject_reasons") or {},
+        "ignore_errors_strict_readable": read_health.get("ignore_errors_strict_readable"),
         "mapping_suggestions": mapping_suggestions,
         "warnings": warnings,
         "robust_read_suggested": robust_read_suggested,

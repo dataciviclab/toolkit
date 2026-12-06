@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -185,17 +187,10 @@ def _probe_read_health(
         if not opt.startswith("union_by_name")
     ]
     strict_sql = ", ".join(strict_opts)
-    strict_readable = True
-    for path in raw_paths:
-        try:
-            con.execute(
-                "CREATE OR REPLACE TEMP TABLE _tk_strict_probe AS "
-                f"SELECT count(*) FROM read_csv('{sql_path(path)}', {strict_sql});"
-            )
-        except duckdb.Error:
-            strict_readable = False
-            break
 
+    # Prima i reject: il probe strict fallisce di proposito e lascia la
+    # connessione DuckDB in stato aborted. Se partisse prima, il probe
+    # successivo non vedrebbe reject_errors e riporterebbe 0 righe scartate.
     reject_opts = [opt for opt in base_opts if not opt.startswith("union_by_name")]
     reject_opts.append("store_rejects=true")
     reject_sql = ", ".join(reject_opts)
@@ -203,12 +198,19 @@ def _probe_read_health(
     reasons: dict[str, int] = {}
     for path in raw_paths:
         try:
+            # Deve leggere TUTTE le colonne: un `SELECT count(*)` non popola
+            # reject_errors. COPY verso devnull evita di materializzare il file.
             con.execute(
-                "CREATE OR REPLACE TEMP TABLE _tk_reject_probe AS "
-                f"SELECT count(*) FROM read_csv('{sql_path(path)}', {reject_sql});"
+                "COPY (SELECT * FROM "
+                f"read_csv('{sql_path(path)}', {reject_sql})) "
+                f"TO '{os.devnull}' (FORMAT CSV, HEADER false);"
             )
         except duckdb.Error:
-            break
+            try:
+                con.rollback()
+            except duckdb.Error:
+                pass
+            continue
         try:
             rows = con.execute(
                 "SELECT error_type, count(*) FROM reject_errors GROUP BY 1"
@@ -223,6 +225,21 @@ def _probe_read_health(
                 con.execute(f"DROP TABLE IF EXISTS {table}")
             except duckdb.Error:
                 pass
+
+    strict_readable = True
+    for path in raw_paths:
+        try:
+            con.execute(
+                "CREATE OR REPLACE TEMP TABLE _tk_strict_probe AS "
+                f"SELECT count(*) FROM read_csv('{sql_path(path)}', {strict_sql});"
+            )
+        except duckdb.Error:
+            strict_readable = False
+            try:
+                con.rollback()
+            except duckdb.Error:
+                pass
+            break
 
     return {
         "strict_readable": strict_readable,
@@ -273,6 +290,8 @@ def _execute_csv_read(
         if health["rejected_rows"] > 0:
             params_used["rejected_rows"] = health["rejected_rows"]
             params_used["reject_reasons"] = health["reject_reasons"]
+        if read_cfg.get("allow_rejected_rows"):
+            params_used["allow_rejected_rows"] = True
 
     # Build inject CASE expressions if needed
     inject_exprs, inject_names = _build_inject_expressions(input_files, all_inject_cols)
@@ -439,6 +458,82 @@ def _execute_csv_mode(
     return ReadInfo(source=source, params_used=params_used)
 
 
+def _force_eager(con: duckdb.DuckDBPyConnection) -> None:
+    """Esegue una query sulla view per far scattare gli errori di parsing.
+
+    DuckDB crea la view in modo lazy: un CSV malformato non fallisce al
+    ``CREATE VIEW`` ma al primo SELECT. Il profilo deve forzare quel SELECT
+    *dentro* il try del fallback strict→robust, altrimenti il retry non parte.
+    """
+    con.execute(f"SELECT COUNT(*) FROM {RAW_INPUT_VIEW}").fetchone()
+
+
+def _read_csv_mixed_encoding(
+    con: duckdb.DuckDBPyConnection,
+    input_files: list[RawInputFile],
+    read_cfg: dict[str, Any],
+    *,
+    mode: str,
+    logger,
+    eager: bool,
+) -> ReadInfo:
+    """Legge CSV con encoding misto normalizzandoli a UTF-8 in un temp file.
+
+    Il raw originale non viene toccato. La view finale legge una temp table:
+    così i file normalizzati possono essere cancellati subito dopo la
+    materializzazione, senza dipendere dal ciclo di vita della connessione.
+    """
+    from toolkit.core.normalize import decode_csv_mixed
+
+    with tempfile.TemporaryDirectory(prefix="dcl-csv-auto-") as tmp:
+        normalized: list[RawInputFile] = []
+        for index, source in enumerate(input_files):
+            text = decode_csv_mixed(source.path.read_bytes())
+            # Mantiene il nome originale: il filename= di DuckDB e i warning
+            # continuano a puntare al file della fonte.
+            target_dir = Path(tmp) / str(index)
+            target_dir.mkdir()
+            target = target_dir / source.path.name
+            target.write_text(text, encoding="utf-8", newline="")
+            normalized.append(RawInputFile(path=target, inject_column=source.inject_column))
+
+        normalized_cfg = dict(read_cfg)
+        normalized_cfg["encoding"] = "utf-8"
+        normalized_cfg.pop("allow_rejected_rows", None)
+        info = _read_csv_relation(
+            con,
+            normalized,
+            normalized_cfg,
+            mode=mode,
+            logger=logger,
+            eager=False,
+        )
+
+        # Materializza raw_input e l'eventuale raw_input_source su temp table,
+        # poi sostituisce le view: i file normalizzati possono sparire.
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE _tk_raw_snapshot AS SELECT * FROM {RAW_INPUT_VIEW}"
+        )
+        con.execute(f"CREATE OR REPLACE VIEW {RAW_INPUT_VIEW} AS SELECT * FROM _tk_raw_snapshot")
+        try:
+            con.execute(
+                f"CREATE OR REPLACE TEMP TABLE _tk_raw_source_snapshot AS "
+                f"SELECT * FROM {RAW_INPUT_SOURCE_VIEW}"
+            )
+            con.execute(
+                f"CREATE OR REPLACE VIEW {RAW_INPUT_SOURCE_VIEW} AS "
+                f"SELECT * FROM _tk_raw_source_snapshot"
+            )
+        except duckdb.Error:
+            pass
+
+        if eager:
+            _force_eager(con)
+        info.params_used["encoding"] = "auto"
+        info.params_used["encoding_normalized"] = "utf-8"
+        return info
+
+
 def _read_csv_relation(
     con: duckdb.DuckDBPyConnection,
     input_files: list[RawInputFile],
@@ -446,24 +541,31 @@ def _read_csv_relation(
     *,
     mode: str,
     logger,
+    eager: bool = False,
 ) -> ReadInfo:
     if mode == "robust":
-        return _execute_csv_mode(
+        info = _execute_csv_mode(
             con,
             input_files,
             robust_preset(read_cfg),
             source="robust",
             logger=logger,
         )
+        if eager:
+            _force_eager(con)
+        return info
 
     try:
-        return _execute_csv_mode(
+        info = _execute_csv_mode(
             con,
             input_files,
             read_cfg,
             source="strict",
             logger=logger,
         )
+        if eager:
+            _force_eager(con)
+        return info
     except Exception as exc:
         if mode == "strict":
             raise ValueError(
@@ -471,6 +573,13 @@ def _read_csv_relation(
             ) from exc
 
         short_msg = f"{type(exc).__name__}: {exc}"
+        # Un read fallito lascia la transazione DuckDB in stato aborted: il
+        # retry robusto sullo stesso connection fallirebbe con un errore
+        # diverso (o con lo stesso). Riporta la connessione a uno stato pulito.
+        try:
+            con.rollback()
+        except Exception:
+            pass
         # Capture what the strict config had before robust preset is applied.
         # This determines whether robust had to use workarounds that strict didn't.
         strict_null_padding = read_cfg.get("null_padding", False)
@@ -494,6 +603,8 @@ def _read_csv_relation(
                 source="robust",
                 logger=logger,
             )
+            if eager:
+                _force_eager(con)
             # Log AFTER successful robust execution — never before.
             if workaround_was_needed:
                 logger.warning(
@@ -528,6 +639,7 @@ def read_raw_to_relation(
     logger,
     *,
     bind_raw_input: bool = True,
+    eager: bool = False,
 ) -> ReadInfo:
     if not bind_raw_input:
         # Compose senza RAW (raw.enabled=false): il CLEAN legge i support
@@ -551,6 +663,11 @@ def read_raw_to_relation(
             raise TypeError(f"Expected Path or RawInputFile, got {type(f)}")
 
     exts = {f.path.suffix.lower() for f in normalized}
+    if read_cfg.get("encoding") == "auto" and not exts <= {".csv", ".tsv", ".txt"}:
+        raise ValueError(
+            f"clean.read.encoding: auto supporta solo file .csv/.tsv/.txt; ricevuti: {sorted(exts)}"
+        )
+
     if exts <= {".parquet"}:
         info = _execute_parquet_read(con, normalized)
         logger.info("read_csv params used: source=parquet params={}")
@@ -558,6 +675,16 @@ def read_raw_to_relation(
     if exts <= {".xlsx", ".xls", ".ods"}:
         result = _execute_excel_read(con, [f.path for f in normalized], read_cfg, logger=logger)
         return ReadInfo(source=result["source"], params_used=result["params_used"])
+
+    if read_cfg.get("encoding") == "auto" and exts <= {".csv", ".tsv", ".txt"}:
+        return _read_csv_mixed_encoding(
+            con,
+            normalized,
+            read_cfg,
+            mode=_validate_read_mode(mode),
+            logger=logger,
+            eager=eager,
+        )
 
     normalized_mode = _validate_read_mode(mode)
     if read_cfg.get("all_varchar") is not None and read_cfg.get("columns"):
@@ -571,4 +698,5 @@ def read_raw_to_relation(
         read_cfg,
         mode=normalized_mode,
         logger=logger,
+        eager=eager,
     )

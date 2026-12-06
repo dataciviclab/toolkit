@@ -32,7 +32,7 @@ def show_schema(config_path: str, layer: str = "clean", year: int | None = None)
         ValueError: layer non valido o anno non disponibile.
         FileNotFoundError: file parquet o config non trovati.
     """
-    cfg = load_config(config_path, strict_config=False)
+    cfg = load_config(config_path)
 
     safe_layer = (layer or "clean").strip().lower()
     if safe_layer not in {"raw", "clean", "mart"}:

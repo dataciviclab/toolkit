@@ -57,7 +57,7 @@ def _load_cfg(config_path: str | Path) -> tuple[Path, Any]:
     """Carica config MCP con path safety + error translation."""
     config = _safe_path(str(config_path))
     try:
-        cfg = load_config(str(config), strict_config=False)
+        cfg = load_config(str(config))
     except Exception as exc:
         raise ToolkitClientError(
             f"Load config fallito per {config}: {exc}", code=ErrorCode.CONFIG_NOT_FOUND

@@ -566,13 +566,13 @@ def test_load_config_allows_root_outside_repo_without_repo_root_guard(tmp_path: 
 
 
 # ---------------------------------------------------------------------------
-# Strict / project example
+# Project example
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.contract
-def test_project_example_config_parses_in_strict_mode():
-    cfg = load_config(Path("project-example") / "dataset.yml", strict_config=True)
+def test_project_example_config_parses():
+    cfg = load_config(Path("project-example") / "dataset.yml")
 
     assert cfg.dataset == "project_example"
     assert len(cfg.raw.sources) == 1

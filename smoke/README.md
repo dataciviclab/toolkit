@@ -28,7 +28,7 @@ Ogni progetto include:
 - `dataset.yml` minimo
 - `sql/clean.sql`
 - `sql/mart/mart_ok.sql`
-- `README.md` con i comandi del caso smoke, incluso un `--dry-run --strict-config` iniziale
+- `README.md` con i comandi del caso smoke, incluso un `--dry-run` iniziale
 
 Prerequisito:
 

@@ -24,7 +24,7 @@ def inspect_paths(config_path: str, year: int | None = None) -> InspectPathsResu
     e lo segnala nel campo ``_year_resolution`` del risultato.
     """
     config = _safe_path(config_path)
-    cfg = load_config(str(config), strict_config=False)
+    cfg = load_config(str(config))
 
     years = list(cfg.years or [])
     _year_resolution: dict[str, Any] | None = None

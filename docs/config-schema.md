@@ -784,14 +784,9 @@ Campi supportati:
 
 ## config
 
-Campi supportati:
-
-| Campo | Tipo | Default |
-|---|---|---|
-| `config.strict` | `bool` | `false` |
-
-Se `config.strict: true`, ogni warning legacy `DCLxxx` viene promosso a errore durante il parse.
-Lo stesso comportamento è disponibile da CLI con `--strict-config`.
+Il blocco `config:` non è più letto dal toolkit: il vecchio `config.strict` è
+stato rimosso insieme a `--strict-config`. Un `config:` residuo viene ignorato
+senza effetto (nessun warning, nessun errore).
 
 ## output
 
@@ -818,14 +813,6 @@ Esempio — dataset con join pesanti nel clean (OOM con il default):
 duckdb:
     memory_limit: "4GB"
 ```
-
-## Legacy supportato
-
-I seguenti campi legacy sono ancora accettati, ma generano warning con codice `DCLxxx`.
-Con `config.strict: true` o `--strict-config`, gli stessi casi diventano errori.
-
-| Code | Legacy | Replacement | Status |
-|---|---|---|---|---|
 
 ## Legacy rimosso
 
@@ -929,4 +916,3 @@ Regola pratica:
 
 - se il path punta a una sezione nota (`output`, `validation`, `clean.validate`, `mart.validate`, `config`), il campo non e supportato
 - se il path punta a un tipo (`raw.sources`, `clean.read.include`, `root`), la forma YAML e sbagliata
-- se compare un warning `DCLxxx`, il file e ancora accettato ma va migrato alla forma canonica

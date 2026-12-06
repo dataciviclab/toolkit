@@ -949,7 +949,6 @@ def _normalize_section_paths(section: dict, base_dir: Path) -> None:
 def load_config(
     path: str | Path | None = None,
     *,
-    strict_config: bool = False,
     repo_root: str | Path | None = None,
     root_override: str | Path | None = None,
 ) -> PipelineConfig:
@@ -962,7 +961,6 @@ def load_config(
             - Un path esplicito (``-c dataset.yml``)
             - Uno slug risolto automaticamente
             - ``None``: auto-detect da CWD o risalita directory
-        strict_config: If True, warns on unknown keys
         repo_root: Optional guardrail to enforce root stays within repo
         root_override: Optional override for output root
     """
@@ -977,10 +975,6 @@ def load_config(
 
     if not isinstance(data, dict):
         raise ValueError("dataset.yml must be a YAML mapping.")
-
-    # Unknown keys warning (if strict)
-    if strict_config:
-        _check_unknown_keys(data, strict=strict_config, path=p)
 
     # Root resolution — root_source labels match old test expectations
     root_source: str
@@ -1114,28 +1108,3 @@ def load_config(
         validation=data.get("validation", {"fail_on_error": True, "mode": "strict"}),
         output=data.get("output", {"artifacts": "standard"}),
     )
-
-
-def _check_unknown_keys(data: dict, *, strict: bool, path: Path) -> None:
-    """Basic unknown key check for strict mode."""
-    allowed = {
-        "root",
-        "schema_version",
-        "dataset",
-        "raw",
-        "clean",
-        "mart",
-        "support",
-        "support_cache",
-        "config",
-        "validation",
-        "output",
-    }
-    unknown = set(data.keys()) - allowed
-    if unknown:
-        msg = f"Unknown top-level config keys: {', '.join(sorted(unknown))}"
-        if strict:
-            raise ValueError(msg)
-        import logging
-
-        logging.getLogger("toolkit.core.config").warning("%s in %s", msg, path)

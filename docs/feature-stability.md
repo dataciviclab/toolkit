@@ -19,7 +19,7 @@ Questa matrice serve a chiarire cosa il toolkit considera percorso canonico, cos
 | `inspect config --diff` | supported / advanced | confronto rapido segnali schema RAW tra anni |
 | artifact policy | deprecated / ignored | accettato per backward compat ma senza effetto |
 | `legacy_aliases` | removed | non ha più effetto — `raw_profile.json` è l'unico formato |
-| config legacy | compatibility only | usare `--strict-config` nei repo nuovi |
+| config legacy | removed | usare la shape canonica; `--strict-config` non esiste più |
 | `inspect url` | removed | sostituito da `toolkit scout` |
 
 Lettura equivalente a livello package:

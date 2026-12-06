@@ -5,6 +5,10 @@
 > completa è in [README del repo](../../README.md#interfaccia-per-agenti-ai-cli).
 > Per i dati pubblicati usa il server `dataciviclab` (dcl-mcp).
 > Le sezioni sotto restano come riferimento storico fino alla rimozione.
+>
+> **Install**: lo stack MCP non è più nelle dipendenze base. Per avviare il
+> server fino al sunset serve l'extra dedicato:
+> `pip install "dataciviclab-toolkit[mcp]"`.
 
 Server MCP locale, read-only, per ispezionare la pipeline e il catalogo
 dataset del DataCivicLab.

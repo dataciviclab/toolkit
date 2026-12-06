@@ -37,6 +37,9 @@ def _mock_http(monkeypatch: pytest.MonkeyPatch) -> None:
         sampled = False
         missingness_top = []
         warnings = []
+        rejected_rows = 3
+        reject_reasons = {"Invalid unicode": 3}
+        strict_readable = False
         read_cfg = {"delim": ",", "header": True}
         read_mode = "fallback"
         read_source = "auto"
@@ -233,6 +236,9 @@ class TestPreflightOps:
         assert src["columns"] == ["comune", "anno", "valore"]
         assert src["rows_scanned"] == 10
         assert src["warnings"] == []
+        assert src["rejected_rows"] == 3
+        assert src["reject_reasons"] == {"Invalid unicode": 3}
+        assert src["strict_readable"] is False
         assert "quality_score" not in src
         assert "quality_verdict" not in src
 

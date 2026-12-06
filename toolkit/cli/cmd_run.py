@@ -1221,6 +1221,10 @@ def run_preflight_cmd(
                 parts.append(f"{src['rows_scanned']} righe")
             if src.get("warnings"):
                 parts.append(f"{len(src['warnings'])} warning")
+            if src.get("rejected_rows"):
+                parts.append(f"{src['rejected_rows']} righe scartate")
+            if src.get("strict_readable") is False:
+                parts.append("strict read fallisce")
             if src.get("columns"):
                 parts.append(f"{len(src['columns'])} colonne")
             typer.echo(f"   {'  '.join(parts)}")

@@ -178,6 +178,37 @@ class TestPreviewUrl:
         assert result.missingness_top[0]["missing_pct"] > 0
 
     @pytest.mark.contract
+    def test_preview_exposes_rejected_rows(self, monkeypatch):
+        """Le righe scartate da ignore_errors arrivano nel risultato."""
+        _mock_probe(monkeypatch)
+        _mock_fetch(monkeypatch, b"a,b\n1,2\n")
+
+        def _profile(*args, **kwargs):
+            return {
+                "columns_raw": ["a", "b"],
+                "duckdb_types": ["BIGINT", "BIGINT"],
+                "sample_rows": [{"a": 1, "b": 2}],
+                "missingness_top": [],
+                "row_count": 1,
+                "mapping_suggestions": {},
+                "warnings": [],
+                "robust_read_suggested": True,
+                "rejected_rows": 4,
+                "reject_reasons": {"Invalid unicode": 4},
+                "ignore_errors_strict_readable": False,
+            }
+
+        import toolkit.profile.preview as mod
+
+        monkeypatch.setattr(mod, "profile_with_read_cfg", _profile)
+
+        result = preview_url("https://example.test/data.csv")
+
+        assert result.rejected_rows == 4
+        assert result.reject_reasons == {"Invalid unicode": 4}
+        assert result.strict_readable is False
+
+    @pytest.mark.contract
     def test_preview_exposes_profile_warnings(self, monkeypatch):
         """Un CSV con righe più larghe dell'header espone il warning del profilo."""
         _mock_probe(monkeypatch)

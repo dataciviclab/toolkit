@@ -239,6 +239,14 @@ def preview(
         remaining = len(result.missingness_top) - 10
         suffix = f", ... +{remaining}" if remaining > 0 else ""
         typer.echo(f"  Missingness:     {missing}{suffix}")
+    if result.rejected_rows:
+        reasons = ", ".join(
+            f"{reason}={count}" for reason, count in sorted(result.reject_reasons.items())
+        )
+        suffix = f" ({reasons})" if reasons else ""
+        typer.echo(f"  Rejected rows:   {result.rejected_rows}{suffix}")
+    if result.strict_readable is False:
+        typer.echo("  Read health:     NON leggibile senza ignore_errors")
     if result.warnings:
         typer.echo(f"  Warnings ({len(result.warnings)}):")
         for warning in result.warnings:

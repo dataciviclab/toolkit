@@ -589,6 +589,9 @@ def profile_with_read_cfg(
         - row_count (int | None)
         - year_min (int | None)
         - year_max (int | None)
+        - rejected_rows (int | None): righe scartate da ignore_errors
+        - reject_reasons (dict[str, int]): motivi delle righe scartate
+        - ignore_errors_strict_readable (bool | None): il file è leggibile senza ignore_errors?
         - mapping_suggestions (dict)
         - warnings (list[str]): extended with runtime-specific warnings
         - robust_read_suggested (bool): True if robust preset was needed
@@ -599,12 +602,14 @@ def profile_with_read_cfg(
     row_count: int | None = None
     year_min: int | None = None
     year_max: int | None = None
+    read_health: dict[str, Any] = {}
 
     try:
         with safe_connect() as con:
             info = create_profile_relation(
                 con, files, effective_read_cfg, read_mode=read_mode, logger=logger
             )
+            read_health = dict(info.params_used or {})
             if info.source == "robust":
                 # Il fallback strict→robust è dentro read_raw_to_relation: qui
                 # resta solo il fatto (e resta nel warning, con lo stesso tag
@@ -661,6 +666,7 @@ def profile_with_read_cfg(
         robust_read_suggested = True
         row_count = None
         year_min, year_max = None, None
+        read_health = {}
 
     return {
         "columns_raw": columns_raw,
@@ -672,6 +678,9 @@ def profile_with_read_cfg(
         "row_count": row_count,
         "year_min": year_min,
         "year_max": year_max,
+        "rejected_rows": read_health.get("rejected_rows"),
+        "reject_reasons": read_health.get("reject_reasons") or {},
+        "ignore_errors_strict_readable": read_health.get("ignore_errors_strict_readable"),
         "mapping_suggestions": mapping_suggestions,
         "warnings": warnings,
         "robust_read_suggested": robust_read_suggested,

@@ -108,6 +108,9 @@ def run_preflight(
                         "rows_scanned": int | None,
                         "missingness_top": list[dict],
                         "warnings": list[str],
+                        "rejected_rows": int | None,
+                        "reject_reasons": dict[str, int],
+                        "strict_readable": bool | None,
                     },
                     ...
                 ],
@@ -185,6 +188,9 @@ def run_preflight(
                 "rows_scanned": None,
                 "missingness_top": [],
                 "warnings": [],
+                "rejected_rows": None,
+                "reject_reasons": {},
+                "strict_readable": None,
             }
 
             if stype in ("http_file", "http_post_file"):
@@ -238,6 +244,9 @@ def run_preflight(
                 entry["rows_scanned"] = getattr(preview, "rows_scanned", None)
                 entry["missingness_top"] = getattr(preview, "missingness_top", []) or []
                 entry["warnings"] = getattr(preview, "warnings", []) or []
+                entry["rejected_rows"] = getattr(preview, "rejected_rows", None)
+                entry["reject_reasons"] = getattr(preview, "reject_reasons", {}) or {}
+                entry["strict_readable"] = getattr(preview, "strict_readable", None)
 
                 # Cache per anni successivi (se URL non ha {year})
                 _probe_cache[url] = {
@@ -257,6 +266,9 @@ def run_preflight(
                         "rows_scanned",
                         "missingness_top",
                         "warnings",
+                        "rejected_rows",
+                        "reject_reasons",
+                        "strict_readable",
                     )
                     if k in entry
                 }

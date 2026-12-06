@@ -86,6 +86,9 @@ class PreviewResult:
     sampled: bool = False
     missingness_top: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    rejected_rows: int | None = None
+    reject_reasons: dict[str, int] = field(default_factory=dict)
+    strict_readable: bool | None = None
     robust_read_suggested: bool = False
     mapping_suggestions: dict[str, Any] = field(default_factory=dict)
 
@@ -392,6 +395,9 @@ def preview_url(
             rows_scanned = profile.get("row_count")
             missingness_top = profile.get("missingness_top") or []
             warnings = profile.get("warnings") or []
+            rejected_rows = profile.get("rejected_rows")
+            reject_reasons = profile.get("reject_reasons") or {}
+            strict_readable = profile.get("ignore_errors_strict_readable")
             # `profile_with_read_cfg` non solleva: ritorna colonne vuote e un
             # warning `profile_failed`. Non spacciarlo per success.
             status: PreviewStatus = "success"
@@ -460,6 +466,9 @@ def preview_url(
             sampled=truncated,
             missingness_top=missingness_top,
             warnings=warnings,
+            rejected_rows=rejected_rows,
+            reject_reasons=reject_reasons,
+            strict_readable=strict_readable,
             robust_read_suggested=robust_read_suggested,
             mapping_suggestions=mapping_suggestions,
             granularity=granularity,

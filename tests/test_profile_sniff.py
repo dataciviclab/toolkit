@@ -362,6 +362,30 @@ def test_profile_with_read_cfg_extracts_year_range_from_date_columns(tmp_path: P
 
 
 @pytest.mark.policy
+def test_profile_exposes_rejected_rows(tmp_path: Path):
+    """Con ignore_errors il profilo riporta le righe scartate e i motivi."""
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_bytes(b"a,b\n1,2\n3,\xff\n4,5\n")
+    sniff_hints = sniff_source_file(csv_path)
+
+    result = profile_with_read_cfg(
+        csv_path,
+        sniff_hints,
+        {
+            "delim": ",",
+            "encoding": "utf-8",
+            "header": True,
+            "ignore_errors": True,
+            "null_padding": True,
+        },
+    )
+
+    assert result["rejected_rows"] == 1
+    assert result["reject_reasons"]
+    assert result["ignore_errors_strict_readable"] is False
+
+
+@pytest.mark.policy
 def test_profile_fallback_forces_eager_read(tmp_path: Path):
     """Un errore di parsing lazy (al primo SELECT) deve attivare il retry robusto.
 

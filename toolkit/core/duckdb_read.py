@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -185,17 +186,10 @@ def _probe_read_health(
         if not opt.startswith("union_by_name")
     ]
     strict_sql = ", ".join(strict_opts)
-    strict_readable = True
-    for path in raw_paths:
-        try:
-            con.execute(
-                "CREATE OR REPLACE TEMP TABLE _tk_strict_probe AS "
-                f"SELECT count(*) FROM read_csv('{sql_path(path)}', {strict_sql});"
-            )
-        except duckdb.Error:
-            strict_readable = False
-            break
 
+    # Prima i reject: il probe strict fallisce di proposito e lascia la
+    # connessione DuckDB in stato aborted. Se partisse prima, il probe
+    # successivo non vedrebbe reject_errors e riporterebbe 0 righe scartate.
     reject_opts = [opt for opt in base_opts if not opt.startswith("union_by_name")]
     reject_opts.append("store_rejects=true")
     reject_sql = ", ".join(reject_opts)
@@ -203,12 +197,19 @@ def _probe_read_health(
     reasons: dict[str, int] = {}
     for path in raw_paths:
         try:
+            # Deve leggere TUTTE le colonne: un `SELECT count(*)` non popola
+            # reject_errors. COPY verso devnull evita di materializzare il file.
             con.execute(
-                "CREATE OR REPLACE TEMP TABLE _tk_reject_probe AS "
-                f"SELECT count(*) FROM read_csv('{sql_path(path)}', {reject_sql});"
+                "COPY (SELECT * FROM "
+                f"read_csv('{sql_path(path)}', {reject_sql})) "
+                f"TO '{os.devnull}' (FORMAT CSV, HEADER false);"
             )
         except duckdb.Error:
-            break
+            try:
+                con.rollback()
+            except duckdb.Error:
+                pass
+            continue
         try:
             rows = con.execute(
                 "SELECT error_type, count(*) FROM reject_errors GROUP BY 1"
@@ -223,6 +224,21 @@ def _probe_read_health(
                 con.execute(f"DROP TABLE IF EXISTS {table}")
             except duckdb.Error:
                 pass
+
+    strict_readable = True
+    for path in raw_paths:
+        try:
+            con.execute(
+                "CREATE OR REPLACE TEMP TABLE _tk_strict_probe AS "
+                f"SELECT count(*) FROM read_csv('{sql_path(path)}', {strict_sql});"
+            )
+        except duckdb.Error:
+            strict_readable = False
+            try:
+                con.rollback()
+            except duckdb.Error:
+                pass
+            break
 
     return {
         "strict_readable": strict_readable,

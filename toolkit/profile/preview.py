@@ -241,6 +241,11 @@ def preview_url(
             )
 
         content: bytes = fetched["content"]
+        chunk_bytes = len(content)
+        # Il chunk può tagliare l'ultimo record a metà (Capita su Consip:
+        # una quota apre prima del limite e chiude dopo). Profilare un record
+        # troncato fa fallire il reader anche col preset robusto.
+        content = _trim_csv_chunk(content)
         # HEAD può fallire (404/403) mentre il Range GET riesce: in quel caso
         # la fonte è raggiungibile e lo status effettivo è quello del GET.
         content_status = fetched.get("status_code")
@@ -397,13 +402,13 @@ def preview_url(
 
             # Chunk troncato: Content-Length noto e maggiore del chunk, oppure
             # dimensione ignota e chunk pari alla soglia preview.
-            truncated = (file_size is not None and file_size > len(content)) or (
-                not file_size_was_known and len(content) >= 1024 * 1024
+            truncated = (file_size is not None and file_size > chunk_bytes) or (
+                not file_size_was_known and chunk_bytes >= 1024 * 1024
             )
             if rows_scanned is None:
                 row_count_estimate = None
-            elif truncated and file_size_was_known and file_size and content:
-                row_count_estimate = round(rows_scanned * file_size / len(content))
+            elif truncated and file_size_was_known and file_size and chunk_bytes:
+                row_count_estimate = round(rows_scanned * file_size / chunk_bytes)
             else:
                 row_count_estimate = rows_scanned if not truncated else None
 
@@ -465,6 +470,34 @@ def preview_url(
     finally:
         if _owns_client:
             client.close()
+
+
+def _trim_csv_chunk(content: bytes) -> bytes:
+    """Taglia il chunk all'ultimo newline fuori da un campo quotato.
+
+    Il Range GET può fermarsi a metà record. DuckDB, anche con
+    ``ignore_errors``, non sempre recupera un record con quote non chiusa
+    (visto su Consip ``gareasp``): meglio profilare solo record completi.
+    Se non ci sono newline, lascia il contenuto com'è.
+    """
+    if not content:
+        return content
+    in_quotes = False
+    last_newline = -1
+    i = 0
+    while i < len(content):
+        byte = content[i]
+        if byte == 0x22:  # '"'
+            if in_quotes and i + 1 < len(content) and content[i + 1] == 0x22:
+                i += 2
+                continue
+            in_quotes = not in_quotes
+        elif byte == 0x0A and not in_quotes:
+            last_newline = i
+        i += 1
+    if last_newline < 0:
+        return content
+    return content[: last_newline + 1]
 
 
 def _parse_content_length(probe: dict) -> int | None:

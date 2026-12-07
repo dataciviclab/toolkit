@@ -475,7 +475,7 @@ def _validate_mart_sql(
         year=year,
         root=cfg.root,
         base_dir=cfg.base_dir,
-        support=flatten_support_template_ctx(support_payloads),
+        support=flatten_support_template_ctx(support_payloads, year=year),
     )
 
     for table in tables:

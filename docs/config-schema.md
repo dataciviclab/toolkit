@@ -696,6 +696,12 @@ il file si riscarica: la cache non indovina.
   ANAC 2023). Per il multi-anno usare `{support.NOME.clean}`, che è una lista
   di URL resa come array DuckDB (`read_parquet({support.NOME.clean})`).
 - `{support.NOME.clean}`: lista degli URL risolti, anno per anno.
+- `{support.NOME.mart.TABELLA}`: per un support `dataset` multi-anno è il file
+  dell'anno del **run** (fallback al primo anno del support se quell'anno non
+  è dichiarato); per un `external` con `table` e URI per-anno (`{year}`) è
+  l'URL dell'anno del run. Le tabelle con `years` espliciti restano flat:
+  stesso file per ogni anno. Un `external` con URI glob non è mappato (un glob
+  HTTP non è leggibile per-anno).
 
 ```yaml
 support:

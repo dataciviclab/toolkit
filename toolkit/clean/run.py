@@ -196,7 +196,7 @@ def load_clean_sql(
                 smoke=smoke,
                 root=Path(root) if root else None,
             )
-            support_ctx = flatten_support_template_ctx(payloads)
+            support_ctx = flatten_support_template_ctx(payloads, year=year)
         except Exception:
             # Se il support non è disponibile (non ancora eseguito), il template
             # fallirà con placeholder {support.*} non risolti — messaggio chiaro

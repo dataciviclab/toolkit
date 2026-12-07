@@ -290,13 +290,13 @@ _CONFIG_QUICKREF: dict[str, Any] = {
         "support (lista support eseguiti prima del candidate — vedi sezione support)",
     ],
     "support": {
-        "description": "Dataset/codelist/file di riferimento per i join nei SQL. Eseguiti (o riusati) PRIMA del candidate; esposti al template come placeholder {support.NAME.*}.",
+        "description": "Dataset/codelist/file di riferimento per i join nei SQL. Eseguiti (o riusati) PRIMA del candidate; esposti al template come placeholder {support.NAME.*}. {support.NAME.mart.TABELLA} è il file dell'anno del run per dataset multi-anno e per external con table + URI {year}; resta flat per le tabelle con years espliciti.",
         "types": [
             {
                 "type": "dataset",
                 "fields": "name, config (dataset.yml del support), years",
                 "materialize": "run del config (skip se clean+mart già presenti)",
-                "placeholder": "{support.NAME.mart}, {support.NAME.mart.TABLE}, {support.NAME.clean}, {support.NAME.outputs}",
+                "placeholder": "{support.NAME.mart}, {support.NAME.mart.TABLE} (anno del run), {support.NAME.clean}, {support.NAME.outputs}",
             },
             {
                 "type": "codelist",
@@ -322,7 +322,7 @@ _CONFIG_QUICKREF: dict[str, Any] = {
                     "dal registry del produttore (locale workspace → GitHub); "
                     "repo+path → raw.githubusercontent.com"
                 ),
-                "placeholder": "{support.NAME.path}, {support.NAME.clean}, {support.NAME.outputs}",
+                "placeholder": "{support.NAME.path}, {support.NAME.clean}, {support.NAME.outputs}, {support.NAME.mart.TABLE} (solo con table + URI per-anno)",
             },
         ],
         "ensure": "se gli output del support sono già presenti il run li riusa (skip-if-exists, per-anno); rigenerazione forzata con --refresh-support. Output attesi dataset = clean + tutte le tabelle mart.",

@@ -512,7 +512,7 @@ def run_mart(
             year=year,
             root=root_dir,
             base_dir=base_dir,
-            support=flatten_support_template_ctx(support_payloads),
+            support=flatten_support_template_ctx(support_payloads, year=year),
         )
 
         run_dir = mart_dir / "_run"

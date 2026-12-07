@@ -163,6 +163,20 @@ def _resolve_dataset_entry(
         base = flat_dir if table.years else mart_dir
         mart_by_table[table.name] = str(base / f"{table.name}.parquet")
 
+    # Mart per anno: `{support.X.mart.TABLE}` è il file dell'anno del **run**
+    # quando la tabella è per-anno. Senza questa mappa il template userebbe
+    # sempre `years[0]`, rendendo impossibile un compose multi-anno che legge
+    # un mart per-anno (rifiuti-urbani: 2018-2024). Le tabelle con `years`
+    # espliciti restano flat a livello dataset: stesso path per ogni anno.
+    mart_by_year: dict[str, dict[str, str]] = {}
+    for year_payload in year_payloads:
+        year_dir = Path(year_payload["mart_dir"])
+        mart_by_year[str(year_payload["year"])] = {
+            table.name: str((flat_dir if table.years else year_dir) / f"{table.name}.parquet")
+            for table in (support_cfg.mart.tables or [])
+            if table.name
+        }
+
     # Build clean glob pattern to include all years (not just the first)
     # when the support dataset has multiple years configured.
     clean_value: str | None = year_payloads[0]["clean"] if year_payloads else None
@@ -182,6 +196,7 @@ def _resolve_dataset_entry(
         "outputs": all_outputs,
         "mart": (str(mart_paths[0]) if mart_paths else None),
         "mart_by_table": mart_by_table,
+        "mart_by_year": mart_by_year,
         "clean": clean_value,
         "path": None,
         "all_outputs_exist": all(yp["all_outputs_exist"] for yp in year_payloads)
@@ -341,6 +356,22 @@ def _resolve_external_entry(
     urls = external_uris(entry, name)
     resolved = [_resolved_url(entry, u, root) for u in urls]
 
+    # Mart con `table` dichiarata: stesso placeholder dei support `dataset`,
+    # così `{support.X.mart.<tabella>}` è per-anno anche per gli external.
+    # Solo se l'URI è per-anno (`{year}`) o è un singolo file senza glob:
+    # un glob HTTP non è leggibile per-anno e resta non mappato.
+    table_name = str(entry["table"]) if entry.get("table") else None
+    mart_by_table: dict[str, str] = {}
+    mart_by_year: dict[str, dict[str, str]] = {}
+    if table_name:
+        if has_year_placeholder and years:
+            mart_by_table = {table_name: resolved[0]}
+            mart_by_year = {str(y): {table_name: path} for y, path in zip(years, resolved)}
+        elif len(resolved) == 1 and "*" not in uri:
+            mart_by_table = {table_name: resolved[0]}
+            if years:
+                mart_by_year = {str(y): {table_name: resolved[0]} for y in years}
+
     # Multi-year: una URL per anno (read_parquet accetta una lista; i glob non
     # funzionano su HTTP → lista è l'unico formato sicuro per external).
     if has_year_placeholder and years:
@@ -360,7 +391,8 @@ def _resolve_external_entry(
             "existing_outputs": resolved,
             "all_outputs_exist": True,
             "mart": None,
-            "mart_by_table": {},
+            "mart_by_table": mart_by_table,
+            "mart_by_year": mart_by_year,
             "clean": resolved,  # lista per anno (read_parquet accetta liste)
             # Con un solo anno il path è già risolto: {support.X.path} non deve
             # ereditare l'anno del run (può differire dall'anno della fonte).
@@ -380,7 +412,8 @@ def _resolve_external_entry(
         "existing_outputs": resolved,
         "all_outputs_exist": True,
         "mart": None,
-        "mart_by_table": {},
+        "mart_by_table": mart_by_table,
+        "mart_by_year": mart_by_year,
         "clean": None,
         "path": resolved[0],
     }
@@ -609,7 +642,17 @@ def check_support_path_drift(
     return warnings
 
 
-def flatten_support_template_ctx(payloads: list[dict[str, Any]]) -> dict[str, Any]:
+def flatten_support_template_ctx(
+    payloads: list[dict[str, Any]], *, year: int | None = None
+) -> dict[str, Any]:
+    """Espone i payload come `support.<name>.*` nel template SQL.
+
+    ``year`` abilita la lettura per-anno dei mart: per un support ``dataset``
+    multi-anno, ``{support.X.mart.<tabella>}`` diventa il file dell'anno del
+    **run** (``mart_by_year``). Senza ``year`` — o se il support non ha
+    quell'anno — resta il comportamento storico (``mart_by_table``, cioè il
+    primo anno del support); così i support a un solo anno non cambiano.
+    """
     ctx: dict[str, Any] = {}
     for payload in payloads:
         name = payload["name"]
@@ -617,7 +660,12 @@ def flatten_support_template_ctx(payloads: list[dict[str, Any]]) -> dict[str, An
         ctx[f"support.{name}.mart"] = payload["mart"]
         if payload.get("clean"):
             ctx[f"support.{name}.clean"] = payload["clean"]
-        for table, table_path in (payload.get("mart_by_table") or {}).items():
+        mart_by_table = payload.get("mart_by_table") or {}
+        if year is not None:
+            per_year = (payload.get("mart_by_year") or {}).get(str(year))
+            if per_year:
+                mart_by_table = per_year
+        for table, table_path in mart_by_table.items():
             ctx[f"support.{name}.mart.{table}"] = table_path
         if payload.get("path"):
             ctx[f"support.{name}.path"] = payload["path"]

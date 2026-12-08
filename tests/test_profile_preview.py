@@ -379,6 +379,29 @@ class TestPreviewUrl:
         assert result.reachable is True
         assert result.http_status == get_status
 
+    @pytest.mark.contract
+    def test_probe_416_with_format_csv_fetches_and_profiles(self, monkeypatch):
+        """Range 416 + `?format=csv` (ISTAT): il formato viene dalla query.
+
+        Il 416 dichiara `Content-Type: text/plain`, quindi il classifier non
+        può usare il MIME. Con `format=csv` il preview deve passare al fetch
+        (che gestisce il 416 con GET pieno) e profilare.
+        """
+        _mock_probe(monkeypatch, {"status_code": 416, "content_type": "text/plain"})
+        _mock_fetch(
+            monkeypatch,
+            b"TIME_PERIOD,OBS_VALUE\n2024,1.5\n",
+            status_code=200,
+        )
+
+        result = preview_url("https://example.test/SDMXWS/rest/data/72_1028/ALL/?format=csv")
+
+        assert result.status == "success"
+        assert result.reachable is True
+        assert result.http_status == 200
+        assert result.resource_format == "CSV"
+        assert result.columns == ["TIME_PERIOD", "OBS_VALUE"]
+
     @pytest.mark.smoke
     def test_unsupported_format_returns_error(self, monkeypatch):
         """Formato non supportato → status=unsupported_format."""

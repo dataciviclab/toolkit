@@ -213,6 +213,12 @@ def build_clean_catalog(
         # (semantic_type → join_suggestions). Si leggono dal primo mart pubblico.
         if columns is None and manifest.is_mart_only:
             columns = latest_mart_columns(manifest, alias_map)
+            if columns is None:
+                # Run selettiva: il compose mart-only non è nel batch, quindi
+                # il mart locale non esiste. Le colonne sono già nel registry
+                # committato (semantic_type → join_suggestions): non perderle
+                # ricostruendo l'entry dal solo manifest.
+                columns = (old or {}).get("columns")
         local_partitions = clean_partition_rows(manifest)
         if manifest.has_clean_sql and not local_partitions:
             # Il run ha prodotto clean per questo dataset? Se no è un run

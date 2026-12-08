@@ -255,6 +255,45 @@ def test_clean_catalog_registers_mart_only_dataset(tmp_path: Path) -> None:
 
 
 @pytest.mark.contract
+def test_clean_catalog_mart_only_keeps_columns_without_local_mart(tmp_path: Path) -> None:
+    """Run selettiva: il mart-only non è nel batch e non ha parquet locale.
+
+    Le colonne sono già nel registry committato (servono a discovery e
+    join_suggestions): ricostruire l'entry dal manifest non deve perderle.
+    """
+    layout = _make_repo(tmp_path)
+    import shutil
+
+    shutil.rmtree(layout.repo_root / "out" / "data" / "clean")
+
+    existing = {
+        "datasets": [
+            {
+                "slug": "my_dataset",
+                "columns": [
+                    {
+                        "name": "geo",
+                        "type": "VARCHAR",
+                        "role": "dimension",
+                        "description": "Territorio",
+                    },
+                    {"name": "year", "type": "INTEGER", "role": "dimension"},
+                    {"name": "value", "type": "DOUBLE", "role": "metric"},
+                ],
+            }
+        ]
+    }
+
+    catalog, errors = build_clean_catalog(layout, existing=existing)
+
+    assert errors["derive"] == []
+    ds = catalog["datasets"][0]
+    assert [c["name"] for c in ds["columns"]] == ["geo", "year", "value"]
+    assert ds["columns"][0]["description"] == "Territorio"
+    assert ds["mart_refs"] == ["my_dataset__mart_trend"]
+
+
+@pytest.mark.contract
 def test_clean_catalog_registers_compose_without_raw(tmp_path: Path) -> None:
     """Compose senza RAW (raw.enabled: false + clean): colonne dal clean."""
     layout = _make_repo(tmp_path)

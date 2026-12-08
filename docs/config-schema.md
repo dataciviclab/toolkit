@@ -392,7 +392,7 @@ Note pratiche per `http_post_file`:
 | `align_by_header` | `bool` | `false` |
 | `trim_whitespace` | `bool` | `true` |
 | `sample_size` | `int \| null` | `null` |
-| `sheet_name` | `string \| int \| null` | `null` |
+| `sheet_name` | `string \| int \| list[string\|int] \| null` | `null` |
 | `source_file` | `bool` | `false` |
 | `mode` | `explicit \| latest \| largest \| all \| null` | `latest`¹ |
 | `glob` | `string` | `*` |
@@ -416,8 +416,31 @@ Note pratiche:
 - i file `.xls` (Excel 97-2003) sono supportati via `engine="xlrd"`
 - RAW conserva il workbook originale senza convertirlo
 - per Excel le opzioni principali sono `header`, `skip`, `columns`, `trim_whitespace`, `sheet_name`
-- `sheet_name` (stringa o intero): seleziona il foglio da leggere; default = primo foglio (`0`)
-- `mode: all` consente di leggere tutti i fogli di un workbook in una vista unica (`raw_input`)
+- `sheet_name` (stringa, intero o lista): seleziona il foglio da leggere; default = primo foglio (`0`)
+  - la stringa è un nome esatto; se non esiste, viene confrontata **case-insensitive**
+  - con `*`, `?` o `[...]` è un glob case-insensitive e deve matchare **un solo** foglio
+  - una **lista** legge più fogli e li concatena, aggiungendo `__sheet_name` (nome del foglio di origine)
+- `mode: all` seleziona più **file** raw, non più fogli: per i fogli si usa `sheet_name` (lista)
+- `clean.read` è per dataset, non per source: con più file la stessa selezione vale per tutti
+- `source_file: true` e `inject_column` funzionano anche con Excel: espongono `__source_file` e il valore costante per source, come nel path CSV
+
+Esempio multi-foglio (es. 4 fogli omogenei di un workbook ministeriale):
+
+```yaml
+clean:
+  read:
+    source: auto
+    mode: latest
+    header: true
+    sheet_name:
+      - Tribunali
+      - Corti d'Appello
+      - Giudici di Pace
+      - Tribunale per i Minorenni
+```
+
+La colonna `__sheet_name` permette di ricostruire in SQL un campo che nel foglio
+manca (es. `COALESCE(tipo_ufficio, __sheet_name)`).
 - con `header: false` + `columns` è possibile specificare i nomi-colonna manualmente per file Excel senza intestazione
 - `normalize_rows_to_columns: true` ha senso solo insieme a `columns`
 - con `normalize_rows_to_columns: true`, il toolkit normalizza le righe corte del CSV allo schema atteso prima di esporre `raw_input`: le celle mancanti diventano **NULL** (non stringa vuota)

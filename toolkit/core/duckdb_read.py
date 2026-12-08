@@ -673,7 +673,7 @@ def read_raw_to_relation(
         logger.info("read_csv params used: source=parquet params={}")
         return info
     if exts <= {".xlsx", ".xls", ".ods"}:
-        result = _execute_excel_read(con, [f.path for f in normalized], read_cfg, logger=logger)
+        result = _execute_excel_read(con, normalized, read_cfg, logger=logger)
         return ReadInfo(source=result["source"], params_used=result["params_used"])
 
     if read_cfg.get("encoding") == "auto" and exts <= {".csv", ".tsv", ".txt"}:

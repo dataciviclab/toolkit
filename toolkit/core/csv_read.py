@@ -38,6 +38,7 @@ ALLOWED_READ_CSV_KEYS = {
     "trim_whitespace",
     "sample_size",
     "sheet_name",
+    "keep_default_na",
     "dateformat",
     "timestampformat",
     "source_file",

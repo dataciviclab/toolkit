@@ -174,3 +174,16 @@ def test_source_file_e_inject_column_su_excel(tmp_path: Path) -> None:
     assert info["params_used"]["inject_column"] == {
         "registro": {"sicid.xlsx": "SICID", "siecic.xlsx": "SIECIC"}
     }
+
+
+def test_keep_default_na_false_preserva_celle_na(tmp_path: Path) -> None:
+    """`NA` è un codice valido (Napoli): pandas lo tratterebbe come NULL."""
+    path = tmp_path / "province.xlsx"
+    pd.DataFrame({"sigla": ["NA", "RM"], "x": [1, 2]}).to_excel(path, index=False)
+
+    default, _ = _load_excel_frame(path, {})
+    assert default["sigla"].isna().sum() == 1
+
+    preservato, params = _load_excel_frame(path, {"keep_default_na": False})
+    assert list(preservato["sigla"]) == ["NA", "RM"]
+    assert params["keep_default_na"] is False

@@ -345,6 +345,8 @@ class CleanReadConfig:
     sample_size: int | None = None
     # int/str (nome esatto), glob case-insensitive, o lista di fogli da concatenare
     sheet_name: str | int | list[str | int] | None = None
+    # Excel: False preserva le celle "NA"/"N/A" (pandas le tratterebbe come NULL)
+    keep_default_na: bool | None = None
     allow_rejected_rows: bool | None = None
     # Provenienza per riga: espone `__source_file` (nome del file raw) nella
     # view raw_input. Serve ai dataset con risorse full + delta, dove la

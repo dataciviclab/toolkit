@@ -423,6 +423,7 @@ Note pratiche:
 - `mode: all` seleziona più **file** raw, non più fogli: per i fogli si usa `sheet_name` (lista)
 - `clean.read` è per dataset, non per source: con più file la stessa selezione vale per tutti
 - `source_file: true` e `inject_column` funzionano anche con Excel: espongono `__source_file` e il valore costante per source, come nel path CSV
+- `keep_default_na: false` preserva le celle che pandas tratterebbe come null (`NA`, `N/A`, `NaN`, `NULL`): serve ai codici che coincidono con quei valori (es. provincia `NA` = Napoli)
 
 Esempio multi-foglio (es. 4 fogli omogenei di un workbook ministeriale):
 

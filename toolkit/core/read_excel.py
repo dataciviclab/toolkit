@@ -213,6 +213,7 @@ def _load_excel_frame(
 
     header = bool(read_cfg.get("header", True))
     skip = int(read_cfg["skip"]) if read_cfg.get("skip") is not None else 0
+    keep_default_na = bool(read_cfg.get("keep_default_na", True))
     selector = _normalize_excel_sheet_name(read_cfg.get("sheet_name"))
 
     ext = input_file.suffix.lower()
@@ -245,6 +246,7 @@ def _load_excel_frame(
                 header=0 if header else None,
                 skiprows=skip,
                 dtype=object,
+                keep_default_na=keep_default_na,
             )
             df = _postprocess_excel_frame(df, read_cfg, input_file, sheet)
             if is_list:
@@ -258,6 +260,7 @@ def _load_excel_frame(
         "sheet_name": selector,
         "sheets": sheets,
         "concat_sheets": is_list,
+        "keep_default_na": keep_default_na,
         "header": header,
         "skip": skip,
         "trim_whitespace": bool(read_cfg.get("trim_whitespace", True)),

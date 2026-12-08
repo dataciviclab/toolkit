@@ -185,3 +185,44 @@ def test_on_error_invalid() -> None:
                 "on_error": "boh",
             }
         )
+
+
+def test_years_from_structure(monkeypatch) -> None:
+    """Anni dinamici da getStrutturaOsservatorio (es. annodec)."""
+    fake = FakeHttpClient()
+    fake.responses[f"{inps.API_BASE}/getStrutturaOsservatorio/"] = HttpResult(
+        response=fake_response(
+            200,
+            text=json.dumps(
+                {"definition": {"fields": [{"id": "annodec", "distinctValues": ["2024", "2025"]}]}}
+            ),
+        ),
+        err=None,
+    )
+
+    def _handler(url: str, **kwargs) -> HttpResult:
+        body = json.loads(kwargs["data"].decode("utf-8"))
+        year = str(body["selections"]["filters"][0]["values"][0])
+        return HttpResult(
+            response=fake_response(200, text=json.dumps(_payload(year, "M", "1"))),
+            err=None,
+        )
+
+    fake.responses[URL] = _handler
+    monkeypatch.setattr(inps, "HttpClient", lambda **kwargs: fake)
+
+    payload, _origin = inps.InpsSource().fetch(
+        {
+            "queries": [
+                {
+                    "name": "anno_sesso",
+                    "observatory_id": "475",
+                    "payload": {"selections": {"filters": []}},
+                    "years_from_structure": {"field": "annodec"},
+                    "year_filter": {"id": "annodec"},
+                }
+            ]
+        }
+    )
+
+    assert {row["anno"] for row in _rows(payload)} == {"2024", "2025"}

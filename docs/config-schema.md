@@ -369,6 +369,7 @@ raw:
 
 - `name` diventa la colonna `dimensione`; `extra` aggiunge colonne costanti
 - `years` + `year_filter` eseguono la query una volta per anno aggiungendo il filtro
+- `years_from_structure: {field: annodec}` ricava gli anni da `getStrutturaOsservatorio` (dimensioni temporali che cambiano nel tempo)
 - `{obs}` e `{anno}` sono sostituiti nei valori del payload
 - l'output è un CSV unico con l'unione delle colonne; `on_error: skip` salta la query fallita
 - i guasti transitori del backend (5xx, 429, connessione, JSON troncato) sono ritentati

@@ -178,6 +178,23 @@ class InpsSource:
             raise DownloadError("INPS: serve una lista non vuota in 'queries' o 'queries_file'")
         return queries
 
+    def _years_from_structure(self, observatory_id: str, field: str) -> list[str]:
+        """Anni disponibili per un campo, da ``getStrutturaOsservatorio``.
+
+        Serve ai dataset che filtrano per una dimensione temporale i cui valori
+        cambiano nel tempo (es. ``annodec``): una lista statica invecchierebbe.
+        """
+        data = self.api_post(
+            "getStrutturaOsservatorio",
+            {"id_osservatorio": str(observatory_id), "language": ""},
+        )
+        for campo in (data.get("definition") or {}).get("fields") or []:
+            if campo.get("id") == field:
+                return [str(value) for value in campo.get("distinctValues") or []]
+        raise DownloadError(
+            f"INPS: campo {field!r} non trovato nella struttura dell'osservatorio {observatory_id}"
+        )
+
     def fetch(self, spec: dict) -> tuple[bytes, str]:
         queries = self._resolve_queries(spec)
         on_error = str(spec.get("on_error") or "fail").lower()
@@ -195,7 +212,15 @@ class InpsSource:
                 raise DownloadError("INPS: ogni query richiede 'name' e 'payload'")
 
             obs = str(entry.get("observatory_id") or "")
-            years = entry.get("years") or [None]
+            years = entry.get("years")
+            years_from = entry.get("years_from_structure")
+            if years_from:
+                years = self._years_from_structure(
+                    str(years_from.get("observatory_id") or obs),
+                    str(years_from.get("field")),
+                )
+            if years is None:
+                years = [None]
             year_filter = entry.get("year_filter")
             extra = {"dimensione": name}
             extra.update(entry.get("extra") or {})

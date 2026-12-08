@@ -138,3 +138,39 @@ def test_columns_rinominati_su_ogni_foglio(tmp_path: Path) -> None:
 
     assert "a" in df.columns
     assert list(df["a"]) == [1, 2]
+
+
+def test_source_file_e_inject_column_su_excel(tmp_path: Path) -> None:
+    """Excel espone `__source_file` e `inject_column` come il path CSV."""
+    import logging
+
+    import duckdb
+
+    from toolkit.core.input_file import RawInputFile
+    from toolkit.core.read_excel import _execute_excel_read
+
+    sicid = tmp_path / "sicid.xlsx"
+    siecic = tmp_path / "siecic.xlsx"
+    pd.DataFrame({"Sede": ["Roma"]}).to_excel(sicid, index=False)
+    pd.DataFrame({"Tribunale": ["Milano"]}).to_excel(siecic, index=False)
+
+    files = [
+        RawInputFile(path=sicid, inject_column={"registro": "SICID"}),
+        RawInputFile(path=siecic, inject_column={"registro": "SIECIC"}),
+    ]
+    con = duckdb.connect()
+    info = _execute_excel_read(
+        con,
+        files,
+        {"header": True, "source_file": True},
+        logger=logging.getLogger("tests.read_excel.source_inject"),
+    )
+
+    rows = con.execute(
+        'SELECT registro, "__source_file" FROM raw_input ORDER BY registro'
+    ).fetchall()
+    assert rows == [("SICID", "sicid.xlsx"), ("SIECIC", "siecic.xlsx")]
+    assert info["params_used"]["source_file"] is True
+    assert info["params_used"]["inject_column"] == {
+        "registro": {"sicid.xlsx": "SICID", "siecic.xlsx": "SIECIC"}
+    }

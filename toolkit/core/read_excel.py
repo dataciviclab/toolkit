@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
 
 from toolkit.core.constants import RAW_INPUT_VIEW, RAW_INPUT_DF_VIEW
+from toolkit.core.input_file import RawInputFile
 
 
 SHEET_NAME_COLUMN = "__sheet_name"
@@ -266,7 +267,7 @@ def _load_excel_frame(
 
 def _execute_excel_read(
     con,
-    input_files: list[Path],
+    input_files: list[RawInputFile],
     read_cfg: dict[str, Any],
     *,
     logger,
@@ -276,9 +277,17 @@ def _execute_excel_read(
 
     frames: list[pd.DataFrame] = []
     params_used: dict[str, Any] | None = None
+    source_file = bool(read_cfg.get("source_file", False))
+    inject_used: dict[str, dict[str, str]] = {}
 
     for input_file in input_files:
-        frame, frame_params = _load_excel_frame(input_file, read_cfg)
+        frame, frame_params = _load_excel_frame(input_file.path, read_cfg)
+        if source_file:
+            frame["__source_file"] = input_file.path.name
+        if input_file.inject_column:
+            for col_name, col_value in input_file.inject_column.items():
+                frame[col_name] = col_value
+                inject_used.setdefault(col_name, {})[input_file.path.name] = col_value
         frames.append(frame)
         if params_used is None:
             params_used = frame_params
@@ -291,7 +300,11 @@ def _execute_excel_read(
     used = dict(params_used or {})
     if used.get("columns") is None:
         used.pop("columns", None)
-    suffixes = {f.suffix.lower() for f in input_files if f.suffix}
+    if source_file:
+        used["source_file"] = True
+    if inject_used:
+        used["inject_column"] = inject_used
+    suffixes = {f.path.suffix.lower() for f in input_files if f.path.suffix}
     if suffixes <= {".ods"}:
         source_label = "ods"
     elif suffixes & {".xlsx", ".xls"} and suffixes & {".ods"}:

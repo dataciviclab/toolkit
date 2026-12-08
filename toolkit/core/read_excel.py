@@ -23,7 +23,7 @@ def _normalize_excel_sheet_name(value: Any) -> SheetSelector:
 
     - ``None`` / stringa vuota → primo foglio (0)
     - ``int`` → indice
-    - ``str`` → nome esatto, oppure glob case-insensitive (``*``/``?``)
+    - ``str`` → nome esatto, oppure glob case-insensitive (``*``, ``?``, ``[...]``)
     - ``list`` → più fogli da concatenare (ogni voce può essere un glob)
     """
     if value is None:

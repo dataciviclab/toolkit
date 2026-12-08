@@ -418,7 +418,7 @@ Note pratiche:
 - per Excel le opzioni principali sono `header`, `skip`, `columns`, `trim_whitespace`, `sheet_name`
 - `sheet_name` (stringa, intero o lista): seleziona il foglio da leggere; default = primo foglio (`0`)
   - la stringa è un nome esatto; se non esiste, viene confrontata **case-insensitive**
-  - con `*`/`?` è un glob case-insensitive e deve matchare **un solo** foglio
+  - con `*`, `?` o `[...]` è un glob case-insensitive e deve matchare **un solo** foglio
   - una **lista** legge più fogli e li concatena, aggiungendo `__sheet_name` (nome del foglio di origine)
 - `mode: all` seleziona più **file** raw, non più fogli: per i fogli si usa `sheet_name` (lista)
 - `clean.read` è per dataset, non per source: con più file la stessa selezione vale per tutti

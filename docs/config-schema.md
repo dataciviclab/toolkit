@@ -331,6 +331,49 @@ Note pratiche per `sdmx`:
 - il filtro temporale va applicato nel layer `clean.sql` (per esempio `WHERE TIME_PERIOD = '2024'`), non in `raw.sources[].args.filters`
 - il plugin restituisce un CSV normalizzato con colonne `DIM`, `DIM_label` e `value`
 
+Esempio `inps` (Osservatori Statistici INPS):
+
+```yaml
+raw:
+  sources:
+    - name: pensioni_vigenti
+      type: inps
+      client:
+        timeout: 120
+        retries: 3
+      args:
+        queries_file: queries.json
+        on_error: skip
+      primary: true
+```
+
+`queries.json` è una lista di query nella cartella del dataset:
+
+```json
+[
+  {
+    "name": "anno_sesso",
+    "observatory_id": "378",
+    "payload": {"id_osservatorio": "378", "selections": {"rows": [], "cols": [], "measures": [], "filters": []}},
+    "extra": {"fonte": "378"}
+  },
+  {
+    "name": "anno_regione",
+    "observatory_id": "378",
+    "payload": {"id_osservatorio": "378", "selections": {"rows": [], "cols": [], "measures": [], "filters": []}},
+    "years": [2023, 2024],
+    "year_filter": {"id": "acomp", "label": "Anno"}
+  }
+]
+```
+
+- `name` diventa la colonna `dimensione`; `extra` aggiunge colonne costanti
+- `years` + `year_filter` eseguono la query una volta per anno aggiungendo il filtro
+- `years_from_structure: {field: annodec}` ricava gli anni da `getStrutturaOsservatorio` (dimensioni temporali che cambiano nel tempo)
+- `{obs}` e `{anno}` sono sostituiti nei valori del payload
+- l'output è un CSV unico con l'unione delle colonne; `on_error: skip` salta la query fallita
+- i guasti transitori del backend (5xx, 429, connessione, JSON troncato) sono ritentati
+
 Esempio `http_post_file`:
 
 ```yaml

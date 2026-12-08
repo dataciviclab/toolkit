@@ -216,6 +216,13 @@ def _fetch_dbnomics(stype: str, client: dict, formatted_args: dict) -> tuple[byt
     return content, src.resolve_url(dataset, provider=provider)
 
 
+def _fetch_inps(stype: str, client: dict, formatted_args: dict) -> tuple[bytes, str]:
+    from toolkit.core.registry import registry
+
+    src = registry.create(stype, **(client or {}))
+    return src.fetch(formatted_args)
+
+
 def _fetch_http_file(stype: str, client: dict, formatted_args: dict) -> tuple[bytes, str]:
     from toolkit.core.registry import registry
 
@@ -518,6 +525,35 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
                 "Nessun rate-limit ISTAT. Preferire filtri dimensions stretti; "
                 "evitare dataset completi a grana comune senza LIMIT. "
                 "Client: timeout/retries come http_file."
+            ),
+        ),
+        SourceTypeSpec(
+            name="inps",
+            description=(
+                "API Osservatori Statistici INPS (POST JSON, struttura rows/columns "
+                "appiattita in tabella). Un CSV con una riga per osservazione."
+            ),
+            args={
+                "queries_file": (
+                    "File JSON nella cartella del dataset con la lista di query: "
+                    "name, observatory_id, payload, years, year_filter, extra"
+                ),
+                "queries": "Lista inline (alternativa a queries_file)",
+                "on_error": (
+                    "'fail' (default) interrompe al primo errore definitivo, "
+                    "'skip' salta la query con un warning"
+                ),
+                "filename": "nome locale (opzionale)",
+            },
+            module="toolkit.plugins.inps",
+            class_name="InpsSource",
+            factory=lambda cls: lambda **client: cls(**client),
+            fetch=_fetch_inps,
+            ext_mode="fixed",
+            fixed_ext=".csv",
+            note=(
+                "Ritenta i guasti transitori del backend SAS (5xx/429/connessione/"
+                "JSON troncato). Con 'years' aggiunge il filtro anno a ogni query."
             ),
         ),
         SourceTypeSpec(

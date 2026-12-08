@@ -90,7 +90,7 @@ mart:
 
 Il toolkit risolve i path relativi, esegue SQL su DuckDB e produce output in `root/data/`.
 
-**Plugin sorgente supportati**: `http_file`, `http_post_file`, `local_file`, `ckan`, `sdmx`, `sparql`, `dbnomics` (+ `script`, gate ambientale `TOOLKIT_ALLOW_SCRIPT_SOURCE=1`).
+**Plugin sorgente supportati**: `http_file`, `http_post_file`, `local_file`, `ckan`, `sdmx`, `sparql`, `dbnomics`, `inps` (+ `script`, gate ambientale `TOOLKIT_ALLOW_SCRIPT_SOURCE=1`).
 
 📖 **Documenti di riferimento**:
 

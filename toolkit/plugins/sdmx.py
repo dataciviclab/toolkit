@@ -389,9 +389,9 @@ class SdmxSource:
         origin}``. Le annotazioni includono ``LEVEL`` (gerarchia NUTS per GEO:
         0=country, 1/2/3=NUTS1/2/3) e ``IS_STANDARD_CODE``.
 
-        Il repo eurostat la usa per rigenerare ``codelists/*.csv`` al posto di
-        ``scripts/update_codelists.py``; il formato canonico delle colonne
-        resta scelta del chiamante.
+        Il repo eurostat la usa per materializzare le codelist (GEO inclusa)
+        via ``support:``; le annotazioni viaggiano nel parquet canonico e il
+        formato delle colonne resta scelta del chiamante.
         """
         if not self._is_estat(agency):
             raise DownloadError("fetch_codelist è supportato solo per il profilo Eurostat (ESTAT)")

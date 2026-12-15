@@ -626,7 +626,8 @@ def build_checks(layout: RepoLayout) -> tuple[dict[str, Any], dict[str, list[str
                     manifest,
                     "invalid_category",
                     f"category '{manifest.category}' fuori dal vocabolario",
-                    "usare una delle 15 categorie del candidate-standard",
+                    "usare una categoria del vocabolario chiuso (Appendice A; "
+                    "`support` è ammesso per i dataset di supporto)",
                 )
             )
 

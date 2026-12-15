@@ -610,6 +610,37 @@ class TestCodelistFreshness:
         with pytest.raises(ValueError, match="max_age_days"):
             _codelist_is_stale(entry, tmp_path)
 
+    def test_invalid_max_age_fails_on_first_run(self, tmp_path: Path):
+        """max_age_days invalido deve fallire anche se la codelist non esiste."""
+        from types import SimpleNamespace
+
+        from toolkit.domain.support import resolve_and_run_support
+
+        messages: list[str] = []
+
+        def _error(msg, *args, **kwargs):
+            messages.append(msg % args if args else str(msg))
+
+        logger = SimpleNamespace(info=lambda *a, **k: None, error=_error)
+        cfg = SimpleNamespace(
+            support=[{"name": "geo", "type": "codelist", "id": "GEO", "max_age_days": 0}],
+            root=tmp_path,
+        )
+        result = resolve_and_run_support(
+            cfg,
+            logger=logger,
+            dry_run=False,
+            smoke=False,
+            sample_rows=None,
+            sample_bytes=None,
+            sample_mode=False,
+            refresh=False,
+            run_year_fn=lambda *a, **k: None,
+            load_cfg_fn=lambda *a, **k: None,
+        )
+        assert result == "failed"
+        assert any("max_age_days" in m for m in messages)
+
 
 class TestMaterializeFile:
     def test_missing_without_command_raises(self, tmp_path: Path, monkeypatch):

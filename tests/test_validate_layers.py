@@ -913,6 +913,7 @@ def test_build_validation_summary_passed_true_with_warnings_has_reduced_score():
     assert summary["warnings_count"] == 3
 
 
+@pytest.mark.policy
 def test_sql_uses_dynamic_columns_detects_unpivot(tmp_path: Path) -> None:
     """UNPIVOT + COLUMNS() = colonne consumate per pattern, non per nome."""
     from toolkit.clean.validate import _sql_uses_dynamic_columns

@@ -265,15 +265,11 @@ def _codelist_metadata_path(entry: dict[str, Any], root: Path) -> Path:
     return target.parent / "metadata.json"
 
 
-def _codelist_is_stale(entry: dict[str, Any], root: Path) -> bool:
-    """True se la codelist ha superato ``max_age_days`` (o non ha sidecar).
-
-    ``max_age_days`` è opt-in: senza il campo il comportamento resta
-    "riusa se esiste", backward compatible.
-    """
+def _codelist_max_age(entry: dict[str, Any]) -> int | None:
+    """Valida e restituisce ``max_age_days`` (``None`` = disabilitato)."""
     raw = entry.get("max_age_days")
     if raw is None:
-        return False
+        return None
     try:
         max_age = int(raw)
     except (TypeError, ValueError) as exc:
@@ -282,6 +278,18 @@ def _codelist_is_stale(entry: dict[str, Any], root: Path) -> bool:
         ) from exc
     if max_age <= 0:
         raise ValueError(f"support codelist '{entry.get('name')}': max_age_days deve essere > 0")
+    return max_age
+
+
+def _codelist_is_stale(entry: dict[str, Any], root: Path) -> bool:
+    """True se la codelist ha superato ``max_age_days`` (o non ha sidecar).
+
+    ``max_age_days`` è opt-in: senza il campo il comportamento resta
+    "riusa se esiste", backward compatible.
+    """
+    max_age = _codelist_max_age(entry)
+    if max_age is None:
+        return False
 
     state = read_json_or_none(_codelist_metadata_path(entry, root)) or {}
     fetched_at = state.get("fetched_at")
@@ -444,6 +452,15 @@ def resolve_and_run_support(
     for entry in support_entries:
         entry_dict = ensure_dict(entry)
         stype = str(entry_dict.get("type") or "dataset")
+
+        # La validazione del TTL deve avvenire anche al primo run (output
+        # mancante), non solo quando la codelist esiste già.
+        if stype == "codelist":
+            try:
+                _codelist_max_age(entry_dict)
+            except ValueError as exc:
+                logger.error("Support: %s", exc)
+                return "failed"
 
         if dry_run:
             logger.info(

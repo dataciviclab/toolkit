@@ -123,3 +123,11 @@ def test_section_count_pure() -> None:
     # vista v1 sintetizzata: una voce per dataset (non più i signals del file)
     assert _section_count("signals", reg) == 2
     assert _section_count("entities", reg) == 0
+
+
+@pytest.mark.contract
+def test_show_registry_empty_checks_is_healthy(mini_workspace: Path) -> None:
+    """`checks: []` = nessuna anomalia, non sezione assente."""
+    data = show_registry("eurostat", "checks", workspace=mini_workspace)
+    assert data["artifact"] == "checks"
+    assert data["data"] == []

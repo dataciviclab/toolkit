@@ -15,6 +15,7 @@ from toolkit.core.support import (
     _support_expected_mart_outputs,
 )
 from toolkit.domain.support import (
+    _codelist_is_stale,
     materialize_codelist_to,
     materialize_support,
 )
@@ -549,6 +550,12 @@ class TestMaterializeCodelist:
         entry = {"name": "geo", "type": "codelist", "id": "GEO", "agency": "ESTAT"}
         target = materialize_codelist_to(entry, tmp_path)
         assert target.exists()
+        sidecar = target.parent / "metadata.json"
+        assert sidecar.exists()
+        state = __import__("json").loads(sidecar.read_text(encoding="utf-8"))
+        assert state["codelist_id"] == "GEO"
+        assert state["rows"] == 2
+        assert state["fetched_at"]
 
         # Connessione dedicata: `duckdb.sql()` usa la connessione globale
         # condivisa e riceve ResourceInUseException se un altro test ha
@@ -565,6 +572,43 @@ class TestMaterializeCodelist:
         entry = {"name": "geo", "type": "codelist", "id": "GEO", "provider": "boh"}
         with pytest.raises(DownloadError, match="provider 'boh' non supportato"):
             materialize_codelist_to(entry, tmp_path)
+
+
+class TestCodelistFreshness:
+    def _write_state(self, tmp_path: Path, fetched_at: str) -> None:
+        target = tmp_path / "data" / "support" / "geo" / "geo.parquet"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"")
+        (target.parent / "metadata.json").write_text(
+            __import__("json").dumps({"fetched_at": fetched_at}), encoding="utf-8"
+        )
+
+    def test_no_max_age_is_never_stale(self, tmp_path: Path):
+        entry = {"name": "geo", "type": "codelist", "id": "GEO"}
+        assert _codelist_is_stale(entry, tmp_path) is False
+
+    def test_fresh_sidecar_is_not_stale(self, tmp_path: Path):
+        from datetime import UTC, datetime
+
+        self._write_state(tmp_path, datetime.now(UTC).isoformat())
+        entry = {"name": "geo", "type": "codelist", "id": "GEO", "max_age_days": 30}
+        assert _codelist_is_stale(entry, tmp_path) is False
+
+    def test_old_sidecar_is_stale(self, tmp_path: Path):
+        from datetime import UTC, datetime, timedelta
+
+        self._write_state(tmp_path, (datetime.now(UTC) - timedelta(days=90)).isoformat())
+        entry = {"name": "geo", "type": "codelist", "id": "GEO", "max_age_days": 30}
+        assert _codelist_is_stale(entry, tmp_path) is True
+
+    def test_missing_sidecar_is_stale(self, tmp_path: Path):
+        entry = {"name": "geo", "type": "codelist", "id": "GEO", "max_age_days": 30}
+        assert _codelist_is_stale(entry, tmp_path) is True
+
+    def test_invalid_max_age_raises(self, tmp_path: Path):
+        entry = {"name": "geo", "type": "codelist", "id": "GEO", "max_age_days": 0}
+        with pytest.raises(ValueError, match="max_age_days"):
+            _codelist_is_stale(entry, tmp_path)
 
 
 class TestMaterializeFile:

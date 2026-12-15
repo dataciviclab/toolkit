@@ -666,6 +666,7 @@ al template SQL come placeholder `{support.NAME.*}` (vedi ADR-005).
 | `support[].id` | `str` | — (solo `codelist`) |
 | `support[].agency` | `str` | `ESTAT` (solo `codelist`) |
 | `support[].provider` | `str` | `sdmx` (solo `codelist`) |
+| `support[].max_age_days` | `int` | — (solo `codelist`; assente = riusa se esiste) |
 | `support[].path` | `str` | — (solo `file`, relativo al root candidate) |
 | `support[].command` | `str` | — (solo `file`, opzionale: rigenera il file) |
 | `support[].uri` | `str` | — (solo `external`: gs:// o https:// URL) |
@@ -790,6 +791,13 @@ Se gli output sono già presenti il run li **riusa** (skip-if-exists, per-anno);
 la rigenerazione forzata è `toolkit run --refresh-support`. Un support fallito
 blocca il candidate. L'esecuzione di un `command` file richiede
 `TOOLKIT_ALLOW_SCRIPT_SOURCE=1`.
+
+Per le **codelist** la materializzazione scrive un sidecar
+`out/data/support/{name}/metadata.json` con `fetched_at`, `origin`, `codelist_id`
+e numero di righe. Con `max_age_days: N` il support viene rifetchato quando il
+sidecar supera N giorni (o manca); senza il campo il comportamento resta
+“riusa se esiste”. Serve alle classificazioni che cambiano nel tempo (NUTS,
+NACE) senza dipendere da `--refresh-support` manuale.
 
 **Placeholder nel SQL** (il toolkit li risolve prima di eseguire):
 

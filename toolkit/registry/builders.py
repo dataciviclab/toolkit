@@ -73,6 +73,36 @@ def _dedup_tags(tags: Iterable[str]) -> list[str]:
     return out
 
 
+def _run_at(run: Any) -> datetime | None:
+    """Timestamp di un blocco ``last_run`` (ISO, con o senza ``Z``)."""
+    if not isinstance(run, Mapping):
+        return None
+    value = run.get("at")
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    # I run record storici possono essere naive: normalizza a UTC per il
+    # confronto tra locale e registry.
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+
+
+def _newer_run(a: Any, b: Any) -> Any:
+    """Il ``last_run`` più recente tra due blocchi (``None`` = assente)."""
+    if not a:
+        return b
+    if not b:
+        return a
+    at_a, at_b = _run_at(a), _run_at(b)
+    if at_a is None:
+        return b
+    if at_b is None:
+        return a
+    return a if at_a >= at_b else b
+
+
 def _omit_empty(entry: dict[str, Any]) -> dict[str, Any]:
     """Rimuove i campi vuoti (``""``, ``None``, liste/dict vuoti).
 
@@ -208,6 +238,28 @@ def build_clean_catalog(
             continue
 
         old = editorial.get(manifest.slug)
+        local_run = last_run(latest_run_record(str(manifest.yml_path)))
+        old_run = (old or {}).get("last_run")
+        # Un out/ locale può essere più vecchio del registry committato (es.
+        # build locale dopo un run CI più recente). In quel caso il locale NON
+        # deve vincere: si preservano partizioni, colonne e last_run pubblicati.
+        stale_local = bool(
+            local_run
+            and old_run
+            and _run_at(old_run) is not None
+            and _run_at(local_run) is not None
+            and _run_at(old_run) > _run_at(local_run)  # type: ignore[operator]
+        )
+        if stale_local:
+            local_at = local_run.get("at") if isinstance(local_run, Mapping) else None
+            old_at = old_run.get("at") if isinstance(old_run, Mapping) else None
+            log.warning(
+                "%s: out/ locale (%s) più vecchio del registry (%s): "
+                "preservo partizioni e last_run pubblicati",
+                manifest.slug,
+                local_at,
+                old_at,
+            )
         columns, _latest_year = latest_clean_columns(manifest, alias_map)
         # Compose mart-only: nessun clean, ma le colonne servono al catalogo
         # (semantic_type → join_suggestions). Si leggono dal primo mart pubblico.
@@ -220,15 +272,21 @@ def build_clean_catalog(
                 # ricostruendo l'entry dal solo manifest.
                 columns = (old or {}).get("columns")
         local_partitions = clean_partition_rows(manifest)
-        if manifest.has_clean_sql and not local_partitions:
+        if manifest.has_clean_sql and not local_partitions and not stale_local:
             # Il run ha prodotto clean per questo dataset? Se no è un run
             # selettivo (o un dataset fallito): `partitions` sarebbe parziale.
             coverage_gaps.append(manifest.slug)
-        # Le partizioni non rieseguite (CI: run per dataset) restano dal
-        # registry committato; il locale vince sempre sulla stessa chiave.
-        partitions = _partition_map(
-            {**_partition_map((old or {}).get("partitions")), **local_partitions}
-        )
+        if stale_local:
+            # Il locale è una fotografia vecchia: non sovrascrive il pubblicato.
+            partitions = _partition_map((old or {}).get("partitions"))
+            if old and old.get("columns"):
+                columns = old["columns"]
+        else:
+            # Le partizioni non rieseguite (CI: run per dataset) restano dal
+            # registry committato; il locale vince sulla stessa chiave.
+            partitions = _partition_map(
+                {**_partition_map((old or {}).get("partitions")), **local_partitions}
+            )
 
         # Nessun parquet locale (run selettiva, dataset non rieseguito, run
         # fallita): si preserva l'entry committata ANCHE quando ha già
@@ -326,9 +384,7 @@ def build_clean_catalog(
                 if t.get("name") and not t.get("internal")
             ]
 
-        entry["last_run"] = last_run(latest_run_record(str(manifest.yml_path))) or (
-            old.get("last_run") if old else None
-        )
+        entry["last_run"] = _newer_run(local_run, old_run)
         datasets.append(_omit_empty(entry))
 
     # Preserva entry editoriali senza parquet locale né derive (es. adottati)
@@ -423,6 +479,46 @@ def build_mart_catalog(
 # ---------------------------------------------------------------------------
 
 
+# Vocabolario chiuso delle categorie (candidate-standard, Appendice A).
+# ``support`` è ammesso per i dataset di supporto, che non sono prodotti.
+VALID_CATEGORIES = frozenset(
+    {
+        "ambiente",
+        "energia",
+        "giustizia",
+        "immigrazione",
+        "finanza-pubblica",
+        "sanita",
+        "welfare-lavoro",
+        "appalti",
+        "istruzione",
+        "politica",
+        "pa",
+        "economia",
+        "terzo-settore",
+        "normativa",
+        "trasporti",
+        "support",
+    }
+)
+
+
+def _check(
+    manifest: DatasetManifest,
+    rule: str,
+    detail: str,
+    action: str,
+) -> dict[str, Any]:
+    """Una voce di check: ``id`` = soggetto, ``rule`` = codice stabile."""
+    return {
+        "id": manifest.slug,
+        "rule": rule,
+        "status": "warn",
+        "detail": detail,
+        "action": action,
+    }
+
+
 def build_checks(layout: RepoLayout) -> tuple[dict[str, Any], dict[str, list[str]]]:
     """Anomalie di struttura riproducibili dal config (vuoto = tutto a posto).
 
@@ -430,25 +526,111 @@ def build_checks(layout: RepoLayout) -> tuple[dict[str, Any], dict[str, list[str
     nessuna riga di stato "ok" per ogni dataset (era il 16% del file senza
     aggiungere informazione — lo stato operativo vive in ``last_run``).
 
-    Unico controllo oggi: dataset senza mart. La vecchia regola "mancante
-    sql/clean.sql" era irraggiungibile (``is_mart_only`` è definito come
-    ``not has_clean_sql``), per questo tutte le 559 signals storiche erano
-    ``ok``.
+    Le regole sono di **contratto**, non di qualità del dato: si calcolano dal
+    ``dataset.yml`` e dai file del repo, senza rete e senza rieseguire la
+    pipeline. I check di run (validation, freshness) vivono nel run record.
     """
     checks: list[dict[str, Any]] = []
 
     for manifest in iter_manifests(layout):
-        if _mart_ok(manifest):
-            continue
-        checks.append(
-            {
-                "id": manifest.slug,
-                "status": "warn",
-                "detail": "nessun mart",
-                "action": "aggiungere mart SQL per completare il dataset",
-            }
-        )
+        cfg = manifest.cfg
+        clean = cfg.clean
+        mart = cfg.mart
 
+        if not _mart_ok(manifest):
+            checks.append(
+                _check(
+                    manifest,
+                    "missing_mart",
+                    "nessun mart",
+                    "aggiungere mart SQL per completare il dataset",
+                )
+            )
+
+        # Un compose mart-only non ha CLEAN: le regole clean non si applicano.
+        if clean.sql:
+            validate = clean.validate
+            if validate is None or not clean.required_columns or not validate.not_null:
+                checks.append(
+                    _check(
+                        manifest,
+                        "missing_clean_validation",
+                        "clean.required_columns o clean.validate.not_null assenti",
+                        "dichiarare le colonne attese e i vincoli not_null",
+                    )
+                )
+            if validate is None or not validate.primary_key:
+                checks.append(
+                    _check(
+                        manifest,
+                        "missing_primary_key",
+                        "clean.validate.primary_key assente: nessun controllo duplicati",
+                        "dichiarare la chiave naturale o motivare la deroga in notes.md",
+                    )
+                )
+
+        # I mart pubblici devono avere regole per tabella (colonne + chiave).
+        public_tables = [t for t in mart.tables if not t.internal]
+        if public_tables:
+            rules = (mart.validate.table_rules or {}) if mart.validate else {}
+            incomplete = [
+                t.name
+                for t in public_tables
+                if not t.name
+                or t.name not in rules
+                or not rules[t.name].required_columns
+                or not rules[t.name].primary_key
+            ]
+            if incomplete:
+                checks.append(
+                    _check(
+                        manifest,
+                        "missing_mart_validation",
+                        "mart senza required_columns/primary_key: " + ", ".join(incomplete),
+                        "completare mart.validate.table_rules per ogni tabella pubblica",
+                    )
+                )
+
+        if not (manifest.base_dir / "notes.md").is_file():
+            checks.append(
+                _check(
+                    manifest,
+                    "missing_notes",
+                    "notes.md assente",
+                    "documentare fonte, grano, qualità e quirk del dataset",
+                )
+            )
+
+        if not manifest.description:
+            checks.append(
+                _check(
+                    manifest,
+                    "missing_description",
+                    "dataset.description assente",
+                    "aggiungere una descrizione di perimetro e unità di analisi",
+                )
+            )
+
+        if not manifest.category:
+            checks.append(
+                _check(
+                    manifest,
+                    "missing_category",
+                    "dataset.category assente",
+                    "assegnare una categoria del vocabolario chiuso",
+                )
+            )
+        elif manifest.category not in VALID_CATEGORIES:
+            checks.append(
+                _check(
+                    manifest,
+                    "invalid_category",
+                    f"category '{manifest.category}' fuori dal vocabolario",
+                    "usare una delle 15 categorie del candidate-standard",
+                )
+            )
+
+    checks.sort(key=lambda c: (str(c.get("rule", "")), str(c.get("id", ""))))
     return {"checks": checks}, {"derive": [], "validation": []}
 
 

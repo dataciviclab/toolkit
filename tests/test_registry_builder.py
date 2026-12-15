@@ -36,7 +36,7 @@ dataset:
   name: "{name}"
   source_id: "{source_id}"
   tags: [test, demo]
-  category: demo
+  category: economia
   years: [2024, 2025]
   time_coverage:
     start_year: 2000
@@ -62,10 +62,15 @@ dataset:
   name: "{name}"
   source_id: "{source_id}"
   tags: [test]
-  category: demo
+  category: economia
+  description: "Test dataset"
   years: [2024]
 clean:
   sql: "sql/clean.sql"
+  required_columns: [year, geo, value]
+  validate:
+    not_null: [year, geo]
+    primary_key: [year, geo]
 """
 
 RUN_RECORD = {
@@ -128,6 +133,7 @@ def _make_repo(
     name = "my_dataset"
     yml = MART_YML if with_mart else SIMPLE_YML
     (ds_dir / "dataset.yml").write_text(yml.format(name=name, source_id="src1"), encoding="utf-8")
+    (ds_dir / "notes.md").write_text("# note\n", encoding="utf-8")
     if with_mart:
         (ds_dir / "sql").mkdir()
         (ds_dir / "sql" / "mart_trend.sql").write_text("SELECT 1", encoding="utf-8")
@@ -404,7 +410,7 @@ def test_preserved_entry_reconciles_structural_fields_with_manifest(tmp_path: Pa
     ds = catalog["datasets"][0]
     assert ds["source_id"] == "src1"
     assert ds["tags"] == ["test"]
-    assert ds["category"] == "demo"
+    assert ds["category"] == "economia"
     assert ds["period"] == {"start": 2024, "end": 2024}
     assert ds["location"] == "gs://dataciviclab-clean/my_dataset/"
     assert ds["last_run"]["year"] == 2025
@@ -632,6 +638,7 @@ def test_checks_warn_without_mart(tmp_path: Path) -> None:
     assert payload["checks"] == [
         {
             "id": "my_dataset",
+            "rule": "missing_mart",
             "status": "warn",
             "detail": "nessun mart",
             "action": "aggiungere mart SQL per completare il dataset",
@@ -1326,3 +1333,124 @@ mart:
     assert semantic["anno"] == "year"
     # la tabella internal non entra nei mart pubblici
     assert [m["table"] for m in built["registry"]["marts"]] == ["mart_entities"]
+
+
+# ---------------------------------------------------------------------------
+# model checks (contratto) + freshness guard
+# ---------------------------------------------------------------------------
+
+
+CLEAN_NO_PK_YML = """
+root: "../../out"
+schema_version: 1
+dataset:
+  name: "model_demo"
+  source_id: "src1"
+  tags: [economia]
+  category: economia
+  description: "Dataset di prova per i model checks"
+  years: [2024]
+clean:
+  sql: "sql/clean.sql"
+  required_columns: [year, geo]
+  validate:
+    not_null: [year, geo]
+mart:
+  tables:
+    - name: "mart_ok"
+      sql: "sql/mart.sql"
+  validate:
+    table_rules:
+      mart_ok:
+        required_columns: [year, geo]
+        primary_key: [year, geo]
+        min_rows: 1
+"""
+
+
+def _write_model_repo(tmp_path: Path, yml: str, *, notes: bool = True) -> RepoLayout:
+    ds_dir = tmp_path / "datasets" / "model-demo"
+    ds_dir.mkdir(parents=True)
+    (ds_dir / "dataset.yml").write_text(yml, encoding="utf-8")
+    (ds_dir / "sql").mkdir()
+    (ds_dir / "sql" / "clean.sql").write_text("SELECT 1", encoding="utf-8")
+    (ds_dir / "sql" / "mart.sql").write_text("SELECT 1", encoding="utf-8")
+    if notes:
+        (ds_dir / "notes.md").write_text("# note\n", encoding="utf-8")
+    return RepoLayout(
+        repo_root=tmp_path,
+        dataset_dirs=("datasets",),
+        source_repo="dataciviclab/test",
+    )
+
+
+@pytest.mark.policy
+def test_checks_flags_missing_notes_and_description(tmp_path: Path) -> None:
+    """notes.md e description assenti sono anomalie di modello, non di run."""
+    layout = _make_repo(tmp_path)
+    ds_dir = tmp_path / "datasets" / "my-dataset"
+    (ds_dir / "notes.md").unlink()
+    yml = (ds_dir / "dataset.yml").read_text(encoding="utf-8")
+    yml = yml.replace('registry:\n  description: "Test dataset per il registry builder"\n', "")
+    (ds_dir / "dataset.yml").write_text(yml, encoding="utf-8")
+
+    payload, errors = build_checks(layout)
+    assert errors == {"derive": [], "validation": []}
+    rules = {c["rule"] for c in payload["checks"] if c["id"] == "my_dataset"}
+    assert {"missing_notes", "missing_description"} <= rules
+
+
+@pytest.mark.policy
+def test_checks_flags_missing_clean_primary_key(tmp_path: Path) -> None:
+    """Un CLEAN senza primary_key non ha il controllo anti-duplicati."""
+    layout = _write_model_repo(tmp_path, CLEAN_NO_PK_YML)
+
+    payload, _ = build_checks(layout)
+    rules = {c["rule"] for c in payload["checks"]}
+    assert "missing_primary_key" in rules
+    assert "missing_clean_validation" not in rules
+
+
+@pytest.mark.policy
+def test_checks_flags_invalid_category(tmp_path: Path) -> None:
+    """category fuori dal vocabolario chiuso = warn."""
+    layout = _make_repo(tmp_path)
+    ds_dir = tmp_path / "datasets" / "my-dataset"
+    yml = (ds_dir / "dataset.yml").read_text(encoding="utf-8")
+    (ds_dir / "dataset.yml").write_text(
+        yml.replace("category: economia", "category: lavoro"), encoding="utf-8"
+    )
+
+    payload, _ = build_checks(layout)
+    rules = {c["rule"] for c in payload["checks"] if c["id"] == "my_dataset"}
+    assert "invalid_category" in rules
+
+
+@pytest.mark.policy
+def test_clean_catalog_does_not_regress_newer_registry(tmp_path: Path) -> None:
+    """out/ locale più vecchio del registry: non sovrascrive partizioni/last_run."""
+    layout = _make_repo(tmp_path)
+    existing = {
+        "schema_version": 2,
+        "datasets": [
+            {
+                "slug": "my_dataset",
+                "name": "My Dataset",
+                "description": "Editoriale",
+                "source_id": "src1",
+                "tags": ["test"],
+                "category": "economia",
+                "partitions": {2024: 99, 2025: 99},
+                "last_run": {
+                    "at": "2026-02-01T00:00:00Z",
+                    "year": 2024,
+                    "status": "SUCCESS",
+                },
+            }
+        ],
+    }
+
+    catalog, _ = build_clean_catalog(layout, existing=existing)
+    ds = catalog["datasets"][0]
+    assert ds["partitions"] == {2024: 99, 2025: 99}
+    assert ds["last_run"]["at"] == "2026-02-01T00:00:00Z"

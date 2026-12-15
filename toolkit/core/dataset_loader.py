@@ -59,6 +59,7 @@ def load_dataset_manifest(path: str | Path) -> dict[str, Any]:
         "time_coverage": ds.get("time_coverage"),
         "tags": ds.get("tags") or [],
         "category": ds.get("category"),
+        "clean_sql": (cfg.get("clean") or {}).get("sql"),
         "clean_primary_key": ((cfg.get("clean") or {}).get("validate") or {}).get("primary_key")
         or [],
     }
@@ -152,7 +153,9 @@ def validate_config(path: str | Path) -> dict[str, Any]:
     # Guardrail anti-duplicati: senza primary_key il clean non verifica che le
     # dimensioni della fonte non collassino sulla stessa chiave. Warning una
     # volta per dataset (il config check non gira per anno).
-    if not manifest.get("clean_primary_key"):
+    # Un compose mart-only non ha CLEAN: la chiave vive nei mart e il warning
+    # qui sarebbe un falso positivo.
+    if manifest.get("clean_sql") and not manifest.get("clean_primary_key"):
         warnings.append(
             "clean.validate.primary_key non dichiarato: nessun controllo "
             "anti-duplicati sulla chiave naturale."

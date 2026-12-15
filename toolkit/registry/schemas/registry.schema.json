@@ -251,7 +251,11 @@
       "properties": {
         "id": {
           "type": "string",
-          "description": "Slug del dataset (o nome del controllo)."
+          "description": "Soggetto del check (slug dataset/mart) o nome del controllo se non ha soggetto."
+        },
+        "rule": {
+          "type": "string",
+          "description": "Codice stabile della regola (es. missing_primary_key)."
         },
         "status": {
           "type": "string",

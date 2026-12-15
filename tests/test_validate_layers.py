@@ -911,3 +911,22 @@ def test_build_validation_summary_passed_true_with_warnings_has_reduced_score():
     assert summary["passed"] is True
     assert summary["quality_score"] == 85  # 100 - 3*5 = 85
     assert summary["warnings_count"] == 3
+
+
+def test_sql_uses_dynamic_columns_detects_unpivot(tmp_path: Path) -> None:
+    """UNPIVOT + COLUMNS() = colonne consumate per pattern, non per nome."""
+    from toolkit.clean.validate import _sql_uses_dynamic_columns
+
+    sql = tmp_path / "clean.sql"
+    sql.write_text(
+        "UNPIVOT wide ON COLUMNS('^[0-9]') INTO NAME mese VALUE valore",
+        encoding="utf-8",
+    )
+    cfg = SimpleNamespace(
+        clean=SimpleNamespace(sql="clean.sql"),
+        resolve=lambda p: tmp_path / p,
+    )
+    assert _sql_uses_dynamic_columns(cfg) is True
+
+    sql.write_text("SELECT * FROM raw_input", encoding="utf-8")
+    assert _sql_uses_dynamic_columns(cfg) is False

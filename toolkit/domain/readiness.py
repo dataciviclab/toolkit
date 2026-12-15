@@ -266,6 +266,12 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
 
     checks: list[dict[str, Any]] = []
 
+    # Un compose mart-only non ha RAW/CLEAN: quei check non sono fallimenti,
+    # semplicemente non si applicano. Lo stesso vale per il RAW di un compose
+    # con `raw.enabled: false`.
+    mart_only = cfg.is_mart_only
+    raw_disabled = bool(cfg.raw_disabled)
+
     # ── Helper: legge campi dal blocco summary con fallback su top-level ──
     def _val_field(validation: dict[str, Any], name: str) -> Any:
         """Campo da validation.summary (nuovo) o validation top-level (legacy)."""
@@ -286,21 +292,22 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     # --- Raw layer ---
     s = summary(str(config_path), target_year)
     raw = s.get("layers", {}).get("raw", {})
-    raw_primary = raw.get("primary_output_file")
-    if raw_primary:
-        raw_ok = raw.get("primary_output_exists")
-    else:
-        raw_dir_path = Path(raw.get("dir", ""))
-        raw_ok = raw_dir_path.exists() and any(raw_dir_path.iterdir())
-    checks.append(
-        {
-            "check": "raw_output_present",
-            "ok": raw_ok,
-            "detail": f"primary_output={raw.get('primary_output_file', 'unknown')}"
-            if raw_ok
-            else "raw output mancante",
-        }
-    )
+    if not mart_only and not raw_disabled:
+        raw_primary = raw.get("primary_output_file")
+        if raw_primary:
+            raw_ok = raw.get("primary_output_exists")
+        else:
+            raw_dir_path = Path(raw.get("dir", ""))
+            raw_ok = raw_dir_path.exists() and any(raw_dir_path.iterdir())
+        checks.append(
+            {
+                "check": "raw_output_present",
+                "ok": raw_ok,
+                "detail": f"primary_output={raw.get('primary_output_file', 'unknown')}"
+                if raw_ok
+                else "raw output mancante",
+            }
+        )
 
     # --- Clean layer ---
     clean = s.get("layers", {}).get("clean", {})
@@ -312,16 +319,17 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
         clean_path = Path(clean_path_str) if clean_path_str else None
         if clean_path and clean_path.exists():
             clean_rows = parquet_row_count(clean_path)
-    clean_ok = clean.get("output_exists") and (clean_rows is not None)
-    checks.append(
-        {
-            "check": "clean_output_readable",
-            "ok": clean_ok,
-            "detail": f"{clean_rows} rows"
-            if clean_rows is not None
-            else "clean output mancante o illeggibile",
-        }
-    )
+    if not mart_only:
+        clean_ok = clean.get("output_exists") and (clean_rows is not None)
+        checks.append(
+            {
+                "check": "clean_output_readable",
+                "ok": clean_ok,
+                "detail": f"{clean_rows} rows"
+                if clean_rows is not None
+                else "clean output mancante o illeggibile",
+            }
+        )
 
     # --- Mart layer ---
     mart = s.get("layers", {}).get("mart", {})
@@ -393,7 +401,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
                 else f"{len(_bad_naming)} colonne non snake_case: {_bad_naming[:5]}",
             }
         )
-    else:
+    elif not mart_only:
         checks.append(
             {"check": "clean_columns_naming", "ok": None, "detail": "colonne clean non disponibili"}
         )
@@ -427,7 +435,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
                 "detail": coverage_detail,
             }
         )
-    else:
+    elif not mart_only:
         checks.append(
             {
                 "check": "validation_rules_coverage",
@@ -500,8 +508,13 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     ).get("clean_rows")
     col_drop = None
     row_drop_pct = None
+    row_growth_pct = None
+    row_ratio = None
     if raw_row_count is not None and clean_row_count is not None and raw_row_count > 0:
         row_drop_pct = round((raw_row_count - clean_row_count) / raw_row_count * 100, 1)
+        row_ratio = round(clean_row_count / raw_row_count, 2)
+        if clean_row_count > raw_row_count:
+            row_growth_pct = round((clean_row_count - raw_row_count) / raw_row_count * 100, 1)
     raw_col_count = _val_field(raw_val, "col_count") or (
         (raw_val.get("summary") or {}).get("stats") or {}
     ).get("raw_cols")
@@ -547,6 +560,8 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
                     "raw_row_count": raw_row_count,
                     "clean_row_count": clean_row_count,
                     "row_drop_pct": row_drop_pct,
+                    "row_growth_pct": row_growth_pct,
+                    "row_ratio": row_ratio,
                     "col_drop": col_drop,
                 },
             },

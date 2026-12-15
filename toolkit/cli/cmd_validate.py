@@ -197,6 +197,8 @@ def _print_clean_summary(data: dict[str, Any]) -> None:
     raw_rows = stats.get("raw_rows")
     clean_rows = stats.get("clean_rows")
     row_drop = stats.get("row_drop_pct")
+    row_growth = stats.get("row_growth_pct")
+    row_ratio = stats.get("row_ratio")
     clean_cols = stats.get("clean_cols")
 
     parts = []
@@ -204,7 +206,9 @@ def _print_clean_summary(data: dict[str, Any]) -> None:
         parts.append(f"{clean_rows:,} righe")
     if clean_cols is not None:
         parts.append(f"{clean_cols} colonne")
-    if raw_rows is not None and clean_rows is not None and row_drop is not None:
+    if row_growth is not None and row_ratio is not None:
+        parts.append(f"raw→clean: x{row_ratio} righe (+{row_growth}%)")
+    elif raw_rows is not None and clean_rows is not None and row_drop is not None:
         if row_drop > 0:
             parts.append(f"raw→clean: -{row_drop}% righe")
         else:

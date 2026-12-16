@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 from lab_connectors.http import HttpClient
 
 from toolkit.core.exceptions import DownloadError
-from toolkit.plugins._http_utils import merge_headers, truncate_at_line
+from toolkit.plugins._http_utils import force_proxies, merge_headers, truncate_at_line
 
 logger = logging.getLogger(__name__)
 
@@ -151,11 +151,13 @@ class CkanSource:
         retries: int = 2,
         user_agent: str | None = None,
         headers: dict[str, str] | None = None,
+        force_proxy: bool = False,
     ):
         self.timeout = timeout
         self.retries = retries
         self.user_agent = user_agent or "dataciviclab-toolkit/0.1"
         self.headers = dict(headers or {})
+        self.force_proxy = bool(force_proxy)
         self._client = HttpClient(
             timeout=timeout,
             max_retries=retries,
@@ -163,7 +165,14 @@ class CkanSource:
         )
 
     def _get_json(self, url: str, params: dict[str, Any]) -> dict:
-        result = self._client.get(url, params=params, headers=merge_headers(self.headers))
+        kwargs: dict[str, Any] = {
+            "params": params,
+            "headers": merge_headers(self.headers),
+        }
+        proxies = force_proxies(self.force_proxy)
+        if proxies:
+            kwargs["proxies"] = proxies
+        result = self._client.get(url, **kwargs)
         if result.is_ok and result.response is not None:
             response = result.response
             if response.status_code != 200:
@@ -179,7 +188,11 @@ class CkanSource:
         range_headers = None
         if sample_bytes is not None:
             range_headers = {"Range": f"bytes=0-{sample_bytes - 1}"}
-        result = self._client.get(url, headers=merge_headers(self.headers, range_headers))
+        kwargs: dict[str, Any] = {"headers": merge_headers(self.headers, range_headers)}
+        proxies = force_proxies(self.force_proxy)
+        if proxies:
+            kwargs["proxies"] = proxies
+        result = self._client.get(url, **kwargs)
         if result.is_ok and result.response is not None:
             response = result.response
             if response.status_code not in (200, 206):

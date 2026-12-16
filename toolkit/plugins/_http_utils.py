@@ -5,7 +5,9 @@ Centralizza logica che era duplicata in http_file.py, http_post_file.py e ckan.p
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 # Estensioni che NON possono essere troncate con HTTP Range:
@@ -65,3 +67,46 @@ def merge_headers(
     senza guardie sul ``None``.
     """
     return {**(base or {}), **(extra or {})}
+
+
+def force_proxies(force_proxy: bool) -> dict[str, str] | None:
+    """Proxy esplicito da ``BLOCKED_SOURCE_PROXY`` quando ``force_proxy`` è attivo.
+
+    Serve alle fonti irraggiungibili dall'egress CI per timeout di connessione
+    (es. MUR): con ``force_proxy`` le richieste passano subito dal proxy, senza
+    attendere il timeout diretto. Senza variabile env resta ``None`` (richiesta
+    diretta, comportamento locale invariato).
+    """
+    if not force_proxy:
+        return None
+    url = os.environ.get("BLOCKED_SOURCE_PROXY")
+    return {"http": url, "https": url} if url else None
+
+
+class ProxiedHttpClient:
+    """Wrapper che inietta ``proxies`` in ogni richiesta di un ``HttpClient``.
+
+    Utile per preflight/probe, che chiamano ``head/get`` senza conoscere il
+    blocco ``client`` della fonte. Delega gli altri attributi al client reale.
+    """
+
+    def __init__(self, client: Any, proxies: dict[str, str]):
+        self._client = client
+        self._proxies = dict(proxies)
+
+    def _kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        if "proxies" not in kwargs:
+            kwargs = {**kwargs, "proxies": self._proxies}
+        return kwargs
+
+    def head(self, url: str, **kwargs: Any) -> Any:
+        return self._client.head(url, **self._kwargs(kwargs))
+
+    def get(self, url: str, **kwargs: Any) -> Any:
+        return self._client.get(url, **self._kwargs(kwargs))
+
+    def post(self, url: str, *args: Any, **kwargs: Any) -> Any:
+        return self._client.post(url, *args, **self._kwargs(kwargs))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)

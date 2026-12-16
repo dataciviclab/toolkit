@@ -88,11 +88,30 @@ def test_config_roundtrip_force_proxy():
 
 
 @pytest.mark.policy
-def test_config_rejects_force_proxy_on_local_file():
-    with pytest.raises(ValueError, match="force_proxy non è applicabile"):
+@pytest.mark.parametrize(
+    "stype",
+    ["http_file", "http_post_file", "sdmx", "sparql", "local_file", "script"],
+)
+@pytest.mark.parametrize("value", [True, False])
+def test_config_rejects_force_proxy_on_non_ckan_sources(stype, value):
+    with pytest.raises(ValueError, match="supportato solo da type=ckan"):
         RawSourceConfig.from_dict(
-            {"name": "locale", "type": "local_file", "client": {"force_proxy": True}}
+            {"name": "fonte", "type": stype, "client": {"force_proxy": value}}
         )
+
+
+@pytest.mark.policy
+def test_config_accepts_null_force_proxy_as_absent():
+    src = RawSourceConfig.from_dict(
+        {
+            "name": "mur",
+            "type": "ckan",
+            "args": {"portal_url": "https://dati-ustat.mur.gov.it/api/3/action"},
+            "client": {"timeout": 15, "force_proxy": None},
+        }
+    )
+    assert src.force_proxy is None
+    assert "force_proxy" not in src.to_dict().get("client", {})
 
 
 @pytest.mark.contract

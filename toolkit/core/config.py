@@ -671,13 +671,13 @@ class RawSourceConfig:
                 "la fonte non fa richieste HTTP"
             )
         force_proxy = None
-        if "force_proxy" in client:
-            force_proxy = parse_bool(client.get("force_proxy"), f"{field_name}.client.force_proxy")
-            if stype in {"local_file", "script"} and force_proxy:
+        if "force_proxy" in client and client.get("force_proxy") is not None:
+            if stype != "ckan":
                 raise ValueError(
-                    f"{field_name}.client.force_proxy non è applicabile a type={stype}: "
-                    "la fonte non fa richieste HTTP"
+                    f"{field_name}.client.force_proxy è supportato solo da type=ckan "
+                    f"(ricevuto type={stype})"
                 )
+            force_proxy = parse_bool(client.get("force_proxy"), f"{field_name}.client.force_proxy")
         freshness = _validate_freshness(d.get("freshness"), stype, field_name)
         year_value = d.get("year")
         if year_value is not None:

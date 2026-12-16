@@ -154,6 +154,7 @@ def test_preflight_ckan_uses_force_proxy_client(tmp_path: Path, monkeypatch):
     assert getattr(client, "_proxies", None) == PROXIES
 
 
+@pytest.mark.policy
 def test_preflight_ckan_without_force_proxy_keeps_default_probe(tmp_path: Path, monkeypatch):
     config_dir = tmp_path / "cfg2"
     config_dir.mkdir()

@@ -1144,7 +1144,13 @@ def _execute_pipeline(
                     parts.append(f"encoding={pf['encoding']}")
                 if pf.get("delim"):
                     parts.append(f"delim={pf['delim']}")
-                pw = ln.get("profile_warnings") or []
+                # `binary_file_detected` è atteso per XLSX/XLS/ODS: il formato
+                # è già esplicito in `is_binary_file`, non è un warning.
+                pw = [
+                    w
+                    for w in (ln.get("profile_warnings") or [])
+                    if not str(w).startswith("binary_file_detected:")
+                ]
                 if pw:
                     parts.append(f"{len(pw)} warning")
             elif lname == "clean":
@@ -1155,7 +1161,9 @@ def _execute_pipeline(
                 if cc is not None:
                     parts.append(f"{cc} colonne")
                 tr = ln.get("transition") or {}
-                if tr.get("row_drop_pct") is not None:
+                if tr.get("row_growth_pct") is not None and tr.get("row_ratio") is not None:
+                    parts.append(f"raw->clean: x{tr['row_ratio']} righe (+{tr['row_growth_pct']}%)")
+                elif tr.get("row_drop_pct") is not None:
                     parts.append(f"raw->clean: {tr['row_drop_pct']}% righe")
             elif lname == "mart":
                 tbl = ln.get("tables") or []

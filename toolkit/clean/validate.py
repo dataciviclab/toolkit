@@ -35,6 +35,27 @@ from toolkit.core.validation import (
 )
 
 
+def _clean_sql_text(cfg: Any) -> str:
+    """Testo del clean.sql, o stringa vuota se non leggibile."""
+    sql = getattr(getattr(cfg, "clean", None), "sql", None)
+    if not sql:
+        return ""
+    try:
+        return cfg.resolve(sql).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _sql_uses_dynamic_columns(cfg: Any) -> bool:
+    """True se il clean usa ``UNPIVOT ... COLUMNS(...)`` (colonne per pattern).
+
+    In quel caso il confronto raw→clean per nome colonna non è applicabile:
+    le colonne mensili/di dimensione sono consumate dinamicamente.
+    """
+    upper = _clean_sql_text(cfg).upper()
+    return "UNPIVOT" in upper and "COLUMNS(" in upper
+
+
 def _read_cfg_from_clean_metadata(clean_metadata: dict[str, Any]) -> dict[str, Any]:
     """Opzioni di lettura registrate dal clean, filtrate alle sole chiavi ammesse.
 
@@ -452,15 +473,34 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
                 return _re.sub(r"_+", "_", s).lower().strip("_") or "col"
 
             trusted_raw_cols = raw_profile.get("columns_raw") or []
-            scaffold_cols = {_to_snake(c) for c in trusted_raw_cols}
+            raw_by_norm = {_to_snake(c): c for c in trusted_raw_cols}
             clean_cols_set = set(clean_cols)
-            unmapped = sorted(scaffold_cols - clean_cols_set)
-            if unmapped:
-                logger.info(
-                    "[scaffold] %d colonne raw non mappate nel clean: %s",
-                    len(unmapped),
-                    unmapped,
-                )
+            unmapped_norm = sorted(set(raw_by_norm) - clean_cols_set)
+            if unmapped_norm:
+                if _sql_uses_dynamic_columns(cfg):
+                    # UNPIVOT/COLUMNS(...) consuma le colonne per pattern: il
+                    # confronto per nome è cieco e produrrebbe un falso positivo.
+                    logger.info(
+                        "[scaffold] %d colonne raw gestite da UNPIVOT dinamico "
+                        "(copertura per nome non applicabile)",
+                        len(unmapped_norm),
+                    )
+                else:
+                    # Una colonna rinominata dall'alias (es. "Imprese Attive" →
+                    # imprese) è mappata: se il nome raw compare nella SQL, non
+                    # è "persa".
+                    sql_upper = _clean_sql_text(cfg).upper()
+                    unmapped = [
+                        raw_by_norm[n]
+                        for n in unmapped_norm
+                        if raw_by_norm[n].upper() not in sql_upper
+                    ]
+                    if unmapped:
+                        logger.info(
+                            "[scaffold] %d colonne raw non mappate nel clean: %s",
+                            len(unmapped),
+                            unmapped,
+                        )
         else:
             profile_parse_error = True
 
@@ -535,7 +575,28 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
         if raw_row_count and clean_row_count is not None and raw_row_count > 0
         else None
     )
+    # Una trasformazione può anche moltiplicare le righe (UNPIVOT, melt):
+    # `row_drop_pct` resta il delta con segno per backward compat, ma il
+    # significato leggibile è la crescita (rapporto + percentuale).
+    row_growth_pct = (
+        round((clean_row_count - raw_row_count) / raw_row_count * 100, 2)
+        if raw_row_count
+        and clean_row_count is not None
+        and raw_row_count > 0
+        and clean_row_count > raw_row_count
+        else None
+    )
+    row_ratio = (
+        round(clean_row_count / raw_row_count, 2)
+        if raw_row_count and clean_row_count is not None and raw_row_count > 0
+        else None
+    )
     col_drop_count = (raw_col_count - len(clean_cols)) if raw_col_count is not None else None
+    col_growth_count = (
+        len(clean_cols) - raw_col_count
+        if raw_col_count is not None and len(clean_cols) > raw_col_count
+        else None
+    )
 
     rules = {
         k: v
@@ -557,9 +618,12 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
             "raw_rows": raw_row_count,
             "clean_rows": clean_row_count,
             "row_drop_pct": row_drop_pct,
+            **({"row_growth_pct": row_growth_pct} if row_growth_pct is not None else {}),
+            **({"row_ratio": row_ratio} if row_ratio is not None else {}),
             "raw_cols": raw_col_count,
             "clean_cols": len(clean_cols),
             "col_drop_count": col_drop_count,
+            **({"col_growth_count": col_growth_count} if col_growth_count is not None else {}),
             **(
                 {"actual_raw_cols": actual_raw_col_count}
                 if actual_raw_col_count is not None
@@ -585,7 +649,9 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
         parts.append(f"{clean_row_count} rows")
     if clean_cols:
         parts.append(f"{len(clean_cols)} cols")
-    if row_drop_pct is not None:
+    if row_growth_pct is not None and row_ratio is not None:
+        parts.append(f"raw->clean: x{row_ratio} righe (+{row_growth_pct}%)")
+    elif row_drop_pct is not None:
         parts.append(f"drop={row_drop_pct}%")
     if merged_errors:
         parts.append(f"{len(merged_errors)} err")

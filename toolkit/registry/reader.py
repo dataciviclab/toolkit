@@ -160,7 +160,11 @@ def show_registry(
         )
 
     data = _get_section_data(reg, artifact)
-    if data is None or (isinstance(data, list) and len(data) == 0):
+    # `checks: []` è uno stato sano, non una sezione assente: mostrarlo come
+    # vuoto permette a CLI/agenti di distinguere "nessuna anomalia" da "sezione
+    # non disponibile".
+    empty_is_valid = artifact == "checks"
+    if data is None or (isinstance(data, list) and len(data) == 0 and not empty_is_valid):
         raise FileNotFoundError(f"Sezione '{artifact}' non presente nel registry di {repo}")
 
     if slug:

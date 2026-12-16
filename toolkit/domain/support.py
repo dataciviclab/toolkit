@@ -12,6 +12,7 @@ import hashlib
 import os
 import subprocess
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -258,6 +259,52 @@ def _download_to_file(url: str, target: Path) -> tuple[str, int]:
     return hasher.hexdigest(), size
 
 
+def _codelist_metadata_path(entry: dict[str, Any], root: Path) -> Path:
+    """Sidecar di freshness accanto al parquet della codelist."""
+    target = _codelist_output_path(root, str(entry["name"]))
+    return target.parent / "metadata.json"
+
+
+def _codelist_max_age(entry: dict[str, Any]) -> int | None:
+    """Valida e restituisce ``max_age_days`` (``None`` = disabilitato)."""
+    raw = entry.get("max_age_days")
+    if raw is None:
+        return None
+    try:
+        max_age = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"support codelist '{entry.get('name')}': max_age_days deve essere un intero positivo"
+        ) from exc
+    if max_age <= 0:
+        raise ValueError(f"support codelist '{entry.get('name')}': max_age_days deve essere > 0")
+    return max_age
+
+
+def _codelist_is_stale(entry: dict[str, Any], root: Path) -> bool:
+    """True se la codelist ha superato ``max_age_days`` (o non ha sidecar).
+
+    ``max_age_days`` è opt-in: senza il campo il comportamento resta
+    "riusa se esiste", backward compatible.
+    """
+    max_age = _codelist_max_age(entry)
+    if max_age is None:
+        return False
+
+    state = read_json_or_none(_codelist_metadata_path(entry, root)) or {}
+    fetched_at = state.get("fetched_at")
+    if not fetched_at:
+        return True
+    try:
+        fetched = datetime.fromisoformat(str(fetched_at).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if fetched.tzinfo is None:
+        fetched = fetched.replace(tzinfo=UTC)
+    age_days = (datetime.now(UTC) - fetched).total_seconds() / 86400
+    return age_days > max_age
+
+
 def materialize_codelist_to(entry: dict[str, Any], root: Path, *, smoke: bool = False) -> Path:
     """Fetch codelist (SDMX) e scrive il parquet canonico nel support layer."""
     from toolkit.plugins.sdmx import SdmxSource
@@ -277,6 +324,18 @@ def materialize_codelist_to(entry: dict[str, Any], root: Path, *, smoke: bool = 
     target = _codelist_output_path(root, name)
     target.parent.mkdir(parents=True, exist_ok=True)
     _write_codelist_parquet(result, target)
+    write_json_atomic(
+        _codelist_metadata_path(entry, root),
+        {
+            "name": name,
+            "codelist_id": codelist_id,
+            "agency": agency,
+            "provider": provider,
+            "origin": result.get("origin"),
+            "fetched_at": datetime.now(UTC).isoformat(),
+            "rows": len(cast(dict[str, str], result.get("codes") or {})),
+        },
+    )
     return target
 
 
@@ -394,6 +453,15 @@ def resolve_and_run_support(
         entry_dict = ensure_dict(entry)
         stype = str(entry_dict.get("type") or "dataset")
 
+        # La validazione del TTL deve avvenire anche al primo run (output
+        # mancante), non solo quando la codelist esiste già.
+        if stype == "codelist":
+            try:
+                _codelist_max_age(entry_dict)
+            except ValueError as exc:
+                logger.error("Support: %s", exc)
+                return "failed"
+
         if dry_run:
             logger.info(
                 "  [dry-run] support: %s — type=%s years=%s",
@@ -416,8 +484,23 @@ def resolve_and_run_support(
             return "failed"
 
         if payload["all_outputs_exist"] and not refresh:
-            logger.info("  reuse support %s (output presenti)", entry.name)
-            continue
+            if stype == "codelist":
+                try:
+                    stale = _codelist_is_stale(entry_dict, cfg.root)
+                except ValueError as exc:
+                    logger.error("Support: %s", exc)
+                    return "failed"
+                if stale:
+                    logger.info(
+                        "  support %s: codelist oltre max_age_days, refresh",
+                        entry.name,
+                    )
+                else:
+                    logger.info("  reuse support %s (output presenti)", entry.name)
+                    continue
+            else:
+                logger.info("  reuse support %s (output presenti)", entry.name)
+                continue
 
         if stype == "dataset":
             try:

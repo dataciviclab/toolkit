@@ -20,6 +20,22 @@ run records + parquet locali):
 | `checks` | "cosa non va" | anomalie riproducibili dal config (`warn`/`error`), vuoto = ok | ACB (triage/bootstrap) |
 | `codelists` | quali dimensioni hanno un codelist | nomi: `id` dei `support: type: codelist` + stem dei CSV legacy (contenuto non embeddato) | agenti MCP |
 
+### Semantica di `checks`
+
+Ogni voce è un'anomalia **derivata** dal config/repo, non un log di run:
+
+- `id`: soggetto (slug del dataset/mart) o nome del controllo se non ha soggetto;
+- `rule`: codice stabile della regola (es. `missing_primary_key`);
+- `status`: `warn` o `error`;
+- `detail`: cosa manca, con il dato che lo dimostra;
+- `action`: intervento suggerito.
+
+Vuoto = tutto a posto; non si scrivono righe "ok". Regole v1:
+`missing_mart`, `missing_clean_validation`, `missing_primary_key`,
+`missing_mart_validation`, `missing_notes`, `missing_description`,
+`missing_category`, `invalid_category`. I check di run (validation, staleness)
+restano nel run record, non qui.
+
 ### Semantica di `codelists`
 
 La sezione è una lista di **nomi**, non di riferimenti: non dice dove sta il

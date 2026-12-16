@@ -777,3 +777,41 @@ def test_clean_preview_mart_name(
         clean_preview(
             str(config_path), layer="mart", mart_name="mart_inesistente", year=year, limit=5
         )
+
+
+def test_review_readiness_mart_only_is_ready(tmp_path: Path) -> None:
+    """Compose mart-only: RAW/CLEAN non sono fallimenti, sono N/A."""
+    ds_dir = tmp_path / "dataset"
+    ds_dir.mkdir()
+    (ds_dir / "dataset.yml").write_text(
+        """
+root: "../out"
+schema_version: 1
+dataset:
+  name: "compose_demo"
+  source_id: "test"
+  tags: [economia]
+  category: economia
+  years: [2024]
+mart:
+  tables:
+    - name: "mart_ok"
+      sql: "sql/mart.sql"
+  required_tables: [mart_ok]
+  validate:
+    table_rules:
+      mart_ok:
+        required_columns: [id]
+        primary_key: [id]
+        min_rows: 1
+""",
+        encoding="utf-8",
+    )
+    _make_parquet(tmp_path / "out" / "data" / "mart" / "compose_demo" / "2024" / "mart_ok.parquet")
+
+    payload = review_readiness(str(ds_dir / "dataset.yml"), 2024)
+    names = {c["check"] for c in payload["checks"]}
+    assert payload["readiness"] == "ready"
+    assert payload["fail_count"] == 0
+    assert "raw_output_present" not in names
+    assert "clean_output_readable" not in names

@@ -373,3 +373,22 @@ class TestValidateConfigCLI:
         data = validate_config(str(cfg))
         assert data["ok"] is False
         assert any("non trov" in e for e in data["errors"])
+
+    def test_mart_only_does_not_warn_missing_clean_pk(self, tmp_path: Path) -> None:
+        """Un compose mart-only non ha CLEAN: il warning sulla pk clean è falso."""
+        _write_dataset(
+            tmp_path,
+            {
+                "dataset": {
+                    "name": "compose_demo",
+                    "years": [2023],
+                    "tags": ["economia"],
+                    "category": "economia",
+                },
+                "mart": {"tables": [{"name": "mart_ok", "sql": "sql/mart.sql"}]},
+                "support": [{"name": "base", "type": "file", "path": "base.csv"}],
+            },
+        )
+        result = validate_config(tmp_path)
+        assert result["ok"] is True
+        assert not any("primary_key" in warning for warning in result["warnings"])

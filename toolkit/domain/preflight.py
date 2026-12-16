@@ -29,14 +29,20 @@ def _preview_client(client_cfg: Any):
 
     from lab_connectors.http import HttpClient
 
+    from toolkit.plugins._http_utils import ProxiedHttpClient, force_proxies
+
     retries = client_cfg.get("retries")
     if retries is None:
         retries = client_cfg.get("max_retries", 2)
-    return HttpClient(
+    client = HttpClient(
         timeout=client_cfg.get("timeout") or 60,
         max_retries=retries,
         user_agent=client_cfg.get("user_agent"),
     )
+    proxies = force_proxies(bool(client_cfg.get("force_proxy")))
+    if proxies:
+        return ProxiedHttpClient(client, proxies)
+    return client
 
 
 def run_config_check(cfg, config_path: str | Path | None) -> dict[str, Any]:
@@ -328,8 +334,18 @@ def run_preflight(
 
                 from toolkit.scout.http import probe_url_headers
 
+                source_client = resolved.get("client")
+                probe_client = (
+                    _preview_client(source_client)
+                    if isinstance(source_client, dict) and source_client.get("force_proxy")
+                    else None
+                )
                 try:
-                    probe = probe_url_headers(portal)
+                    probe = (
+                        probe_url_headers(portal, client=probe_client)
+                        if probe_client is not None
+                        else probe_url_headers(portal)
+                    )
                     entry["http_status"] = probe["status_code"]
                     entry["reachable"] = probe["status_code"] < 400
                     entry["status"] = "reachable" if entry["reachable"] else "unreachable"
@@ -347,6 +363,9 @@ def run_preflight(
                     entry["reachable"] = False
                     entry["status"] = f"error: {exc}"
                     results["status"] = "failed"
+                finally:
+                    if probe_client is not None:
+                        getattr(probe_client, "close", lambda: None)()
 
             # local_file, sdmx, sparql → skipped (entry defaults preserved)
 

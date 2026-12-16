@@ -96,6 +96,12 @@ per `type: external`.
 | `retries` | `int \| null` | `null` |
 | `user_agent` | `string \| null` | `null` |
 | `headers` | `dict[string,string] \| null` | `null` |
+| `force_proxy` | `bool \| null` | `null` |
+
+Con `client.force_proxy: true` le richieste della fonte passano da subito su
+`BLOCKED_SOURCE_PROXY` (se impostata nell'ambiente), senza attendere il timeout
+diretto; utile per host irraggiungibili dall'egress CI (es. MUR/USTAT). Senza
+la variabile env il comportamento resta diretto.
 
 `raw.sources[].args` e `raw.extractor.args` devono essere sempre oggetti YAML, non liste o stringhe.
 

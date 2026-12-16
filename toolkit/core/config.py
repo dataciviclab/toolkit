@@ -614,6 +614,7 @@ class RawSourceConfig:
     retries: int | None = None
     user_agent: str | None = None
     headers: dict[str, str] | None = None
+    force_proxy: bool | None = None
     # Per-source extractor override (es. unzip_first_csv per ZIP raw)
     extractor: dict | None = None
     # Fetch incrementale append-only (stream): {key_expr, key_column, key_literal}
@@ -643,7 +644,9 @@ class RawSourceConfig:
         client = d.get("client") or {}
         if isinstance(client, dict):
             reject_unknown_keys(
-                client, {"timeout", "retries", "user_agent", "headers"}, f"{field_name}.client"
+                client,
+                {"timeout", "retries", "user_agent", "headers", "force_proxy"},
+                f"{field_name}.client",
             )
         else:
             raise ValueError(f"{field_name}.client must be a mapping")
@@ -667,6 +670,14 @@ class RawSourceConfig:
                 f"{field_name}.client.headers non è applicabile a type={stype}: "
                 "la fonte non fa richieste HTTP"
             )
+        force_proxy = None
+        if "force_proxy" in client:
+            force_proxy = parse_bool(client.get("force_proxy"), f"{field_name}.client.force_proxy")
+            if stype in {"local_file", "script"} and force_proxy:
+                raise ValueError(
+                    f"{field_name}.client.force_proxy non è applicabile a type={stype}: "
+                    "la fonte non fa richieste HTTP"
+                )
         freshness = _validate_freshness(d.get("freshness"), stype, field_name)
         year_value = d.get("year")
         if year_value is not None:
@@ -688,6 +699,7 @@ class RawSourceConfig:
             retries=client.get("retries") if isinstance(client, dict) else None,
             user_agent=client.get("user_agent") if isinstance(client, dict) else None,
             headers=client.get("headers") if isinstance(client, dict) else None,
+            force_proxy=force_proxy,
             extractor=d.get("extractor") if isinstance(d.get("extractor"), dict) else None,
             incremental=incremental,
             freshness=freshness,
@@ -720,6 +732,7 @@ class RawSourceConfig:
                 ("retries", self.retries),
                 ("user_agent", self.user_agent),
                 ("headers", self.headers),
+                ("force_proxy", self.force_proxy),
             )
             if v is not None
         }

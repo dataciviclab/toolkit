@@ -50,6 +50,49 @@ def _normalize_output_profile(output_profile: dict[str, Any] | int) -> dict[str,
     }
 
 
+def _strip_trailing_sql(sql: str) -> str:
+    """Rimuove ``;`` finali e commenti/spazi in coda, senza toccare le stringhe.
+
+    Gestisce ``SELECT ...; -- commento``, ``SELECT ...; /* commento */`` e
+    commenti su riga successiva, che altrimenti finirebbero dentro
+    ``COPY ( ... )`` con un ``;`` non valido nel corpo della query.
+    """
+    i = 0
+    n = len(sql)
+    end = 0
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if sql[i] == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                if sql[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+            end = i
+        elif ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            newline = sql.find("\n", i + 2)
+            i = n if newline == -1 else newline + 1
+        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            close = sql.find("*/", i + 2)
+            i = n if close == -1 else close + 2
+        elif ch == ";":
+            i += 1
+        elif ch.isspace():
+            i += 1
+        else:
+            i += 1
+            end = i
+    return sql[:end].rstrip()
+
+
 def _run_sql(
     input_files: list[RawInputFile],
     sql_query: str,
@@ -84,8 +127,8 @@ def _run_sql(
         read_info = read_raw_to_relation(
             con, input_files, read_cfg, read_mode, logger, bind_raw_input=bind_raw_input
         )
-        # Strip trailing semicolons: clean.sql spesso termina con ;
-        stripped = sql_query.rstrip().rstrip(";").rstrip()
+        # Strip trailing semicolons/comments: clean.sql spesso termina con ; o commenti
+        stripped = _strip_trailing_sql(sql_query)
         if sample_rows is not None:
             stripped = f"SELECT * FROM (\n{stripped}\n) AS _smoke_sample LIMIT {int(sample_rows)}"
         output_path.parent.mkdir(parents=True, exist_ok=True)

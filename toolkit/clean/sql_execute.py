@@ -12,10 +12,8 @@ from typing import Any
 
 from lab_connectors.duckdb import safe_connect
 
-from toolkit.core.constants import CLEAN_OUT_TABLE
 from toolkit.core.duckdb_read import read_raw_to_relation
 from toolkit.core.input_file import RawInputFile
-from toolkit.core.layer_profile import profile_relation
 from toolkit.core.sql_utils import sql_path
 
 _MACROS_PATH = Path(__file__).parent.parent / "sql" / "macros.sql"
@@ -52,6 +50,49 @@ def _normalize_output_profile(output_profile: dict[str, Any] | int) -> dict[str,
     }
 
 
+def _strip_trailing_sql(sql: str) -> str:
+    """Rimuove ``;`` finali e commenti/spazi in coda, senza toccare le stringhe.
+
+    Gestisce ``SELECT ...; -- commento``, ``SELECT ...; /* commento */`` e
+    commenti su riga successiva, che altrimenti finirebbero dentro
+    ``COPY ( ... )`` con un ``;`` non valido nel corpo della query.
+    """
+    i = 0
+    n = len(sql)
+    end = 0
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if sql[i] == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                if sql[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+            end = i
+        elif ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            newline = sql.find("\n", i + 2)
+            i = n if newline == -1 else newline + 1
+        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            close = sql.find("*/", i + 2)
+            i = n if close == -1 else close + 2
+        elif ch == ";":
+            i += 1
+        elif ch.isspace():
+            i += 1
+        else:
+            i += 1
+            end = i
+    return sql[:end].rstrip()
+
+
 def _run_sql(
     input_files: list[RawInputFile],
     sql_query: str,
@@ -86,18 +127,25 @@ def _run_sql(
         read_info = read_raw_to_relation(
             con, input_files, read_cfg, read_mode, logger, bind_raw_input=bind_raw_input
         )
+        # Strip trailing semicolons/comments: clean.sql spesso termina con ; o commenti
+        stripped = _strip_trailing_sql(sql_query)
         if sample_rows is not None:
-            # Strip trailing semicolons: clean.sql spesso termina con ;
-            stripped = sql_query.rstrip().rstrip(";").rstrip()
-            sql_query = f"SELECT * FROM ({stripped}) AS _smoke_sample LIMIT {int(sample_rows)}"
-        con.execute(f"CREATE TABLE {CLEAN_OUT_TABLE} AS {sql_query}")
-        output_profile = profile_relation(con, CLEAN_OUT_TABLE)
+            stripped = f"SELECT * FROM (\n{stripped}\n) AS _smoke_sample LIMIT {int(sample_rows)}"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         # Scrittura atomica: se il run viene interrotto non deve restare un
         # parquet troncato al posto di quello buono (visto su anac_cross).
         tmp_path = output_path.with_name(f".{output_path.name}.tmp")
-        con.execute(
-            f"COPY {CLEAN_OUT_TABLE} TO '{sql_path(tmp_path)}' (FORMAT PARQUET, COMPRESSION ZSTD);"
+        # Export in streaming: evitiamo di materializzare CLEAN_OUT in memoria.
+        # Il profilo (righe + schema) viene letto dal parquet appena scritto.
+        tmp_sql = sql_path(tmp_path)
+        con.execute(f"COPY (\n{stripped}\n) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD);")
+        described = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{tmp_sql}')").fetchall()
+        row_count = int(
+            con.execute(f"SELECT COUNT(*) FROM read_parquet('{tmp_sql}')").fetchone()[0]
         )
+        output_profile = {
+            "row_count": row_count,
+            "columns": [{"name": row[0], "type": row[1]} for row in described],
+        }
         tmp_path.replace(output_path)
         return read_info.source, read_info.params_used, output_profile

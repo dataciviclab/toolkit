@@ -2,7 +2,7 @@
 
 Contratto architetturale (README): core = infrastruttura pura al fondo;
 sopra stanno domain (orchestration), raw/clean/mart (layer pipeline),
-plugins, scout, scaffold, cli, mcp. Un import core→superiore è
+plugins, scout, scaffold, cli. Un import core→superiore è
 un'inversione — storicamente nascosta da import function-local
 (6 inversioni rimosse in PR #504).
 
@@ -28,7 +28,6 @@ _UPPER = (
     "toolkit.scaffold",
     "toolkit.plugins",
     "toolkit.cli",
-    "toolkit.mcp",
 )
 
 

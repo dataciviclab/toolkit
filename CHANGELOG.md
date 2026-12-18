@@ -1,8 +1,8 @@
 ## [Unreleased]
 
-### Deprecated
+### Removed
 
-- **Server MCP `toolkit`**: deprecato il 2026-12-05, rimozione prevista il 2026-12-19. Le capacità restano nella CLI (`toolkit inspect config`, `inspect runs`, `contract`, `registry`, `scout`, `preview`); discovery org-wide e dati pubblicati passano a dcl-mcp (`find`, `gcs_query`). Istruzioni del server e README lo dichiarano; il codice resta invariato fino alla rimozione.
+- **Server MCP `toolkit`**: rimosso `toolkit/mcp/` (`server.py`, `*_ops.py`, `cli_adapter.py`, `response.py`, `path_safety.py`, `types.py`, `errors.py`, README), i test `test_mcp_*` e l'extra `mcp` (`lab-connectors[mcp]`) dalle dipendenze. Era deprecato dal 2026-12-05 (sunset 2026-12-19). Le capacità restano nella CLI (`toolkit inspect config`, `inspect runs`, `contract`, `registry`, `scout`, `preview`); discovery org-wide e dati pubblicati passano a dcl-mcp (`find`, `gcs_query`).
 
 ### Added
 

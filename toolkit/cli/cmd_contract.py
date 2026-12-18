@@ -1,7 +1,6 @@
 """toolkit contract — interroga i contratti di pipeline.
 
 Leggibile per umani, machine-readable con --json.
-Speculare al tool MCP toolkit_contract.
 """
 
 from __future__ import annotations

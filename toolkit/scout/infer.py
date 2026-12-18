@@ -1,7 +1,7 @@
 """Backward-compat shim — il codice è ora in ``lab_connectors.discovery.infer``.
 
 Questo modulo re-exporta tutto da LC per mantenere compatibilità con i
-consumer esistenti (SO, test, MCP). Il codice sorgente vive in LC.
+consumer esistenti (SO, test, CLI). Il codice sorgente vive in LC.
 """
 
 from __future__ import annotations

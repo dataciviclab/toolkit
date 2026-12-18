@@ -3,8 +3,6 @@
 Legge i registry.json committati nei repo (schema v2, con compatibilità v1):
 sezioni datasets, marts, checks, codelists. Cross-repo, senza riprogettare
 la discovery.
-
-Speculare al tool MCP toolkit_pipeline (registry_list/registry_show).
 """
 
 from __future__ import annotations

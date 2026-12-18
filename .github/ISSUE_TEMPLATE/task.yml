@@ -1,5 +1,5 @@
 name: Task — attività sul toolkit
-description: Attività operativa sul motore pipeline, plugin, CLI o MCP server.
+description: Attività operativa sul motore pipeline, plugin o CLI.
 title: "[Task] "
 labels: ["task"]
 body:
@@ -37,7 +37,6 @@ body:
         - Pipeline (core / raw / clean / mart)
         - Plugin sorgente
         - CLI
-        - Server MCP
         - Profiler
         - Config / validazione
         - Docs

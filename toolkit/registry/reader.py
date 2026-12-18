@@ -7,7 +7,7 @@ il file unico ``{repo}/registry/registry.json`` (schema v2): sezioni
 Utilizza ``lab_connectors.registry`` per il parsing tipizzato dei registry
 (v1 e v2) e per la derivazione delle location.
 
-Esposizione all'agente (CLI e MCP) via ``registry list`` /
+Esposizione all'agente via CLI ``registry list`` /
 ``registry show <repo> <section>``. La sezione v1 ``signals`` resta leggibile
 come vista sintetizzata (``last_run`` + ``checks``) per non rompere gli agenti
 che la chiamano; ``entities`` è stata rimossa dal contratto.
@@ -182,7 +182,7 @@ def _resolve_repo_dir(repo: str, workspace: Path) -> Path | None:
 
     Dopo la riorganizzazione del workspace i repo dati vivono in
     ``{dominio}/{repo}`` (es. ``pubblica-amministrazione/open-siope``): il
-    nome del repo è la chiave pubblica (MCP/CLI), il path no.
+    nome del repo è la chiave pubblica (CLI), il path no.
     """
     direct = workspace / repo
     if (direct / "registry" / "registry.json").is_file():
@@ -198,7 +198,7 @@ def _resolve_repo_dir(repo: str, workspace: Path) -> Path | None:
 def _synthetic_signals(reg: Registry) -> list[dict[str, Any]]:
     """Vista ``signals`` v1 sintetizzata da ``datasets[].last_run`` + ``checks``.
 
-    Serve solo alla superficie CLI/MCP: il file non ha più la sezione. Un
+    Serve solo alla superficie CLI: il file non ha più la sezione. Un
     dataset senza check è ``ok``; il ``run`` riporta l'ultima esecuzione.
     """
     checks = {c.get("id"): c for c in (reg.checks or []) if isinstance(c, dict)}

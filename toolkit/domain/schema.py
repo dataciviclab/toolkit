@@ -1,7 +1,6 @@
 """Schema di un layer raw/clean/mart — implementazione condivisa.
 
-Sia CLI che MCP la chiamano.
-MCP wrappa le eccezioni in ToolkitClientError.
+Usata dalla CLI.
 """
 
 from __future__ import annotations

@@ -18,7 +18,7 @@ run records + parquet locali):
 | `datasets` | "cosa esiste e com'è fatto" | slug, columns (role/semantic_type), period, **partitions** (partizione → righe clean), **last_run**, mart_refs | ACB → dcl-mcp, data-explorer, resolver, dashboards |
 | `marts` | "cosa esiste a livello analitico" | tabelle, **layout** (flat/year/glob), year, **primary_key** | dcl-mcp, data-explorer, `support external` |
 | `checks` | "cosa non va" | anomalie riproducibili dal config (`warn`/`error`), vuoto = ok | ACB (triage/bootstrap) |
-| `codelists` | quali dimensioni hanno un codelist | nomi: `id` dei `support: type: codelist` + stem dei CSV legacy (contenuto non embeddato) | agenti MCP |
+| `codelists` | quali dimensioni hanno un codelist | nomi: `id` dei `support: type: codelist` + stem dei CSV legacy (contenuto non embeddato) | CLI / agenti (dcl-mcp) |
 
 ### Semantica di `checks`
 

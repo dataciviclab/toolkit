@@ -128,7 +128,7 @@ def test_contracts_macros_auto_generated() -> None:
 
 
 def test_contracts_json_serializable() -> None:
-    """CONTRACTS deve essere serializzabile in JSON per MCP/CLI --json."""
+    """CONTRACTS deve essere serializzabile in JSON per CLI --json."""
     from toolkit.contracts.pipeline import CONTRACTS
 
     dumped = json.dumps(CONTRACTS, ensure_ascii=False, default=str)

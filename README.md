@@ -120,6 +120,10 @@ dati pubblicati restano sul server `dataciviclab`
 
 Per discovery org-wide con query naturali usa `dataciviclab find`.
 
+Nota: il vecchio server MCP esponeva anche query SPARQL ad-hoc. Non hanno un
+equivalente CLI: per una query puntuale usa `curl`/Python sull'endpoint,
+oppure il plugin sorgente `sparql` nella pipeline (`dataset.yml`).
+
 ## FAQ — problemi comuni
 
 | Problema | Soluzione |

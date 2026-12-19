@@ -26,7 +26,7 @@ e dipende solo dai livelli sottostanti.
 | `raw/` | Fetch + salva raw | `core` + `plugins` |
 | `clean/` | Trasforma raw → parquet pulito | `core` + `profile` |
 | `mart/` | Aggrega clean → mart | `core` |
-| `cli/`, `mcp/` | Entry point | Tutti i layer |
+| `cli/` | Entry point | Tutti i layer |
 
 **Regola**: un modulo in un layer deve importare solo dai layer da cui dipende
 (secondo la tabella). Se ti trovi a importare da `clean/` in `profile/` o da
@@ -46,7 +46,7 @@ Qui non stanno:
 pip install -e .[dev]
 ```
 
-Dipende da `lab-connectors` per HTTP client, GCS e MCP core:
+Dipende da `lab-connectors` per HTTP client e GCS:
 
 ```bash
 pip install -e ../lab-connectors
@@ -113,7 +113,7 @@ Apri una issue in `toolkit` se il lavoro riguarda:
 
 - bug nella pipeline o in un plugin sorgente
 - nuova funzionalità del motore (es. nuovo tipo di plugin)
-- miglioramento della CLI o del MCP server
+- miglioramento della CLI
 - cambio di contratto in `dataset.yml` che impatta i consumer
 - performance o affidabilità
 

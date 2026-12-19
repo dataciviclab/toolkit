@@ -1,4 +1,4 @@
-"""Test contratto per CatalogResolver (condiviso CLI+MCP).
+"""Test contratto per CatalogResolver (condiviso per la CLI).
 
 Protegge:
 - Risoluzione slug → path parquet su GCS

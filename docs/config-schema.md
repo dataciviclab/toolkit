@@ -132,6 +132,36 @@ Valori `purpose`: `archive_select`, `multi_source_union`, `split_parts_join`,
 `chunked_download`, `other`. Su tipi diversi da `script` questi campi sono
 rifiutati.
 
+### Provenienza `script`: dettagli runtime e manifest
+
+Per ogni sorgente `script` il RAW metadata (`raw/<dataset>/<year>/metadata.json`)
+registra in `source_provenance.<source_name>` i dettagli di esecuzione:
+`command`, `cwd`, `output`, `returncode`, `duration_seconds`, `timeout_seconds`,
+`script_files` (hash degli eventuali file di codice dichiarati) e `manifest`.
+
+Il subprocess riceve la variabile `TOOLKIT_SCRIPT_MANIFEST=<path>`: se lo
+script scrive lì un JSON valido, il toolkit lo valida e lo include nel
+metadata; se non lo scrive il run funziona come prima (`manifest.status:
+absent`). Campi ammessi:
+
+```json
+{
+  "inputs": [{"url": "https://...", "file": "...", "bytes": 0, "sha256": "...", "rows": 0}],
+  "output_rows": 0,
+  "transformations": [{"op": "select_entries", "detail": "..."}],
+  "source_files": ["preprocess.py"],
+  "warnings": []
+}
+```
+
+Gli URL `inputs[].url` dichiarati nel manifest entrano in `source_urls` del
+run record (usati da `inspect provenance`). `source_files` sono path relativi
+alla directory del candidate, confinati sotto di essa e hashati (`sha256`).
+Manifest malformato, chiavi ignote o file fuori dalla directory → errore
+esplicito del fetch. Chiavi ammesse: `inputs` (voci con sole chiavi
+`url`/`file`/`bytes`/`sha256`/`rows`), `output_rows`, `transformations`,
+`source_files`, `warnings`.
+
 ### Fetch incrementale (`raw.sources[].incremental`)
 
 Per le fonti **append-only** (stream: voti, atti, interventi) il toolkit può

@@ -10,6 +10,8 @@ Verifica che _fetch_script:
 7. Richieda TOOLKIT_ALLOW_SCRIPT_SOURCE=1
 """
 
+import json
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -18,6 +20,7 @@ import pytest
 
 from toolkit.core.config import RawSourceConfig
 from toolkit.core.exceptions import DownloadError
+from toolkit.core.source_types import fetch_payload_detailed
 from toolkit.raw._fetch_utils import _fetch_payload, _format_args
 
 pytestmark = pytest.mark.contract
@@ -437,3 +440,161 @@ def test_script_non_utf8_stderr_non_blocca(script_dir: Path, capfd):
     err = capfd.readouterr().err
     assert "prima" in err
     assert "dopo" in err
+
+
+# ---------------------------------------------------------------------------
+# Provenienza: dettagli runtime + manifest opzionale
+# ---------------------------------------------------------------------------
+
+
+def test_script_detailed_without_manifest(script_dir: Path):
+    """Senza manifest il fetch funziona; il manifest risulta assente."""
+    output_file = script_dir / "out.csv"
+    script = _make_script(
+        script_dir,
+        output_file,
+        f'echo "a,b" > {output_file}',
+    )
+    payload, origin, details = fetch_payload_detailed(
+        "script",
+        {},
+        {"command": f"bash {script}", "output": "out.csv"},
+        base_dir=script_dir,
+    )
+    assert payload == b"a,b\n"
+    assert origin == "out.csv"
+    assert details["returncode"] == 0
+    assert details["output"] == "out.csv"
+    assert details["timeout_seconds"] == 600
+    assert details["duration_seconds"] >= 0
+    assert details["manifest"] == {"status": "absent"}
+    assert details["script_files"] == []
+
+
+def test_script_detailed_reads_and_validates_manifest(script_dir: Path):
+    """Il manifest scritto da TOOLKIT_SCRIPT_MANIFEST viene validato e hashato."""
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    manifest = {
+        "inputs": [{"url": "https://example.test/data.zip", "rows": 2}],
+        "output_rows": 2,
+        "transformations": [{"op": "select_entries", "detail": "scrutini"}],
+        "source_files": ["gen.sh"],
+        "warnings": ["prova"],
+    }
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        f"{json.dumps(manifest)}\n"
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    payload, _origin, details = fetch_payload_detailed(
+        "script",
+        {},
+        {"command": f"bash {script}", "output": "out.csv"},
+        base_dir=script_dir,
+    )
+    assert payload == b"a,b\n"
+    assert details["manifest"]["status"] == "ok"
+    assert details["manifest"]["inputs"] == manifest["inputs"]
+    assert details["manifest"]["output_rows"] == 2
+    assert details["manifest"]["transformations"] == manifest["transformations"]
+    assert details["manifest"]["warnings"] == ["prova"]
+    assert details["script_files"][0]["file"] == "gen.sh"
+    assert len(details["script_files"][0]["sha256"]) == 64
+
+
+def test_script_detailed_rejects_malformed_manifest(script_dir: Path):
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        'echo "{not json" > "$TOOLKIT_SCRIPT_MANIFEST"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    with pytest.raises(DownloadError, match="Invalid script manifest"):
+        fetch_payload_detailed(
+            "script",
+            {},
+            {"command": f"bash {script}", "output": "out.csv"},
+            base_dir=script_dir,
+        )
+
+
+def test_script_detailed_rejects_manifest_source_file_outside_root(script_dir: Path):
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        '{"source_files": ["../escape.py"]}\n'
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    with pytest.raises(DownloadError, match="outside candidate base directory"):
+        fetch_payload_detailed(
+            "script",
+            {},
+            {"command": f"bash {script}", "output": "out.csv"},
+            base_dir=script_dir,
+        )
+
+
+def test_run_raw_records_script_provenance_and_manifest_urls(script_dir: Path, tmp_path: Path):
+    """Il run RAW salva source_provenance e propaga gli URL del manifest."""
+    from toolkit.raw import run as raw_run
+
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        '{"inputs": [{"url": "https://example.test/data.csv"}], "output_rows": 1, '
+        '"source_files": ["gen.sh"]}\n'
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    cfg = {
+        "output_policy": "overwrite",
+        "sources": [
+            {
+                "name": "src",
+                "type": "script",
+                "primary": True,
+                "args": {
+                    "command": f"bash {script}",
+                    "output": "out.csv",
+                    "filename": "out.csv",
+                },
+            }
+        ],
+    }
+    root = tmp_path / "root"
+    result = raw_run.run_raw(
+        "ds",
+        2024,
+        str(root),
+        cfg,
+        logging.getLogger("t"),
+        base_dir=script_dir,
+    )
+    assert result["source_urls"] == ["https://example.test/data.csv"]
+
+    meta = json.loads(
+        (root / "data" / "raw" / "ds" / "2024" / "metadata.json").read_text(encoding="utf-8")
+    )
+    provenance = meta["source_provenance"]["src"]
+    assert provenance["returncode"] == 0
+    assert provenance["manifest"]["status"] == "ok"
+    assert provenance["script_files"][0]["file"] == "gen.sh"
+    assert provenance["command"].endswith(str(script))

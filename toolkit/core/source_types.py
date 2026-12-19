@@ -15,10 +15,14 @@ Niente più drift tra runtime e contratto.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,6 +32,7 @@ from typing import Any
 from toolkit.core.exceptions import DownloadError
 
 _FETCH = Callable[..., tuple[bytes, str]]
+_FETCH_DETAIL = Callable[..., tuple[bytes, str, dict[str, Any]]]
 _FACTORY = Callable[[type], Callable[..., Any]]
 
 
@@ -43,6 +48,8 @@ class SourceTypeSpec:
         class_name: Classe del plugin nel modulo.
         factory: Wrapper ``cls -> factory(**client)`` per la registry.
         fetch: Adapter ``(stype, client, formatted_args) -> (bytes, origin)``.
+        fetch_detail: Adapter opzionale che aggiunge dettagli di provenienza:
+            ``(stype, client, formatted_args) -> (bytes, origin, details)``.
         ext_mode: Come derivare l'estensione output:
             ``fixed`` (usa ``fixed_ext``), ``from_url``, ``from_path``,
             ``from_origin`` (fallback ``.bin`` se origin assente).
@@ -60,6 +67,7 @@ class SourceTypeSpec:
     class_name: str | None = None
     factory: _FACTORY | None = None
     fetch: _FETCH | None = None
+    fetch_detail: _FETCH_DETAIL | None = None
     ext_mode: str = "fixed"
     fixed_ext: str = ".bin"
     probe: bool = False
@@ -243,21 +251,118 @@ def _fetch_local_file(stype: str, client: dict, formatted_args: dict) -> tuple[b
     return payload, formatted_args["path"]
 
 
-def _fetch_script(stype: str, client: dict, formatted_args: dict) -> tuple[bytes, str]:
-    """Execute a script command and read its output as the raw data.
+_SCRIPT_MANIFEST_TOP_KEYS = frozenset(
+    {"inputs", "output_rows", "transformations", "source_files", "warnings"}
+)
+_SCRIPT_MANIFEST_INPUT_KEYS = frozenset({"url", "file", "bytes", "sha256", "rows"})
 
-    The script is run in a subprocess inside the candidate root directory.
-    ``{year}`` placeholders in ``command`` and ``output`` are resolved
-    before execution.
 
-    Expected config::
+def _parse_script_manifest(
+    manifest_path: Path, candidate_root: Path
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Legge e valida il JSON scritto in ``TOOLKIT_SCRIPT_MANIFEST``.
 
-        raw:
-          sources:
-            - type: script
-              args:
-                command: "python preprocess.py raw_{year}.csv"
-                output: "raw_{year}.csv"
+    Assente = opt-in non usato (``{"status": "absent"}``). Malformato o con
+    campi non validi = ``DownloadError``: nessun metadata parziale/inaffidabile.
+    """
+    if not manifest_path.exists():
+        return {"status": "absent"}, []
+
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DownloadError(f"Invalid script manifest: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise DownloadError("Invalid script manifest: expected a JSON object")
+
+    unknown = sorted(set(raw) - _SCRIPT_MANIFEST_TOP_KEYS)
+    if unknown:
+        raise DownloadError(
+            f"Invalid script manifest: unknown key(s) {unknown}; "
+            f"allowed keys: {sorted(_SCRIPT_MANIFEST_TOP_KEYS)}"
+        )
+
+    inputs = raw.get("inputs", [])
+    if not isinstance(inputs, list):
+        raise DownloadError("Invalid script manifest: 'inputs' must be a list")
+    normalized_inputs: list[dict[str, Any]] = []
+    for idx, item in enumerate(inputs):
+        if not isinstance(item, dict):
+            raise DownloadError(f"Invalid script manifest: inputs[{idx}] must be an object")
+        unknown_input = sorted(set(item) - _SCRIPT_MANIFEST_INPUT_KEYS)
+        if unknown_input:
+            raise DownloadError(
+                f"Invalid script manifest: inputs[{idx}] unknown key(s) {unknown_input}; "
+                f"allowed keys: {sorted(_SCRIPT_MANIFEST_INPUT_KEYS)}"
+            )
+        for key in ("url", "file", "sha256"):
+            if key in item and (not isinstance(item[key], str) or not item[key].strip()):
+                raise DownloadError(
+                    f"Invalid script manifest: inputs[{idx}].{key} must be a non-empty string"
+                )
+        for key in ("bytes", "rows"):
+            if key in item and (
+                isinstance(item[key], bool) or not isinstance(item[key], int) or item[key] < 0
+            ):
+                raise DownloadError(
+                    f"Invalid script manifest: inputs[{idx}].{key} must be a non-negative integer"
+                )
+        normalized_inputs.append(item)
+
+    output_rows = raw.get("output_rows")
+    if output_rows is not None and (
+        isinstance(output_rows, bool) or not isinstance(output_rows, int) or output_rows < 0
+    ):
+        raise DownloadError("Invalid script manifest: 'output_rows' must be a non-negative integer")
+
+    transformations = raw.get("transformations", [])
+    if not isinstance(transformations, list) or not all(
+        isinstance(item, dict) for item in transformations
+    ):
+        raise DownloadError("Invalid script manifest: 'transformations' must be a list of objects")
+
+    warnings = raw.get("warnings", [])
+    if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
+        raise DownloadError("Invalid script manifest: 'warnings' must be a list of strings")
+
+    source_files_raw = raw.get("source_files", [])
+    if not isinstance(source_files_raw, list) or not all(
+        isinstance(item, str) and item.strip() for item in source_files_raw
+    ):
+        raise DownloadError("Invalid script manifest: 'source_files' must be a list of paths")
+
+    root_resolved = candidate_root.resolve()
+    hashed_files: list[dict[str, str]] = []
+    for rel in source_files_raw:
+        src = (candidate_root / rel).resolve()
+        try:
+            src.relative_to(root_resolved)
+        except ValueError:
+            raise DownloadError(
+                f"Script manifest source file is outside candidate base directory: {rel}"
+            ) from None
+        if not src.is_file():
+            raise DownloadError(f"Script manifest source file not found: {rel}")
+        hashed_files.append({"file": rel, "sha256": hashlib.sha256(src.read_bytes()).hexdigest()})
+
+    manifest = {
+        "status": "ok",
+        "inputs": normalized_inputs,
+        "output_rows": output_rows,
+        "transformations": transformations,
+        "warnings": warnings,
+    }
+    return manifest, hashed_files
+
+
+def _fetch_script_detailed(
+    stype: str, client: dict, formatted_args: dict
+) -> tuple[bytes, str, dict[str, Any]]:
+    """Esegue lo script e raccoglie i dettagli di provenienza del RAW.
+
+    Vedi ``_fetch_script`` per il contratto; qui in più si misurano durata e
+    timeout, si espone ``TOOLKIT_SCRIPT_MANIFEST`` al subprocess e si legge il
+    manifest opzionale (input esterni, righe, trasformazioni, file di codice).
     """
     # Security guard: script source disabled by default
     if os.environ.get("TOOLKIT_ALLOW_SCRIPT_SOURCE") != "1":
@@ -288,46 +393,85 @@ def _fetch_script(stype: str, client: dict, formatted_args: dict) -> tuple[bytes
     # lungo (es. senato-votazioni, 78 min) era un buco nero nel log. Le ultime
     # righe restano in un buffer per l'errore, se il comando fallisce.
     timeout = (client or {}).get("timeout", 600)
-    proc = subprocess.Popen(
-        command,
-        shell=True,
-        cwd=candidate_root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        bufsize=1,
-    )
-    tail: deque[str] = deque(maxlen=50)
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="toolkit-script-") as tmp_dir:
+        manifest_path = Path(tmp_dir) / "manifest.json"
+        env = os.environ.copy()
+        env["TOOLKIT_SCRIPT_MANIFEST"] = str(manifest_path)
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=candidate_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            bufsize=1,
+            env=env,
+        )
+        tail: deque[str] = deque(maxlen=50)
 
-    def _tee_output() -> None:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            line = line.rstrip("\n")
-            if line:
-                tail.append(line)
-                print(f"[script] {line}", file=sys.stderr, flush=True)
+        def _tee_output() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.rstrip("\n")
+                if line:
+                    tail.append(line)
+                    print(f"[script] {line}", file=sys.stderr, flush=True)
 
-    reader = threading.Thread(target=_tee_output, daemon=True)
-    reader.start()
-    try:
-        returncode = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-        raise
-    finally:
-        reader.join(timeout=5)
+        reader = threading.Thread(target=_tee_output, daemon=True)
+        reader.start()
+        try:
+            returncode = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            reader.join(timeout=5)
 
-    if returncode != 0:
-        preview = "\n".join(tail)[-500:] or "(no output)"
-        raise DownloadError(f"Script failed (exit {returncode}): {preview}")
+        duration = round(time.monotonic() - started, 3)
+        if returncode != 0:
+            preview = "\n".join(tail)[-500:] or "(no output)"
+            raise DownloadError(f"Script failed (exit {returncode}): {preview}")
 
-    if not output_abs.exists():
-        raise DownloadError(f"Script did not produce expected output file: {output_abs}")
+        if not output_abs.exists():
+            raise DownloadError(f"Script did not produce expected output file: {output_abs}")
 
-    payload = output_abs.read_bytes()
-    return payload, str(output_path)
+        payload = output_abs.read_bytes()
+        manifest, script_files = _parse_script_manifest(manifest_path, candidate_root)
+
+    details = {
+        "command": command,
+        "cwd": str(candidate_root),
+        "output": str(output_path),
+        "returncode": returncode,
+        "duration_seconds": duration,
+        "timeout_seconds": timeout,
+        "script_files": script_files,
+        "manifest": manifest,
+    }
+    return payload, str(output_path), details
+
+
+def _fetch_script(stype: str, client: dict, formatted_args: dict) -> tuple[bytes, str]:
+    """Execute a script command and read its output as the raw data.
+
+    The script is run in a subprocess inside the candidate root directory.
+    ``{year}`` placeholders in ``command`` and ``output`` are resolved
+    before execution.
+
+    Expected config::
+
+        raw:
+          sources:
+            - type: script
+              args:
+                command: "python preprocess.py raw_{year}.csv"
+                output: "raw_{year}.csv"
+    """
+    payload, origin, _details = _fetch_script_detailed(stype, client, formatted_args)
+    return payload, origin
 
 
 # ---------------------------------------------------------------------------
@@ -533,6 +677,7 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
                 "upstream_url": "URL sorgente per il drift del source catalog (opzionale, metadata)",
             },
             fetch=_fetch_script,
+            fetch_detail=_fetch_script_detailed,
             ext_mode="from_origin",
             note=(
                 "Sicurezza: richiede TOOLKIT_ALLOW_SCRIPT_SOURCE=1. Il subprocess "
@@ -590,3 +735,26 @@ def fetch_payload(
         known = ", ".join(source_type_names())
         raise ValueError(f"Unknown raw source type: {stype!r}. Known types: {known}")
     return spec.fetch(stype, client, formatted_args)
+
+
+def fetch_payload_detailed(
+    stype: str,
+    client: dict,
+    formatted_args: dict,
+    base_dir: Path | None = None,
+) -> tuple[bytes, str, dict[str, Any]]:
+    """Dispatch fetch con dettagli di provenienza opzionali.
+
+    Per i tipi senza ``fetch_detail`` nel catalogo i dettagli sono ``{}``:
+    il contratto dei fetch adapter esistenti resta a 2 valori.
+    """
+    if base_dir is not None:
+        formatted_args = {**formatted_args, "_base_dir": str(base_dir)}
+    spec = SOURCE_TYPES.get(stype)
+    if spec is None or spec.fetch is None:
+        known = ", ".join(source_type_names())
+        raise ValueError(f"Unknown raw source type: {stype!r}. Known types: {known}")
+    if spec.fetch_detail is not None:
+        return spec.fetch_detail(stype, client, formatted_args)
+    payload, origin = spec.fetch(stype, client, formatted_args)
+    return payload, origin, {}

@@ -731,11 +731,6 @@ class RawSourceConfig:
             _validate_incremental(raw_incremental, args, field_name)
             incremental = raw_incremental
         stype = str(d.get("type", "http_file"))
-        purpose = d.get("purpose")
-        reason = d.get("reason")
-        if stype == "script":
-            _validate_script_args(args, field_name)
-        _validate_script_meta(purpose, reason, field_name, stype)
         if stype in {"local_file", "script"} and client.get("headers"):
             raise ValueError(
                 f"{field_name}.client.headers non è applicabile a type={stype}: "
@@ -749,6 +744,11 @@ class RawSourceConfig:
                     f"(ricevuto type={stype})"
                 )
             force_proxy = parse_bool(client.get("force_proxy"), f"{field_name}.client.force_proxy")
+        purpose = d.get("purpose")
+        reason = d.get("reason")
+        if stype == "script":
+            _validate_script_args(args, field_name)
+        _validate_script_meta(purpose, reason, field_name, stype)
         freshness = _validate_freshness(d.get("freshness"), stype, field_name)
         year_value = d.get("year")
         if year_value is not None:

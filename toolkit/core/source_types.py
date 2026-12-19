@@ -536,7 +536,8 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
             ext_mode="from_origin",
             note=(
                 "Sicurezza: richiede TOOLKIT_ALLOW_SCRIPT_SOURCE=1. Il subprocess "
-                "gira nel root del candidate; l'output e' confinato sotto base_dir."
+                "gira nel root del candidate; l'output e' confinato sotto base_dir. "
+                "Dichiarare raw.sources[].purpose (obbligatorio in v1) e reason."
             ),
         ),
     )

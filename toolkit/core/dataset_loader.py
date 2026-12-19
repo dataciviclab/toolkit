@@ -141,6 +141,23 @@ def validate_config(path: str | Path) -> dict[str, Any]:
     if sources and not manifest.get("source_id"):
         warnings.append("'dataset.source_id' non impostato (utile per catalogazione)")
 
+    from toolkit.core.config import SCRIPT_PURPOSES
+
+    for i, src in enumerate(sources or []):
+        if not isinstance(src, dict) or src.get("type") != "script":
+            continue
+        purpose = src.get("purpose")
+        if not purpose:
+            warnings.append(
+                f"raw.sources[{i}].purpose mancante per type=script "
+                f"(dichiarare lo scopo tra: {', '.join(sorted(SCRIPT_PURPOSES))})"
+            )
+        elif not isinstance(purpose, str) or purpose not in SCRIPT_PURPOSES:
+            errors.append(
+                f"raw.sources[{i}].purpose non valido: {purpose!r}; "
+                f"valori ammessi: {', '.join(sorted(SCRIPT_PURPOSES))}"
+            )
+
     if not manifest.get("tags"):
         warnings.append(
             "'dataset.tags' non impostato (standard candidate: lista kebab-case descrittiva)"

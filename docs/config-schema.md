@@ -120,6 +120,18 @@ Chiavi sconosciute, valori vuoti/non stringa o `command`/`output` mancanti sono
 un errore esplicito. Il tipo resta disabilitato di default
 (`TOOLKIT_ALLOW_SCRIPT_SOURCE=1`).
 
+Per `type: script` sono ammessi anche due campi top-level sulla sorgente:
+
+| Campo | Tipo | Default | Note |
+|---|---|---|---|
+| `purpose` | enum | `null` | scopo dichiarato; in v0 opzionale (`validate config` avvisa se manca) |
+| `reason` | `string` | `null` | motivo breve in testo libero (es. perché non basta un tipo nativo) |
+
+Valori `purpose`: `archive_select`, `multi_source_union`, `split_parts_join`,
+`multi_url`, `api_harvest`, `url_discovery`, `format_parse`, `web_flow`,
+`chunked_download`, `other`. Su tipi diversi da `script` questi campi sono
+rifiutati.
+
 ### Fetch incrementale (`raw.sources[].incremental`)
 
 Per le fonti **append-only** (stream: voti, atti, interventi) il toolkit può

@@ -325,6 +325,69 @@ class TestValidateConfig:
         assert result["ok"] is False
         assert any("YAML" in e for e in result["errors"])
 
+    def test_warns_missing_script_purpose(self, tmp_path: Path) -> None:
+        """v0: script senza purpose carica ma validate config avvisa."""
+        _write_dataset(
+            tmp_path,
+            {
+                "dataset": {"name": "test", "years": [2023]},
+                "raw": {
+                    "sources": [
+                        {
+                            "name": "src1",
+                            "type": "script",
+                            "args": {"command": "echo ok", "output": "out.csv"},
+                        }
+                    ]
+                },
+            },
+        )
+        result = validate_config(tmp_path)
+        assert result["ok"] is True
+        assert any("raw.sources[0].purpose mancante" in w for w in result["warnings"])
+
+    def test_no_warn_when_script_purpose_declared(self, tmp_path: Path) -> None:
+        _write_dataset(
+            tmp_path,
+            {
+                "dataset": {"name": "test", "years": [2023]},
+                "raw": {
+                    "sources": [
+                        {
+                            "name": "src1",
+                            "type": "script",
+                            "purpose": "api_harvest",
+                            "args": {"command": "echo ok", "output": "out.csv"},
+                        }
+                    ]
+                },
+            },
+        )
+        result = validate_config(tmp_path)
+        assert result["ok"] is True
+        assert not any("purpose" in w for w in result["warnings"])
+
+    def test_invalid_script_purpose_is_error(self, tmp_path: Path) -> None:
+        _write_dataset(
+            tmp_path,
+            {
+                "dataset": {"name": "test", "years": [2023]},
+                "raw": {
+                    "sources": [
+                        {
+                            "name": "src1",
+                            "type": "script",
+                            "purpose": "non_valido",
+                            "args": {"command": "echo ok", "output": "out.csv"},
+                        }
+                    ]
+                },
+            },
+        )
+        result = validate_config(tmp_path)
+        assert result["ok"] is False
+        assert any("raw.sources[0].purpose non valido" in e for e in result["errors"])
+
 
 class TestValidateConfigCLI:
     """Contract CLI: toolkit validate config."""

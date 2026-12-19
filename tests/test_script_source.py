@@ -122,6 +122,68 @@ def test_script_args_must_be_mapping():
         )
 
 
+def test_script_purpose_and_reason_roundtrip():
+    """purpose (enum) e reason sono preservati nel dataclass e in to_dict."""
+    src = RawSourceConfig.from_dict(
+        {
+            "name": "s",
+            "type": "script",
+            "purpose": "multi_source_union",
+            "reason": "38 ZIP Camera+Senato in un CSV unico",
+            "args": {"command": "echo ok", "output": "out.csv"},
+        }
+    )
+    assert src.purpose == "multi_source_union"
+    assert src.reason == "38 ZIP Camera+Senato in un CSV unico"
+    dumped = src.to_dict()
+    assert dumped["purpose"] == "multi_source_union"
+    assert dumped["reason"] == "38 ZIP Camera+Senato in un CSV unico"
+
+
+def test_script_purpose_rejects_unknown_value():
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.purpose must be one of"):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "script",
+                "purpose": "scaricare",
+                "args": {"command": "echo ok", "output": "out.csv"},
+            },
+            field_name="raw.sources[0]",
+        )
+
+
+@pytest.mark.parametrize("reason", ["", "   ", 42])
+def test_script_reason_must_be_non_empty_string(reason):
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.reason must be a non-empty"):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "script",
+                "reason": reason,
+                "args": {"command": "echo ok", "output": "out.csv"},
+            },
+            field_name="raw.sources[0]",
+        )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"purpose": "api_harvest"}, {"reason": "serve un client custom"}],
+)
+def test_purpose_and_reason_only_for_script(extra: dict):
+    with pytest.raises(ValueError, match=r"è supportato solo da type=script"):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "http_file",
+                "args": {"url": "https://example.test/x.csv"},
+                **extra,
+            },
+            field_name="raw.sources[0]",
+        )
+
+
 # ---------------------------------------------------------------------------
 # Happy path
 # ---------------------------------------------------------------------------

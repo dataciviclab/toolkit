@@ -142,6 +142,21 @@ def _validate_freshness(mode: Any, stype: str, field_name: str) -> str | None:
 _SCRIPT_ARGS_KEYS = frozenset({"command", "output", "filename", "upstream_url"})
 _SCRIPT_ARGS_REQUIRED = ("command", "output")
 _SCRIPT_ARGS_OPTIONAL = ("filename", "upstream_url")
+# Scopo dichiarato di `type: script` (vedi docs/config-schema.md).
+SCRIPT_PURPOSES = frozenset(
+    {
+        "archive_select",
+        "multi_source_union",
+        "split_parts_join",
+        "multi_url",
+        "api_harvest",
+        "url_discovery",
+        "format_parse",
+        "web_flow",
+        "chunked_download",
+        "other",
+    }
+)
 
 
 def _validate_script_args(args: Any, field_name: str) -> None:
@@ -163,6 +178,23 @@ def _validate_script_args(args: Any, field_name: str) -> None:
             value = args[key]
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{field_name}.args.{key} must be a non-empty string")
+
+
+def _validate_script_meta(purpose: Any, reason: Any, field_name: str, stype: str) -> None:
+    """Valida ``purpose``/``reason`` (ammessi solo su ``type: script``)."""
+    if stype != "script":
+        for key, value in (("purpose", purpose), ("reason", reason)):
+            if value is not None:
+                raise ValueError(f"{field_name}.{key} è supportato solo da type=script")
+        return
+    if purpose is not None:
+        if not isinstance(purpose, str) or purpose not in SCRIPT_PURPOSES:
+            raise ValueError(
+                f"{field_name}.purpose must be one of: {sorted(SCRIPT_PURPOSES)}; got {purpose!r}"
+            )
+    if reason is not None:
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{field_name}.reason must be a non-empty string")
 
 
 def _args_contain(args: Any, needle: str) -> bool:
@@ -650,6 +682,9 @@ class RawSourceConfig:
     incremental: dict | None = None
     # Fingerprint fonte prima del download: None (default) | "probe"
     freshness: str | None = None
+    # Dichiarazione dello scopo (solo type: script)
+    purpose: str | None = None
+    reason: str | None = None
 
     @staticmethod
     def from_dict(d: dict, field_name: str = "raw.sources[]") -> RawSourceConfig:
@@ -667,6 +702,8 @@ class RawSourceConfig:
                 "extractor",
                 "incremental",
                 "freshness",
+                "purpose",
+                "reason",
             },
             field_name,
         )
@@ -694,8 +731,11 @@ class RawSourceConfig:
             _validate_incremental(raw_incremental, args, field_name)
             incremental = raw_incremental
         stype = str(d.get("type", "http_file"))
+        purpose = d.get("purpose")
+        reason = d.get("reason")
         if stype == "script":
             _validate_script_args(args, field_name)
+        _validate_script_meta(purpose, reason, field_name, stype)
         if stype in {"local_file", "script"} and client.get("headers"):
             raise ValueError(
                 f"{field_name}.client.headers non è applicabile a type={stype}: "
@@ -734,6 +774,8 @@ class RawSourceConfig:
             extractor=d.get("extractor") if isinstance(d.get("extractor"), dict) else None,
             incremental=incremental,
             freshness=freshness,
+            purpose=purpose,
+            reason=reason,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -775,6 +817,10 @@ class RawSourceConfig:
             result["incremental"] = self.incremental
         if self.freshness is not None:
             result["freshness"] = self.freshness
+        if self.purpose is not None:
+            result["purpose"] = self.purpose
+        if self.reason is not None:
+            result["reason"] = self.reason
         return result
 
 

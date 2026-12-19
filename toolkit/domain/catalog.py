@@ -9,9 +9,6 @@ Supporta tre ``source``:
 - ``"gcs"``: dataset pubblicati su GCS (dai registry committati)
 - ``"workspace"``: dataset in sviluppo (da dataset.yml + clean parquet locali)
 - ``"all"`` (default): unione di entrambi
-
-Le funzioni qui NON gestiscono errori MCP (ToolkitClientError) — quelle
-vanno aggiunte nei wrapper MCP.
 """
 
 from __future__ import annotations
@@ -771,7 +768,7 @@ class CatalogResolver:
                 ``"workspace"`` (solo locale, nessuna rete) o ``"gcs"``.
 
         Con ``source="workspace"`` il manifest GCS non viene nemmeno
-        richiesto: usato dal server MCP toolkit, che deve restare locale.
+        richiesto: è il percorso solo-locale, senza rete.
         """
         if source not in VALID_SOURCES:
             raise ValueError(f"source deve essere uno tra: {', '.join(sorted(VALID_SOURCES))}")
@@ -845,7 +842,7 @@ class CatalogResolver:
 
         # `source` va propagato: senza, il pre-check locale passa ma la
         # risoluzione ripiega su "all" e legge il manifest GCS (stessa classe
-        # di bug chiusa su `toolkit_query`, rimasta qui).
+        # di bug già vista nella query sui layer, rimasta qui).
         files = self.resolve_slug(slug, layer=layer, year=year, source=source)
         if not files:
             raise FileNotFoundError(f"Slug '{slug}' non trovato (year={year})")

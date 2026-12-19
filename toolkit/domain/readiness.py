@@ -1,7 +1,6 @@
 """Diagnostica: summary layer, run_state, review_readiness.
 
-Implementazione condivisa tra CLI e MCP.
-MCP wrappa le eccezioni in ToolkitClientError.
+Implementazione condivisa per la CLI.
 """
 
 from __future__ import annotations

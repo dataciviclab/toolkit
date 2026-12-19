@@ -1,7 +1,6 @@
 """Schema diff — confronto segnali RAW tra anni.
 
-Implementazione condivisa: sia CLI che MCP la chiamano.
-MCP wrappa le eccezioni in ToolkitClientError.
+Implementazione condivisa per la CLI.
 """
 
 from __future__ import annotations

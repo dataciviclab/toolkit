@@ -2,7 +2,6 @@
 
 Strato indipendente dalla CLI, usabile da:
 - CLI (`toolkit scout`)
-- MCP tools (`toolkit_source`)
 - Notebook e script interni
 
 Moduli:

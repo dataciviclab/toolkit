@@ -23,7 +23,7 @@ Se modifichi un contratto pubblico, segna cosa impatti.
 - [ ] Struttura `dataset.yml` (nuovo campo, cambio obbligatorietà)
 - [ ] Path output (nuovo layer, cambio percorso artifact)
 - [ ] Schema parquet (nuova colonna, rename, cambio tipo)
-- [ ] CLI o MCP tool (nuovo comando, cambio parametro)
+- [ ] CLI o tool (nuovo comando, cambio parametro)
 - [ ] API pubblica del toolkit (firma funzione, classe, eccezione)
 
 > Se segnato, hai aggiornato downstream? [ ] `dataset-incubator` — [ ] `docs/`

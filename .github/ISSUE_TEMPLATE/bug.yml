@@ -1,5 +1,5 @@
 name: Bug — pipeline o plugin
-description: Segnala un bug nel motore pipeline, in un plugin sorgente, nella CLI o nel server MCP.
+description: Segnala un bug nel motore pipeline, in un plugin sorgente o nella CLI.
 title: "[Bug] "
 labels: ["bug"]
 body:
@@ -68,7 +68,6 @@ body:
         - Pipeline (core / raw / clean / mart)
         - Plugin sorgente (http_file / ckan / sdmx / sparql / local_file)
         - CLI
-        - Server MCP
         - Profiler (raw profile)
         - Config / validazione dataset.yml
         - Path / artifact policy

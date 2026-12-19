@@ -2,14 +2,10 @@
 
 Usato da:
 - CLI ``toolkit inspect config`` (via ``config_ops.py``)
-- MCP ``toolkit_layer`` (via ``aggregate_ops.py``)
 
 Supporta due modalita' di indirizzamento:
 - ``config_path``: dataset locale (pipeline mode)
 - ``datasets``: lista slug risolti via CatalogResolver (catalog mode)
-
-Le funzioni qui NON gestiscono errori MCP (ToolkitClientError) — quelle
-vanno aggiunte nei wrapper MCP.
 """
 
 from __future__ import annotations
@@ -390,7 +386,7 @@ def _get_catalog_resolver():
     return _CATALOG_RESOLVER
 
 
-# Module-level singleton: condiviso tra chiamate MCP per evitare scan ripetuti
+# Module-level singleton: condiviso tra le chiamate CLI per evitare scan ripetuti
 _CATALOG_RESOLVER = None
 
 

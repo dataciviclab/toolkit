@@ -1,7 +1,6 @@
 """Profilo diagnostico RAW — csv_preview.
 
-``csv_preview()`` e' pubblica cosicché MCP la chiami invece di
-avere logica inline.
+``csv_preview()`` è pubblica per i consumer interni (preview/preflight).
 """
 
 from __future__ import annotations

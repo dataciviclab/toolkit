@@ -1,7 +1,7 @@
 """toolkit scout — esplora URL esterni con probe + routing.
 
 `toolkit preview` profila un CSV/TSV remoto con la stessa implementazione
-usata da MCP `toolkit_query(preview)` e da `run preflight`
+usata da `toolkit preview` e da `run preflight`
 (``toolkit.profile.preview.preview_url``).
 
 Usage:

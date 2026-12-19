@@ -1,7 +1,7 @@
 """Il CLI dichiara la propria identità per i usage log GCS.
 
 Senza `DCL_CLIENT_NAME`, tutte le letture del Lab risultano
-`duckdb/vX python/3.12`: build, dashboard, MCP e pipeline diventano
+`duckdb/vX python/3.12`: build, dashboard e pipeline diventano
 indistinguibili nei log (ed è già costato un'attribuzione sbagliata).
 """
 

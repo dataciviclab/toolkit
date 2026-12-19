@@ -42,9 +42,7 @@ Ogni run produce `metadata.json` e `validation.json` per audit trail.
 ## Ecosistema
 
 ```
-source-observatory → dataset-incubator → [toolkit] → GCS → data-explorer
-                                              ↑
-                                         MCP server
+source-observatory → dataset-incubator → [toolkit] → GCS → data-explorer / dcl-mcp
 ```
 
 Il toolkit non gestisce il deployment: scrive nella directory configurata.
@@ -105,25 +103,26 @@ Il toolkit risolve i path relativi, esegue SQL su DuckDB e produce output in `ro
 
 ## Interfaccia per agenti AI (CLI)
 
-Il server MCP `toolkit` è **deprecato** dal 2026-12-05 e sarà rimosso il
-2026-12-19. Le stesse capacità sono nella CLI, con output `--json` per gli
-agenti; i dati pubblicati restano sul server `dataciviclab`
+Le capacità del toolkit sono nella CLI, con output `--json` per gli agenti; i
+dati pubblicati restano sul server `dataciviclab`
 ([dcl-mcp](https://github.com/dataciviclab/dcl-mcp), `gcs_query`).
 
-| Prima (MCP) | Ora (CLI) |
+| Comando | Uso |
 |---|---|
-| `toolkit_dataset(overview)` | `toolkit inspect config -c <slug> -l <layer> -m schema\|preview\|profile --json` |
-| `toolkit_dataset(status)` | `toolkit inspect -c <slug> --json` |
-| `toolkit_query(run)` | `toolkit inspect config -c <slug> -m sql --sql "…" --json` |
-| `toolkit_query(preview)` | `toolkit preview <url> --json` |
-| `toolkit_pipeline(contract)` | `toolkit contract --json` |
-| `toolkit_pipeline(runs)` | `toolkit inspect runs -c <slug> --json` |
-| `toolkit_pipeline(registry_*)` | `toolkit registry list\|show --json` |
-| `toolkit_source(probe\|ckan\|links)` | `toolkit scout <url> --json` |
-| `toolkit_source(sparql)` | nessun equivalente CLI: `curl`/Python sull'endpoint |
+| `toolkit inspect config -c <slug> -l <layer> -m schema\|preview\|profile --json` | Overview di un dataset |
+| `toolkit inspect -c <slug> --json` | Stato dell'ultimo run |
+| `toolkit inspect config -c <slug> -m sql --sql "…" --json` | Query SQL su un layer |
+| `toolkit preview <url> --json` | Profilo di un CSV/TSV remoto |
+| `toolkit contract --json` | Contratti di pipeline |
+| `toolkit inspect runs -c <slug> --json` | Storico run |
+| `toolkit registry list\|show --json` | Registry artifact |
+| `toolkit scout <url> --json` | Probe/estrazione di una fonte esterna |
 
-Per discovery org-wide con query naturali usa `dataciviclab find`. Dettaglio
-storico del server deprecato: [toolkit/mcp/README.md](toolkit/mcp/README.md).
+Per discovery org-wide con query naturali usa `dataciviclab find`.
+
+Nota: il vecchio server MCP esponeva anche query SPARQL ad-hoc. Non hanno un
+equivalente CLI: per una query puntuale usa `curl`/Python sull'endpoint,
+oppure il plugin sorgente `sparql` nella pipeline (`dataset.yml`).
 
 ## FAQ — problemi comuni
 
@@ -157,7 +156,6 @@ toolkit/
     plugins/          # plugin sorgente
     scout/            # esplorazione fonti (probe, http, routing)
     contracts/        # API pubblica stabile (path + contratti AI)
-    mcp/              # server MCP
     profile/          # profiling RAW
   tests/              # pytest (85+ file)
   docs/               # documentazione tecnica

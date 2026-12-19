@@ -1,7 +1,6 @@
 """Config discovery — trova dataset.yml con risoluzione progressiva.
 
 Centralizza la logica oggi dispersa tra:
-- ``mcp/path_safety.py``: _resolve_dataset() slug→path per MCP
 - CLI: ``--config`` obbligatorio, mai auto-detect
 
 La funzione ``resolve_config_path()`` implementa 3 stadi:

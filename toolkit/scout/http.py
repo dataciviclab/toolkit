@@ -4,7 +4,7 @@ Le classificazioni pure (is_sdmx_url, resolve_preview_kind, etc.) sono
 ora in ``lab_connectors.discovery.classify``. Questo modulo mantiene le
 funzioni HTTP-specifiche che dipendono da toolkit.plugins.
 
-Condivisa tra CLI, MCP tools e SO.
+Condivisa tra CLI e SO.
 """
 
 from __future__ import annotations

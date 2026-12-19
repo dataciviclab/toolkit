@@ -1,4 +1,4 @@
-"""Test del lettore artifact registry (CLI/MCP: toolkit registry).
+"""Test del lettore artifact registry (CLI: toolkit registry).
 
 Fixture: mini-workspace con due repo, uno con registry/committati.
 

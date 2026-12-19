@@ -5,7 +5,7 @@ Capacità unica del Lab per gli artifact registry:
   sezioni datasets/marts/checks/codelists) riusando il runtime del toolkit:
   config model, path resolver, run_state, parquet_schema.
 - ``reader``: consulta i registry committati nei repo del workspace
-  (CLI ``toolkit registry`` e MCP ``toolkit_registry_*``).
+  (CLI ``toolkit registry``).
 
 Chiave canonica: ``dataset.name`` (underscore) — le directory del repo sono
 solo contenitori per trovare il dataset.yml, mai identità del dataset.

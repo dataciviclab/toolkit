@@ -1,6 +1,6 @@
 """Pre-flight check: validate config + probe reachability + preview CSV profile.
 
-Implementazione condivisa tra CLI (``toolkit run preflight``) e MCP.
+Implementazione per la CLI (``toolkit run preflight``).
 """
 
 from __future__ import annotations

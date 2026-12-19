@@ -107,6 +107,19 @@ la variabile env il comportamento resta diretto. Il campo su altri tipi fonte
 
 `raw.sources[].args` e `raw.extractor.args` devono essere sempre oggetti YAML, non liste o stringhe.
 
+Per `type: script` le chiavi ammesse in `args` sono validate al load:
+
+| Campo | Tipo | Obbligatorio | Note |
+|---|---|---|---|
+| `command` | `string` | sì | comando shell, può contenere `{year}` |
+| `output` | `string` | sì | file prodotto relativo alla directory del candidate, confinato sotto di essa |
+| `filename` | `string` | no | nome del file in RAW `out/` |
+| `upstream_url` | `string` | no | metadata letto da source-observatory per il drift del source catalog |
+
+Chiavi sconosciute, valori vuoti/non stringa o `command`/`output` mancanti sono
+un errore esplicito. Il tipo resta disabilitato di default
+(`TOOLKIT_ALLOW_SCRIPT_SOURCE=1`).
+
 ### Fetch incrementale (`raw.sources[].incremental`)
 
 Per le fonti **append-only** (stream: voti, atti, interventi) il toolkit può

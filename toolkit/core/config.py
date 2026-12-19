@@ -136,6 +136,35 @@ def _validate_freshness(mode: Any, stype: str, field_name: str) -> str | None:
     return mode
 
 
+# Contratto `raw.sources[].type: script`.
+# `filename` e `upstream_url` sono metadata: il primo nomina il file in out/,
+# il secondo è letto da source-observatory/scripts/catalog/upstream.py.
+_SCRIPT_ARGS_KEYS = frozenset({"command", "output", "filename", "upstream_url"})
+_SCRIPT_ARGS_REQUIRED = ("command", "output")
+_SCRIPT_ARGS_OPTIONAL = ("filename", "upstream_url")
+
+
+def _validate_script_args(args: Any, field_name: str) -> None:
+    """Valida ``args`` di ``type: script`` al load (fail-fast, path completo)."""
+    if not isinstance(args, dict):
+        raise ValueError(f"{field_name}.args must be a mapping")
+    unknown = sorted(set(args) - _SCRIPT_ARGS_KEYS)
+    if unknown:
+        raise ValueError(
+            f"{field_name}.args: unknown key(s) {unknown}; "
+            f"allowed keys: {sorted(_SCRIPT_ARGS_KEYS)}"
+        )
+    for key in _SCRIPT_ARGS_REQUIRED:
+        value = args.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field_name}.args.{key} is required and must be a non-empty string")
+    for key in _SCRIPT_ARGS_OPTIONAL:
+        if key in args:
+            value = args[key]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name}.args.{key} must be a non-empty string")
+
+
 def _args_contain(args: Any, needle: str) -> bool:
     """True se ``needle`` compare in un valore stringa di ``args`` (ricorsivo)."""
     if isinstance(args, str):
@@ -665,6 +694,8 @@ class RawSourceConfig:
             _validate_incremental(raw_incremental, args, field_name)
             incremental = raw_incremental
         stype = str(d.get("type", "http_file"))
+        if stype == "script":
+            _validate_script_args(args, field_name)
         if stype in {"local_file", "script"} and client.get("headers"):
             raise ValueError(
                 f"{field_name}.client.headers non è applicabile a type={stype}: "

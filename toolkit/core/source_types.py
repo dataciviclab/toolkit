@@ -529,6 +529,8 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
             args={
                 "command": "command da eseguire (shell, puo' contenere {year})",
                 "output": "path del file di output relativo al candidate (puo' contenere {year})",
+                "filename": "nome del file in RAW out/ (opzionale, puo' contenere {year})",
+                "upstream_url": "URL sorgente per il drift del source catalog (opzionale, metadata)",
             },
             fetch=_fetch_script,
             ext_mode="from_origin",

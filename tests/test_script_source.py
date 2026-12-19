@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from toolkit.core.config import RawSourceConfig
 from toolkit.core.exceptions import DownloadError
 from toolkit.raw._fetch_utils import _fetch_payload, _format_args
 
@@ -46,6 +47,79 @@ def _make_script(script_dir: Path, output_file: Path, body: str) -> Path:
     script_path.write_text(f"#!/bin/bash\n{body}\n")
     script_path.chmod(0o755)
     return script_path
+
+
+# ---------------------------------------------------------------------------
+# Contratto config: `args` di type: script
+# ---------------------------------------------------------------------------
+
+
+def test_script_args_contract_accepts_documented_keys():
+    """Chiavi ammesse: command/output obbligatorie; filename/upstream_url opzionali."""
+    src = RawSourceConfig.from_dict(
+        {
+            "name": "s",
+            "type": "script",
+            "args": {
+                "command": "python preprocess.py {year} out.csv",
+                "output": "out.csv",
+                "filename": "out.csv",
+                "upstream_url": "https://example.test/{year}.zip",
+            },
+        }
+    )
+    assert src.type == "script"
+    assert src.args["upstream_url"] == "https://example.test/{year}.zip"
+
+
+@pytest.mark.parametrize("args", [{"output": "out.csv"}, {"command": "echo ok"}, {}])
+def test_script_args_requires_command_and_output(args: dict):
+    """command e output mancanti falliscono al load, non solo a fetch."""
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.args\.(command|output) is required"):
+        RawSourceConfig.from_dict(
+            {"name": "s", "type": "script", "args": args}, field_name="raw.sources[0]"
+        )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"command": "", "output": "out.csv"},
+        {"command": "echo ok", "output": "   "},
+        {"command": 1, "output": "out.csv"},
+        {"command": "echo ok", "output": "out.csv", "filename": ""},
+        {"command": "echo ok", "output": "out.csv", "upstream_url": 3},
+    ],
+)
+def test_script_args_rejects_invalid_values(args: dict):
+    """Valori vuoti o non stringa falliscono con il path del campo."""
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.args\."):
+        RawSourceConfig.from_dict(
+            {"name": "s", "type": "script", "args": args}, field_name="raw.sources[0]"
+        )
+
+
+def test_script_args_rejects_unknown_key():
+    """Una chiave in args (es. refuso `comand`) fallisce, non viene ignorata."""
+    with pytest.raises(
+        ValueError,
+        match=r"raw\.sources\[0\]\.args: unknown key\(s\) \['comand'\]",
+    ):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "script",
+                "args": {"command": "echo ok", "output": "out.csv", "comand": "x"},
+            },
+            field_name="raw.sources[0]",
+        )
+
+
+def test_script_args_must_be_mapping():
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.args must be a mapping"):
+        RawSourceConfig.from_dict(
+            {"name": "s", "type": "script", "args": "echo ok"}, field_name="raw.sources[0]"
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -757,7 +757,9 @@ def _run_batch(
     Args:
         batch_file: Path al file con lista di dataset.yml.
         step: Step da eseguire (raw, clean, mart, all). Default ``all``.
-        years: Non usato (ogni config usa i propri anni).
+        years: Anni da eseguire per ogni config: lista esplicita (es. ``"2024,2025"``)
+            oppure ``"latest"`` (ultimo anno configurato). ``None`` = tutti gli anni
+            del dataset.
         smoke: Alias per --sample-rows 1000 --sample-bytes 1048576.
         sample_rows: Limite righe in CLEAN.
         sample_bytes: Limite bytes in RAW.

@@ -11,7 +11,7 @@ di dataset-incubator::
 from __future__ import annotations
 
 import re
-from typing import Sequence
+from collections.abc import Collection, Sequence
 
 
 # ── normalize_number ──────────────────────────────────────────────────────
@@ -104,6 +104,10 @@ def _looks_like_number(val: str) -> bool:
 def normalize_columns_map(
     header: Sequence[str],
     col_map: Sequence[tuple[re.Pattern, str]],
+    *,
+    strict: bool = False,
+    ignore: Collection[str] | None = None,
+    allow_duplicates: bool = False,
 ) -> tuple[list[str], list[int]]:
     """Applica una mappa di espressioni regolari alle colonne di un header.
 
@@ -115,6 +119,13 @@ def normalize_columns_map(
         header: Lista dei nomi colonna originali.
         col_map: Lista di ``(regex_pattern, nome_normalizzato)``.
             L'ordine determina la priorita' — vince il primo pattern che matcha.
+        strict: Se True, una colonna non mappata (e non in ``ignore``) o due
+            colonne mappate sullo stesso nome normalizzato (salvo
+            ``allow_duplicates``) sollevano ``ValueError``.
+        ignore: Nomi di colonna da scartare esplicitamente in modalita'
+            ``strict`` (drop dichiarato, non silenzioso).
+        allow_duplicates: In ``strict`` permette piu' colonne con lo stesso
+            nome normalizzato (comportamento storico).
 
     Returns:
         ``(nomi_normalizzati, indici_colonne_matchate)``, due liste parallele.
@@ -129,22 +140,52 @@ def normalize_columns_map(
         ... ]
         >>> normalize_columns_map(["REGIONE", "PROV", "COMUNE", "SKIP"], col_map)
         (["regione", "provincia", "comune"], [0, 1, 2])
+        >>> normalize_columns_map(["REGIONE", "SKIP"], col_map, strict=True)
+        Traceback (most recent call last):
+        ...
+        ValueError: Normalization map has unmapped column(s): ['SKIP']; ...
     """
     norm: list[str] = []
     indices: list[int] = []
+    unmapped: list[str] = []
+    clean_ignore = {_clean_col(item) for item in (ignore or ())}
+    source_columns: dict[str, list[str]] = {}
 
     for i, col in enumerate(header):
-        col = col.strip().strip('"')
+        cleaned = col.strip().strip('"')
         mapped: str | None = None
         for pattern, name in col_map:
-            if pattern.match(col):
+            if pattern.match(cleaned):
                 mapped = name
                 break
         if mapped is not None:
             norm.append(mapped)
             indices.append(i)
+            source_columns.setdefault(mapped, []).append(cleaned)
+        elif strict and cleaned not in clean_ignore:
+            if cleaned not in unmapped:
+                unmapped.append(cleaned)
+
+    if strict:
+        if unmapped:
+            raise ValueError(
+                f"Normalization map has unmapped column(s): {unmapped}; "
+                "add a pattern or declare them in ignore"
+            )
+        if not allow_duplicates:
+            duplicates = {name: cols for name, cols in source_columns.items() if len(cols) > 1}
+            if duplicates:
+                details = "; ".join(f"{name} <- {cols}" for name, cols in duplicates.items())
+                raise ValueError(
+                    f"Normalization map has duplicate target column(s): {details}; "
+                    "set allow_duplicates=True if intended"
+                )
 
     return norm, indices
+
+
+def _clean_col(value: str) -> str:
+    return value.strip().strip('"')
 
 
 # ── decode_bytes ──────────────────────────────────────────────────────────

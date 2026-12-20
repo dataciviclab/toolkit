@@ -156,6 +156,11 @@ FROM raw_input
 
 Le macro DuckDB e le funzioni Python in `toolkit/core/normalize.py` sono complementari: `normalize.py` prepara i dati prima che entrino in DuckDB, le macro lavorano dentro DuckDB.
 
+Per gli script sorgente, `normalize_columns_map(..., strict=True)` rifiuta le
+colonne non mappate (salvo `ignore` esplicito) e i duplicati di nome
+normalizzato (salvo `allow_duplicates=True`): un cambio di schema della fonte
+fallisce invece di scartare colonne in silenzio.
+
 ## Verifica
 
 Per testare una macro direttamente:

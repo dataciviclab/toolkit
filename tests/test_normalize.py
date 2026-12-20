@@ -217,6 +217,38 @@ class TestNormalizeColumnsMap:
         assert names == ["comune", "comune", "comune"]
         assert indices == [0, 1, 2]
 
+    def test_strict_accepts_fully_mapped_header(self) -> None:
+        names, indices = normalize_columns_map(
+            ["REGIONE", "PROV", "COMUNE"], self.COL_MAP, strict=True
+        )
+        assert names == ["regione", "provincia", "comune"]
+        assert indices == [0, 1, 2]
+
+    def test_strict_rejects_unmapped_columns(self) -> None:
+        with pytest.raises(ValueError, match=r"unmapped column\(s\): \['COL_EXTRA'\]"):
+            normalize_columns_map(["REGIONE", "COL_EXTRA"], self.COL_MAP, strict=True)
+
+    def test_strict_ignore_declares_dropped_columns(self) -> None:
+        names, indices = normalize_columns_map(
+            ["REGIONE", "COL_EXTRA"],
+            self.COL_MAP,
+            strict=True,
+            ignore=[" COL_EXTRA "],
+        )
+        assert names == ["regione"]
+        assert indices == [0]
+
+    def test_strict_rejects_duplicate_target_columns(self) -> None:
+        with pytest.raises(ValueError, match=r"duplicate target column\(s\): comune"):
+            normalize_columns_map(["comune", "Comune"], self.COL_MAP, strict=True)
+
+    def test_strict_allow_duplicates_preserves_legacy(self) -> None:
+        names, indices = normalize_columns_map(
+            ["comune", "Comune"], self.COL_MAP, strict=True, allow_duplicates=True
+        )
+        assert names == ["comune", "comune"]
+        assert indices == [0, 1]
+
     def test_real_elezioni_pattern(self) -> None:
         """Test con COL_MAP reale da elezioni-regionali."""
         real_map = [

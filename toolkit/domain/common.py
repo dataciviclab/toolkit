@@ -32,6 +32,12 @@ def iter_selected_years(
     if years_arg is None:
         return iter_years(cfg, year_arg)
 
+    if years_arg.strip().lower() == "latest":
+        years = list(cfg.years)
+        if not years:
+            raise ValueError("dataset.yml has no years configured")
+        return [max(years)]
+
     requested: list[int] = []
     for raw_part in years_arg.split(","):
         part = raw_part.strip()

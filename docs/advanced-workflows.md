@@ -68,6 +68,32 @@ toolkit run mart --config dataset.yml
 
 Questi comandi non sono il happy path raccomandato per i nuovi repo dataset, ma restano strumenti operativi supportati.
 
+### Batch per fase
+
+Lo stesso step si applica a un batch di config con `--step`:
+
+```bash
+toolkit run --batch batch.txt --step raw
+toolkit run --batch batch.txt --step clean
+toolkit run --batch batch.txt --step mart
+```
+
+- `--step` vale solo con `--batch` (default `all`); per un singolo dataset si usano i
+  subcomandi `toolkit run raw|clean|mart`.
+- `--years` accetta una lista esplicita (`2024,2025`) oppure il token `latest`, che per
+  ogni config seleziona `max(dataset.years)`: utile nei batch eterogenei e per gli
+  schedule che vogliono solo l'ultimo anno (`toolkit run --batch batch.txt --years latest`).
+  `latest` è l'ultimo anno **configurato**, non "ultimo disponibile sulla fonte". Non è
+  combinabile con altri anni (`latest,2024` è errore). Con `--batch`, `--year N` equivale a
+  `--years N`; `--year` e `--years` insieme sono un errore d'uso.
+- Il layer richiesto deve avere gli input in locale: `clean` richiede il RAW, `mart` il
+  CLEAN. Se mancano, il toolkit fallisce con l'errore esistente — non c'è fallback
+  automatico a `all`.
+- Comportamento sui fallimenti invariato: tutte le config vengono eseguite, il Batch
+  Report elenca gli esiti e l'exit code è 1 se almeno una fallisce.
+- Con `--json` ogni riga del report include `step` (`dataset`, `config`, `step`, `years`,
+  `status`, `duration`).
+
 ## Validazione SQL prima del run
 
 Due strumenti distinti, con scopi diversi.
@@ -97,6 +123,24 @@ toolkit run preflight --config dataset.yml --sql-check --sql-only --json
 Il tempo non dipende più dalle fonti: su `open-inps/inps-bilancio-gestionale` (4 source con ~15 s di latenza ciascuna) il gate passa da ~157 s a **meno di 1 s**. `--sql-only` implica `--sql-check`: non esiste un "sql-only" che non verifichi il SQL.
 
 È il comando giusto per lo step bloccante della CI. Il binding advisory (`sql_validation`) richiede il preview e quindi la rete: va in un job separato o non bloccante.
+
+### Preflight su più config (`--batch`)
+
+`run preflight` accetta `--batch FILE` (stessa lista di `dataset.yml` di `run --batch`)
+e aggrega il verdetto in un unico report:
+
+```bash
+toolkit run preflight --batch batch.txt --sql-only --sql-check --json
+```
+
+- Esegue tutte le config in sequenza, continua sui fallimenti ed esce 1 se almeno una
+  fallisce (stessa policy di `run --batch`).
+- Con `--json` restituisce `summary{total,passed,failed}`, `rows[]` e `failures[]`:
+  ogni riga ha `dataset`, `config`, `years`, `status` (`SUCCESS`/`FAILED`), `duration`,
+  `config_ok`, `sql_syntax_ok`, `sources_unreachable`. `failures` elenca le eccezioni
+  (es. config non caricabile); i fallimenti di config/SQL restano nelle righe.
+- In output umano, dopo la tabella, i fallimenti riportano gli errori di `config:` e `sql:`.
+- `--batch` e `--config` sono alternativi (errore d'uso se passati insieme).
 
 ### `toolkit run --dry-run` (locale)
 

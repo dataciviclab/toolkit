@@ -29,6 +29,7 @@ def test_read_macros_returns_all() -> None:
         "decode_flag",
         "remove_dot_thousands",
         "safe_date",
+        "pad_code",
     }
     assert names == expected, (
         f"Macro lette: {names - expected} in piu', {expected - names} mancanti"
@@ -85,21 +86,14 @@ def test_read_macros_example_present() -> None:
 
 
 def test_read_macros_return_types() -> None:
-    """Tutte le macro hanno returns type esplicito (non default VARCHAR).
-
-    normalize_string e' l'unica eccezione: restituisce VARCHAR per natura.
-    """
+    """Tutte le macro hanno ``@contract returns:`` esplicito (anche VARCHAR)."""
     from toolkit.core.macro_reader import read_macros
 
     for m in read_macros():
-        # VARCHAR e' il default del parser - deve essere esplicito solo per normalize_string
-        if m["name"] == "normalize_string":
-            assert m["returns"] == "VARCHAR"
-        else:
-            assert m["returns"] != "VARCHAR", (
-                f"Macro '{m['name']}' manca @contract returns: in macros.sql "
-                f"(ha '{m['returns']}' di default)"
-            )
+        assert m["returns_explicit"], (
+            f"Macro '{m['name']}' manca @contract returns: in macros.sql "
+            f"(ha '{m['returns']}' di default)"
+        )
 
 
 def test_macro_names_matches() -> None:

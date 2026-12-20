@@ -144,3 +144,22 @@ CREATE OR REPLACE MACRO safe_date(val) AS
       WHEN year(TRY_CAST(val AS DATE)) BETWEEN 1800 AND 2100 THEN TRY_CAST(val AS DATE)
       ELSE NULL
    END;
+
+-- ── pad_code ───────────────────────────────────────────────────────────────
+-- Porta un codice a larghezza fissa con zeri iniziali ("1001" → "001001").
+-- Non tronca: se il valore è già lungo almeno `width` viene restituito
+-- invariato, così un codice inatteso non viene corrotto in silenzio.
+-- È il rimpiazzo di `LPAD(normalize_string(x), N, '0')`, che oggi ricorre
+-- in 30 clean.sql: codici non paddati rompono i join senza errore.
+-- @contract returns: VARCHAR
+-- @contract example: pad_code("Codice", 6) AS codice_istat
+-- @contract warning: non tronca. Se il valore supera `width` resta com'è:
+--   verificare i casi inattesi prima di usarlo come chiave di join.
+-- @contract see: normalize_string per TRIM + stringa vuota → NULL.
+CREATE OR REPLACE MACRO pad_code(val, width) AS
+   CASE
+      WHEN val IS NULL THEN NULL
+      WHEN TRIM(val::VARCHAR) = '' THEN NULL
+      WHEN LENGTH(TRIM(val::VARCHAR)) >= width THEN TRIM(val::VARCHAR)
+      ELSE LPAD(TRIM(val::VARCHAR), width, '0')
+   END;

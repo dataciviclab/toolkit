@@ -147,6 +147,10 @@ def read_macros(sql_path: Path | None = None) -> list[dict[str, Any]]:
             "signature": signature,
             "params": params,
             "returns": returns or "VARCHAR",  # default DuckDB macro
+            # Distingue "annotato esplicitamente VARCHAR" da "annotazione
+            # mancante": serve ai test per pretenderla anche sulle macro
+            # che restituiscono davvero VARCHAR (es. pad_code).
+            "returns_explicit": returns is not None,
             "description": description,
             "example": example,
         }

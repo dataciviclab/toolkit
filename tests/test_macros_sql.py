@@ -417,6 +417,46 @@ class TestRemoveDotThousands:
 
 
 # ===========================================================================
+# pad_code
+# ===========================================================================
+
+
+class TestPadCode:
+    """Contratto: zeri iniziali a larghezza fissa, senza troncare."""
+
+    def test_pads_numeric_string(self) -> None:
+        with safe_connect() as con:
+            con.execute(_MACROS_SQL)
+            assert con.execute("SELECT pad_code('1001', 6)").fetchone()[0] == "001001"
+
+    def test_pads_integer(self) -> None:
+        with safe_connect() as con:
+            con.execute(_MACROS_SQL)
+            assert con.execute("SELECT pad_code(24027, 6)").fetchone()[0] == "024027"
+
+    def test_trims_spaces_before_padding(self) -> None:
+        with safe_connect() as con:
+            con.execute(_MACROS_SQL)
+            assert con.execute("SELECT pad_code(' 1001 ', 6)").fetchone()[0] == "001001"
+
+    def test_does_not_truncate_longer_value(self) -> None:
+        """Un codice inatteso non deve essere corrotto: resta intero."""
+        with safe_connect() as con:
+            con.execute(_MACROS_SQL)
+            assert con.execute("SELECT pad_code('123456789', 6)").fetchone()[0] == "123456789"
+
+    def test_empty_becomes_null(self) -> None:
+        with safe_connect() as con:
+            con.execute(_MACROS_SQL)
+            assert con.execute("SELECT pad_code('   ', 6)").fetchone()[0] is None
+
+    def test_null_stays_null(self) -> None:
+        with safe_connect() as con:
+            con.execute(_MACROS_SQL)
+            assert con.execute("SELECT pad_code(NULL, 6)").fetchone()[0] is None
+
+
+# ===========================================================================
 # Integration: macro usate in una query realistica
 # ===========================================================================
 

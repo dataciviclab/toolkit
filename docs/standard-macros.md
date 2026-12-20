@@ -107,6 +107,28 @@ normalize_italian_number("Importo") AS importo,        -- "1.234,56" → 1234.56
 cast_double("Valore") AS valore,                       -- "1234.56" → 1234.56
 ```
 
+### `safe_date(val)`
+
+`TRY_CAST(val AS DATE)` scartando gli anni impossibili (fuori 1800–2100). Le fonti pubbliche contengono refusi (es. `4202` al posto di `2024`): senza il filtro `max(data)` e le metriche temporali diventano inutilizzabili senza errori. Il limite inferiore è volutamente largo (un dataset storico può avere date ottocentesche): le attese per dominio vanno nei controlli di quadratura, non qui.
+
+```sql
+safe_date("DATA_CERT_COLLAUDO") AS data_cert_collaudo
+```
+
+### `pad_code(val, width)`
+
+Zeri iniziali a larghezza fissa: `"1001"` → `"001001"`. Fa `TRIM` e converte vuoto/`NULL` in `NULL`. **Non tronca**: se il valore è già lungo almeno `width` viene restituito invariato, così un codice inatteso non viene corrotto in silenzio.
+
+```sql
+-- PRIMA
+LPAD(normalize_string("Codice"), 6, '0') AS codice_istat,
+
+-- DOPO
+pad_code("Codice", 6) AS codice_istat,
+```
+
+Codici non paddati rompono i join senza errore: è il motivo per cui esiste.
+
 ## Esempio completo
 
 Prima (`ade-cinque-per-mille/sql/clean.sql`, 21 righe):
@@ -174,4 +196,4 @@ print(con.execute(\"SELECT normalize_italian_number('1.234,56')\").fetchone())
 "
 ```
 
-I test automatici: `pytest tests/test_macros_sql.py -v` (35 test).
+I test automatici: `pytest tests/test_macros_sql.py -v` (49 test).

@@ -42,7 +42,7 @@ Usa `normalize_rows_to_columns: true` per CSV multi-anno instabili con schema po
 
 ## 6. Standard SQL Macros
 
-Il toolkit carica automaticamente **8 macro DuckDB** in ogni esecuzione del layer CLEAN.
+Il toolkit carica automaticamente **10 macro DuckDB** in ogni esecuzione del layer CLEAN.
 Sostituiscono i pattern boilerplate (`TRY_CAST`, `REPLACE` per numeri italiani,
 `CASE` per boolean, `TRIM`) con chiamate leggibili.
 
@@ -58,6 +58,8 @@ Sostituiscono i pattern boilerplate (`TRY_CAST`, `REPLACE` per numeri italiani,
 | `normalize_italian_integer(col)` | Come sopra + `CAST(... AS INTEGER)` | 30% |
 | `decode_flag(col, 'X')` | `CASE WHEN TRIM(col)='X' THEN TRUE ELSE FALSE END` | 30% |
 | `remove_dot_thousands(col)` | `REPLACE(... , '.', '')` su interi | 20% |
+| `safe_date(col)` | `TRY_CAST(... AS DATE)` con guardia anni 1800–2100 | — |
+| `pad_code(col, width)` | `LPAD(TRIM(col), width, '0')` senza troncare | — |
 
 ### Regole
 
@@ -65,7 +67,7 @@ Sostituiscono i pattern boilerplate (`TRY_CAST`, `REPLACE` per numeri italiani,
 - **Retrocompatibile**: i `clean.sql` esistenti continuano a funzionare senza modifiche. Le macro sono additive.
 - **Input `VARCHAR` obbligatorio**: `normalize_italian_*` e `remove_dot_thousands` falliscono con errore esplicito se ricevono una colonna già tipizzata (`DOUBLE`/`FLOAT`/`DECIMAL`), perché il formato italiano è già perso. Con `source: auto` + numeri italiani serve `clean.read.all_varchar: true` (o `columns` con `VARCHAR`).
 - **Nessuna config**: non serve abilitarle in `dataset.yml` — sono sempre caricate.
-- **Testabili**: `pytest tests/test_macros_sql.py -v` (38 test).
+- **Testabili**: `pytest tests/test_macros_sql.py -v` (49 test).
 
 Dettaglio completo: [standard-macros.md](standard-macros.md).
 

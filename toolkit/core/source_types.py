@@ -271,7 +271,7 @@ def _parse_script_manifest(
 
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise DownloadError(f"Invalid script manifest: {exc}") from exc
     if not isinstance(raw, dict):
         raise DownloadError("Invalid script manifest: expected a JSON object")

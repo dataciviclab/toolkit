@@ -143,13 +143,14 @@ def test_script_purpose_and_reason_roundtrip():
     assert dumped["reason"] == "38 ZIP Camera+Senato in un CSV unico"
 
 
-def test_script_purpose_rejects_unknown_value():
+@pytest.mark.parametrize("purpose", ["scaricare", "", 0, [], False])
+def test_script_purpose_rejects_unknown_value(purpose):
     with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.purpose must be one of"):
         RawSourceConfig.from_dict(
             {
                 "name": "s",
                 "type": "script",
-                "purpose": "scaricare",
+                "purpose": purpose,
                 "args": {"command": "echo ok", "output": "out.csv"},
             },
             field_name="raw.sources[0]",
@@ -515,6 +516,26 @@ def test_script_detailed_rejects_malformed_manifest(script_dir: Path):
         "#!/bin/bash\n"
         f'echo "a,b" > {output_file}\n'
         'echo "{not json" > "$TOOLKIT_SCRIPT_MANIFEST"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    with pytest.raises(DownloadError, match="Invalid script manifest"):
+        fetch_payload_detailed(
+            "script",
+            {},
+            {"command": f"bash {script}", "output": "out.csv"},
+            base_dir=script_dir,
+        )
+
+
+def test_script_detailed_rejects_non_utf8_manifest(script_dir: Path):
+    """Manifest con byte non UTF-8 → DownloadError, non UnicodeDecodeError."""
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "printf '\\377\\376' > \"$TOOLKIT_SCRIPT_MANIFEST\"\n",
         encoding="utf-8",
     )
     script.chmod(0o755)

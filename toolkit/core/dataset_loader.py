@@ -147,7 +147,7 @@ def validate_config(path: str | Path) -> dict[str, Any]:
         if not isinstance(src, dict) or src.get("type") != "script":
             continue
         purpose = src.get("purpose")
-        if not purpose:
+        if "purpose" not in src or purpose is None:
             warnings.append(
                 f"raw.sources[{i}].purpose mancante per type=script "
                 f"(dichiarare lo scopo tra: {', '.join(sorted(SCRIPT_PURPOSES))})"

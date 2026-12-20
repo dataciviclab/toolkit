@@ -367,6 +367,51 @@ class TestValidateConfig:
         assert result["ok"] is True
         assert not any("purpose" in w for w in result["warnings"])
 
+    def test_purpose_none_warns_missing(self, tmp_path: Path) -> None:
+        _write_dataset(
+            tmp_path,
+            {
+                "dataset": {"name": "test", "years": [2023]},
+                "raw": {
+                    "sources": [
+                        {
+                            "name": "src1",
+                            "type": "script",
+                            "purpose": None,
+                            "args": {"command": "echo ok", "output": "out.csv"},
+                        }
+                    ]
+                },
+            },
+        )
+        result = validate_config(tmp_path)
+        assert result["ok"] is True
+        assert any("purpose mancante" in w for w in result["warnings"])
+        assert not any("purpose non valido" in e for e in result["errors"])
+
+    @pytest.mark.parametrize("purpose", ["", 0, [], False])
+    def test_purpose_present_falsy_is_error(self, tmp_path: Path, purpose) -> None:
+        _write_dataset(
+            tmp_path,
+            {
+                "dataset": {"name": "test", "years": [2023]},
+                "raw": {
+                    "sources": [
+                        {
+                            "name": "src1",
+                            "type": "script",
+                            "purpose": purpose,
+                            "args": {"command": "echo ok", "output": "out.csv"},
+                        }
+                    ]
+                },
+            },
+        )
+        result = validate_config(tmp_path)
+        assert result["ok"] is False
+        assert any("purpose non valido" in e for e in result["errors"])
+        assert not any("purpose mancante" in w for w in result["warnings"])
+
     def test_invalid_script_purpose_is_error(self, tmp_path: Path) -> None:
         _write_dataset(
             tmp_path,

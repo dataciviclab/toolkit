@@ -154,6 +154,11 @@ absent`). Campi ammessi:
 }
 ```
 
+Per scrivere il manifest dagli script senza duplicare JSON/OS si può usare
+`toolkit.core.script_manifest.write_script_manifest(inputs=..., output_rows=...,
+transformations=..., source_files=..., warnings=...)`: senza la variabile
+`TOOLKIT_SCRIPT_MANIFEST` è un no-op.
+
 Gli URL `inputs[].url` dichiarati nel manifest entrano in `source_urls` del
 run record (usati da `inspect provenance`). `source_files` sono path relativi
 alla directory del candidate (possono usare `../` per helper condivisi del

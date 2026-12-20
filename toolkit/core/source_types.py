@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.exceptions import DownloadError
+from toolkit.core.script_manifest import MANIFEST_ENV
 
 _FETCH = Callable[..., tuple[bytes, str]]
 _FETCH_DETAIL = Callable[..., tuple[bytes, str, dict[str, Any]]]
@@ -392,7 +393,7 @@ def _fetch_script_detailed(
     with tempfile.TemporaryDirectory(prefix="toolkit-script-") as tmp_dir:
         manifest_path = Path(tmp_dir) / "manifest.json"
         env = os.environ.copy()
-        env["TOOLKIT_SCRIPT_MANIFEST"] = str(manifest_path)
+        env[MANIFEST_ENV] = str(manifest_path)
         proc = subprocess.Popen(
             command,
             shell=True,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from toolkit.core.config import ensure_dict, parse_bool
 from toolkit.core.exceptions import DownloadError, EmptyResultError
@@ -21,6 +22,7 @@ from toolkit.profile.raw import (
     profile_raw,
     write_raw_profile,
 )
+from toolkit.core.source_types import fetch_payload_detailed
 from toolkit.raw._fetch_utils import (
     _choose_primary_output,
     _fetch_payload,
@@ -43,6 +45,28 @@ from toolkit.raw.incremental import (
     build_since_clause,
 )
 from toolkit.version import __version__
+
+# Se un test monkeypatcha ``raw_run._fetch_payload`` la chiamata deve restare
+# quella (2 valori): il percorso dettagliato si usa solo col dispatcher reale.
+_FETCH_PAYLOAD_DEFAULT = _fetch_payload
+
+
+def _source_provenance_urls(source_provenance: dict[str, Any]) -> list[str]:
+    """URL esterni dichiarati dai manifest degli script (per il run record)."""
+    urls: list[str] = []
+    for provenance in source_provenance.values():
+        if not isinstance(provenance, dict):
+            continue
+        manifest = provenance.get("manifest")
+        if not isinstance(manifest, dict):
+            continue
+        for item in manifest.get("inputs") or []:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                urls.append(url)
+    return urls
 
 
 def _baseline_filename(stype: str, name: str, formatted_args: dict, field_name: str) -> str:
@@ -229,6 +253,10 @@ def run_raw(
     inputs: list[dict] = []
     manifest_sources: list[dict] = []
     skipped_sources: list[dict] = []
+    source_provenance: dict[str, dict[str, Any]] = {}
+    previous_provenance = previous_metadata.get("source_provenance")
+    if not isinstance(previous_provenance, dict):
+        previous_provenance = {}
 
     for i, source in enumerate(sources):
         stype = source.get("type") or source.get("plugin") or "http_file"
@@ -236,6 +264,8 @@ def run_raw(
         args = source.get("args", {}) or {}
         name = source.get("name") or source.get("id") or f"source_{i + 1}"
         source_written: list[str] = []
+        script_provenance: dict[str, Any] | None = None
+        previous_script_provenance = previous_provenance.get(name)
 
         # Skip source if year is specified and doesn't match the requested year
         if not source_applies_to_year(source, year):
@@ -309,7 +339,17 @@ def run_raw(
         content_sha256: str | None = None
         if reuse_basis is None:
             try:
-                payload, origin = _fetch_payload(stype, client, formatted_args, base_dir=base_dir)
+                fetch_details: dict[str, Any] = {}
+                if stype == "script" and _fetch_payload is _FETCH_PAYLOAD_DEFAULT:
+                    payload, origin, fetch_details = fetch_payload_detailed(
+                        stype, client, formatted_args, base_dir=base_dir
+                    )
+                else:
+                    payload, origin = _fetch_payload(
+                        stype, client, formatted_args, base_dir=base_dir
+                    )
+                if fetch_details:
+                    script_provenance = fetch_details
             except EmptyResultError:
                 # "Niente di nuovo" è uno stato legittimo per un delta, non un
                 # errore: con una baseline esistente il run è un no-op.
@@ -399,6 +439,10 @@ def run_raw(
                     ),
                 }
             )
+            if script_provenance is not None:
+                source_provenance[name] = script_provenance
+            elif isinstance(previous_script_provenance, dict):
+                source_provenance[name] = previous_script_provenance
             reused_sources.append({"source": name, "basis": reuse_basis})
             logger.info(
                 "RAW fingerprint: '%s' invariato (%s) — riuso di %d file senza download",
@@ -480,6 +524,8 @@ def run_raw(
                 "primary": parse_bool(source.get("primary", False), f"raw.sources[{i}].primary"),
             }
         )
+        if script_provenance is not None:
+            source_provenance[name] = script_provenance
 
     primary_output_file = _choose_primary_output(manifest_sources, logger)
     primary_output_path = out_dir / primary_output_file
@@ -541,6 +587,8 @@ def run_raw(
         metadata_payload["source_id"] = source_id
     if skipped_sources:
         metadata_payload["skipped_sources"] = skipped_sources
+    if source_provenance:
+        metadata_payload["source_provenance"] = source_provenance
     write_metadata(out_dir, metadata_payload)
 
     # Track output files in metadata (validation is done by run_raw_validation)
@@ -559,9 +607,12 @@ def run_raw(
     output_bytes = sum(f.get("bytes", 0) for f in files_written) if files_written else None
     source_urls = list(
         dict.fromkeys(
-            inp["origin"]
-            for inp in inputs
-            if inp.get("origin") and str(inp["origin"]).startswith("http")
+            [
+                inp["origin"]
+                for inp in inputs
+                if inp.get("origin") and str(inp["origin"]).startswith("http")
+            ]
+            + _source_provenance_urls(source_provenance)
         )
     )
 

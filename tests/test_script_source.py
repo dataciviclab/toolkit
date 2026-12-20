@@ -10,13 +10,17 @@ Verifica che _fetch_script:
 7. Richieda TOOLKIT_ALLOW_SCRIPT_SOURCE=1
 """
 
+import json
+import logging
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from toolkit.core.config import RawSourceConfig
 from toolkit.core.exceptions import DownloadError
+from toolkit.core.source_types import fetch_payload_detailed
 from toolkit.raw._fetch_utils import _fetch_payload, _format_args
 
 pytestmark = pytest.mark.contract
@@ -46,6 +50,142 @@ def _make_script(script_dir: Path, output_file: Path, body: str) -> Path:
     script_path.write_text(f"#!/bin/bash\n{body}\n")
     script_path.chmod(0o755)
     return script_path
+
+
+# ---------------------------------------------------------------------------
+# Contratto config: `args` di type: script
+# ---------------------------------------------------------------------------
+
+
+def test_script_args_contract_accepts_documented_keys():
+    """Chiavi ammesse: command/output obbligatorie; filename/upstream_url opzionali."""
+    src = RawSourceConfig.from_dict(
+        {
+            "name": "s",
+            "type": "script",
+            "args": {
+                "command": "python preprocess.py {year} out.csv",
+                "output": "out.csv",
+                "filename": "out.csv",
+                "upstream_url": "https://example.test/{year}.zip",
+            },
+        }
+    )
+    assert src.type == "script"
+    assert src.args["upstream_url"] == "https://example.test/{year}.zip"
+
+
+@pytest.mark.parametrize("args", [{"output": "out.csv"}, {"command": "echo ok"}, {}])
+def test_script_args_requires_command_and_output(args: dict):
+    """command e output mancanti falliscono al load, non solo a fetch."""
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.args\.(command|output) is required"):
+        RawSourceConfig.from_dict(
+            {"name": "s", "type": "script", "args": args}, field_name="raw.sources[0]"
+        )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"command": "", "output": "out.csv"},
+        {"command": "echo ok", "output": "   "},
+        {"command": 1, "output": "out.csv"},
+        {"command": "echo ok", "output": "out.csv", "filename": ""},
+        {"command": "echo ok", "output": "out.csv", "upstream_url": 3},
+    ],
+)
+def test_script_args_rejects_invalid_values(args: dict):
+    """Valori vuoti o non stringa falliscono con il path del campo."""
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.args\."):
+        RawSourceConfig.from_dict(
+            {"name": "s", "type": "script", "args": args}, field_name="raw.sources[0]"
+        )
+
+
+def test_script_args_rejects_unknown_key():
+    """Una chiave in args (es. refuso `comand`) fallisce, non viene ignorata."""
+    with pytest.raises(
+        ValueError,
+        match=r"raw\.sources\[0\]\.args: unknown key\(s\) \['comand'\]",
+    ):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "script",
+                "args": {"command": "echo ok", "output": "out.csv", "comand": "x"},
+            },
+            field_name="raw.sources[0]",
+        )
+
+
+def test_script_args_must_be_mapping():
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.args must be a mapping"):
+        RawSourceConfig.from_dict(
+            {"name": "s", "type": "script", "args": "echo ok"}, field_name="raw.sources[0]"
+        )
+
+
+def test_script_purpose_and_reason_roundtrip():
+    """purpose (enum) e reason sono preservati nel dataclass e in to_dict."""
+    src = RawSourceConfig.from_dict(
+        {
+            "name": "s",
+            "type": "script",
+            "purpose": "multi_source_union",
+            "reason": "38 ZIP Camera+Senato in un CSV unico",
+            "args": {"command": "echo ok", "output": "out.csv"},
+        }
+    )
+    assert src.purpose == "multi_source_union"
+    assert src.reason == "38 ZIP Camera+Senato in un CSV unico"
+    dumped = src.to_dict()
+    assert dumped["purpose"] == "multi_source_union"
+    assert dumped["reason"] == "38 ZIP Camera+Senato in un CSV unico"
+
+
+@pytest.mark.parametrize("purpose", ["scaricare", "", 0, [], False])
+def test_script_purpose_rejects_unknown_value(purpose):
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.purpose must be one of"):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "script",
+                "purpose": purpose,
+                "args": {"command": "echo ok", "output": "out.csv"},
+            },
+            field_name="raw.sources[0]",
+        )
+
+
+@pytest.mark.parametrize("reason", ["", "   ", 42])
+def test_script_reason_must_be_non_empty_string(reason):
+    with pytest.raises(ValueError, match=r"raw\.sources\[0\]\.reason must be a non-empty"):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "script",
+                "reason": reason,
+                "args": {"command": "echo ok", "output": "out.csv"},
+            },
+            field_name="raw.sources[0]",
+        )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"purpose": "api_harvest"}, {"reason": "serve un client custom"}],
+)
+def test_purpose_and_reason_only_for_script(extra: dict):
+    with pytest.raises(ValueError, match=r"è supportato solo da type=script"):
+        RawSourceConfig.from_dict(
+            {
+                "name": "s",
+                "type": "http_file",
+                "args": {"url": "https://example.test/x.csv"},
+                **extra,
+            },
+            field_name="raw.sources[0]",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -301,3 +441,206 @@ def test_script_non_utf8_stderr_non_blocca(script_dir: Path, capfd):
     err = capfd.readouterr().err
     assert "prima" in err
     assert "dopo" in err
+
+
+# ---------------------------------------------------------------------------
+# Provenienza: dettagli runtime + manifest opzionale
+# ---------------------------------------------------------------------------
+
+
+def test_script_detailed_without_manifest(script_dir: Path):
+    """Senza manifest il fetch funziona; il manifest risulta assente."""
+    output_file = script_dir / "out.csv"
+    script = _make_script(
+        script_dir,
+        output_file,
+        f'echo "a,b" > {output_file}',
+    )
+    payload, origin, details = fetch_payload_detailed(
+        "script",
+        {},
+        {"command": f"bash {script}", "output": "out.csv"},
+        base_dir=script_dir,
+    )
+    assert payload == b"a,b\n"
+    assert origin == "out.csv"
+    assert details["returncode"] == 0
+    assert details["output"] == "out.csv"
+    assert details["timeout_seconds"] == 600
+    assert details["duration_seconds"] >= 0
+    assert details["manifest"] == {"status": "absent"}
+    assert details["script_files"] == []
+
+
+def test_script_detailed_reads_and_validates_manifest(script_dir: Path):
+    """Il manifest scritto da TOOLKIT_SCRIPT_MANIFEST viene validato e hashato."""
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    manifest = {
+        "inputs": [{"url": "https://example.test/data.zip", "rows": 2}],
+        "output_rows": 2,
+        "transformations": [{"op": "select_entries", "detail": "scrutini"}],
+        "source_files": ["gen.sh"],
+        "warnings": ["prova"],
+    }
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        f"{json.dumps(manifest)}\n"
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    payload, _origin, details = fetch_payload_detailed(
+        "script",
+        {},
+        {"command": f"bash {script}", "output": "out.csv"},
+        base_dir=script_dir,
+    )
+    assert payload == b"a,b\n"
+    assert details["manifest"]["status"] == "ok"
+    assert details["manifest"]["inputs"] == manifest["inputs"]
+    assert details["manifest"]["output_rows"] == 2
+    assert details["manifest"]["transformations"] == manifest["transformations"]
+    assert details["manifest"]["warnings"] == ["prova"]
+    assert details["script_files"][0]["file"] == "gen.sh"
+    assert len(details["script_files"][0]["sha256"]) == 64
+
+
+def test_script_detailed_rejects_malformed_manifest(script_dir: Path):
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        'echo "{not json" > "$TOOLKIT_SCRIPT_MANIFEST"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    with pytest.raises(DownloadError, match="Invalid script manifest"):
+        fetch_payload_detailed(
+            "script",
+            {},
+            {"command": f"bash {script}", "output": "out.csv"},
+            base_dir=script_dir,
+        )
+
+
+def test_script_detailed_rejects_non_utf8_manifest(script_dir: Path):
+    """Manifest con byte non UTF-8 → DownloadError, non UnicodeDecodeError."""
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "printf '\\377\\376' > \"$TOOLKIT_SCRIPT_MANIFEST\"\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    with pytest.raises(DownloadError, match="Invalid script manifest"):
+        fetch_payload_detailed(
+            "script",
+            {},
+            {"command": f"bash {script}", "output": "out.csv"},
+            base_dir=script_dir,
+        )
+
+
+def test_script_detailed_rejects_absolute_manifest_source_file(script_dir: Path):
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        '{"source_files": ["/etc/hosts"]}\n'
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    with pytest.raises(DownloadError, match="source file must be relative"):
+        fetch_payload_detailed(
+            "script",
+            {},
+            {"command": f"bash {script}", "output": "out.csv"},
+            base_dir=script_dir,
+        )
+
+
+def test_script_detailed_allows_shared_helper_relative_path(script_dir: Path):
+    """Un helper condiviso del repo (../...) e' un source_file legittimo."""
+    shared = script_dir.parent / "shared_helper.py"
+    shared.write_text("# helper\n", encoding="utf-8")
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        '{"source_files": ["../shared_helper.py"]}\n'
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    _payload, _origin, details = fetch_payload_detailed(
+        "script",
+        {},
+        {"command": f"bash {script}", "output": "out.csv"},
+        base_dir=script_dir,
+    )
+    assert details["script_files"][0]["file"] == "../shared_helper.py"
+    assert len(details["script_files"][0]["sha256"]) == 64
+
+
+def test_run_raw_records_script_provenance_and_manifest_urls(script_dir: Path, tmp_path: Path):
+    """Il run RAW salva source_provenance e propaga gli URL del manifest."""
+    from toolkit.raw import run as raw_run
+
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        '{"inputs": [{"url": "https://example.test/data.csv"}], "output_rows": 1, '
+        '"source_files": ["gen.sh"]}\n'
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    cfg = {
+        "output_policy": "overwrite",
+        "sources": [
+            {
+                "name": "src",
+                "type": "script",
+                "primary": True,
+                "args": {
+                    "command": f"bash {script}",
+                    "output": "out.csv",
+                    "filename": "out.csv",
+                },
+            }
+        ],
+    }
+    root = tmp_path / "root"
+    result = raw_run.run_raw(
+        "ds",
+        2024,
+        str(root),
+        cfg,
+        logging.getLogger("t"),
+        base_dir=script_dir,
+    )
+    assert result["source_urls"] == ["https://example.test/data.csv"]
+
+    meta = json.loads(
+        (root / "data" / "raw" / "ds" / "2024" / "metadata.json").read_text(encoding="utf-8")
+    )
+    provenance = meta["source_provenance"]["src"]
+    assert provenance["returncode"] == 0
+    assert provenance["manifest"]["status"] == "ok"
+    assert provenance["script_files"][0]["file"] == "gen.sh"
+    assert provenance["command"].endswith(str(script))

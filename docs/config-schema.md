@@ -107,6 +107,66 @@ la variabile env il comportamento resta diretto. Il campo su altri tipi fonte
 
 `raw.sources[].args` e `raw.extractor.args` devono essere sempre oggetti YAML, non liste o stringhe.
 
+Per `type: script` le chiavi ammesse in `args` sono validate al load:
+
+| Campo | Tipo | Obbligatorio | Note |
+|---|---|---|---|
+| `command` | `string` | sì | comando shell, può contenere `{year}` |
+| `output` | `string` | sì | file prodotto relativo alla directory del candidate, confinato sotto di essa |
+| `filename` | `string` | no | nome del file in RAW `out/` |
+| `upstream_url` | `string` | no | metadata letto da source-observatory per il drift del source catalog |
+
+Chiavi sconosciute, valori vuoti/non stringa o `command`/`output` mancanti sono
+un errore esplicito. Il tipo resta disabilitato di default
+(`TOOLKIT_ALLOW_SCRIPT_SOURCE=1`).
+
+Per `type: script` sono ammessi anche due campi top-level sulla sorgente:
+
+| Campo | Tipo | Default | Note |
+|---|---|---|---|
+| `purpose` | enum | `null` | scopo dichiarato; in v0 opzionale (`validate config` avvisa se manca) |
+| `reason` | `string` | `null` | motivo breve in testo libero (es. perché non basta un tipo nativo) |
+
+Valori `purpose`: `archive_select`, `multi_source_union`, `split_parts_join`,
+`multi_url`, `api_harvest`, `url_discovery`, `format_parse`, `web_flow`,
+`chunked_download`, `other`. Su tipi diversi da `script` questi campi sono
+rifiutati.
+
+### Provenienza `script`: dettagli runtime e manifest
+
+Per ogni sorgente `script` il RAW metadata (`raw/<dataset>/<year>/metadata.json`)
+registra in `source_provenance.<source_name>` i dettagli di esecuzione:
+`command`, `cwd`, `output`, `returncode`, `duration_seconds`, `timeout_seconds`,
+`script_files` (hash degli eventuali file di codice dichiarati) e `manifest`.
+
+Il subprocess riceve la variabile `TOOLKIT_SCRIPT_MANIFEST=<path>`: se lo
+script scrive lì un JSON valido, il toolkit lo valida e lo include nel
+metadata; se non lo scrive il run funziona come prima (`manifest.status:
+absent`). Campi ammessi:
+
+```json
+{
+  "inputs": [{"url": "https://...", "file": "...", "bytes": 0, "sha256": "...", "rows": 0}],
+  "output_rows": 0,
+  "transformations": [{"op": "select_entries", "detail": "..."}],
+  "source_files": ["preprocess.py"],
+  "warnings": []
+}
+```
+
+Per scrivere il manifest dagli script senza duplicare JSON/OS si può usare
+`toolkit.core.script_manifest.write_script_manifest(inputs=..., output_rows=...,
+transformations=..., source_files=..., warnings=...)`: senza la variabile
+`TOOLKIT_SCRIPT_MANIFEST` è un no-op.
+
+Gli URL `inputs[].url` dichiarati nel manifest entrano in `source_urls` del
+run record (usati da `inspect provenance`). `source_files` sono path relativi
+alla directory del candidate (possono usare `../` per helper condivisi del
+repo, non path assoluti) e hashati (`sha256`). Manifest malformato, chiavi
+ignote o file inesistenti/assoluti → errore esplicito del fetch. Chiavi
+ammesse: `inputs` (voci con sole chiavi `url`/`file`/`bytes`/`sha256`/`rows`),
+`output_rows`, `transformations`, `source_files`, `warnings`.
+
 ### Fetch incrementale (`raw.sources[].incremental`)
 
 Per le fonti **append-only** (stream: voti, atti, interventi) il toolkit può

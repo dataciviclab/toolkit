@@ -28,7 +28,7 @@ Lettura equivalente a livello package:
 - advanced tooling: run parziali, `inspect config --mode profile`, `inspect config --diff`
 - compatibility only: config legacy e alias storici
 
-Sorgenti builtin supportate dal runtime canonico: `local_file`, `http_file`, `http_post_file`, `ckan`, `sdmx`, `sparql`, `dbnomics` (catalogo unico in `toolkit.core.source_types` — registry, dispatch e contratto AI sono generati da lì). Il tipo `script` esiste ma è disabilitato di default (`TOOLKIT_ALLOW_SCRIPT_SOURCE=1`). Il runtime può conservare `.xlsx` e `.xls` in RAW e leggerli in CLEAN — il file originale resta l'artefatto sorgente.
+Sorgenti builtin supportate dal runtime canonico: `local_file`, `http_file`, `http_post_file`, `ckan`, `sdmx`, `sparql`, `dbnomics` (catalogo unico in `toolkit.core.source_types` — registry, dispatch e contratto AI sono generati da lì). Il tipo `script` esiste ma è disabilitato di default (`TOOLKIT_ALLOW_SCRIPT_SOURCE=1`); i suoi `args` (`command`, `output`, `filename`, `upstream_url`) sono validati al load e ammette i campi dichiarativi `purpose`/`reason` (opzionali in v0, warning in `validate config` se manca `purpose`). Il runtime può conservare `.xlsx` e `.xls` in RAW e leggerli in CLEAN — il file originale resta l'artefatto sorgente.
 
 Regola pratica:
 

@@ -156,11 +156,11 @@ absent`). Campi ammessi:
 
 Gli URL `inputs[].url` dichiarati nel manifest entrano in `source_urls` del
 run record (usati da `inspect provenance`). `source_files` sono path relativi
-alla directory del candidate, confinati sotto di essa e hashati (`sha256`).
-Manifest malformato, chiavi ignote o file fuori dalla directory → errore
-esplicito del fetch. Chiavi ammesse: `inputs` (voci con sole chiavi
-`url`/`file`/`bytes`/`sha256`/`rows`), `output_rows`, `transformations`,
-`source_files`, `warnings`.
+alla directory del candidate (possono usare `../` per helper condivisi del
+repo, non path assoluti) e hashati (`sha256`). Manifest malformato, chiavi
+ignote o file inesistenti/assoluti → errore esplicito del fetch. Chiavi
+ammesse: `inputs` (voci con sole chiavi `url`/`file`/`bytes`/`sha256`/`rows`),
+`output_rows`, `transformations`, `source_files`, `warnings`.
 
 ### Fetch incrementale (`raw.sources[].incremental`)
 

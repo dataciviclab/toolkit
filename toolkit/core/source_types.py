@@ -331,16 +331,11 @@ def _parse_script_manifest(
     ):
         raise DownloadError("Invalid script manifest: 'source_files' must be a list of paths")
 
-    root_resolved = candidate_root.resolve()
     hashed_files: list[dict[str, str]] = []
     for rel in source_files_raw:
+        if Path(rel).is_absolute():
+            raise DownloadError(f"Script manifest source file must be relative: {rel}")
         src = (candidate_root / rel).resolve()
-        try:
-            src.relative_to(root_resolved)
-        except ValueError:
-            raise DownloadError(
-                f"Script manifest source file is outside candidate base directory: {rel}"
-            ) from None
         if not src.is_file():
             raise DownloadError(f"Script manifest source file not found: {rel}")
         hashed_files.append({"file": rel, "sha256": hashlib.sha256(src.read_bytes()).hexdigest()})

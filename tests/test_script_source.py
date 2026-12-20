@@ -527,25 +527,50 @@ def test_script_detailed_rejects_malformed_manifest(script_dir: Path):
         )
 
 
-def test_script_detailed_rejects_manifest_source_file_outside_root(script_dir: Path):
+def test_script_detailed_rejects_absolute_manifest_source_file(script_dir: Path):
     output_file = script_dir / "out.csv"
     script = script_dir / "gen.sh"
     script.write_text(
         "#!/bin/bash\n"
         f'echo "a,b" > {output_file}\n'
         "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
-        '{"source_files": ["../escape.py"]}\n'
+        '{"source_files": ["/etc/hosts"]}\n'
         "JSON\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
-    with pytest.raises(DownloadError, match="outside candidate base directory"):
+    with pytest.raises(DownloadError, match="source file must be relative"):
         fetch_payload_detailed(
             "script",
             {},
             {"command": f"bash {script}", "output": "out.csv"},
             base_dir=script_dir,
         )
+
+
+def test_script_detailed_allows_shared_helper_relative_path(script_dir: Path):
+    """Un helper condiviso del repo (../...) e' un source_file legittimo."""
+    shared = script_dir.parent / "shared_helper.py"
+    shared.write_text("# helper\n", encoding="utf-8")
+    output_file = script_dir / "out.csv"
+    script = script_dir / "gen.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        f'echo "a,b" > {output_file}\n'
+        "cat > \"$TOOLKIT_SCRIPT_MANIFEST\" <<'JSON'\n"
+        '{"source_files": ["../shared_helper.py"]}\n'
+        "JSON\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    _payload, _origin, details = fetch_payload_detailed(
+        "script",
+        {},
+        {"command": f"bash {script}", "output": "out.csv"},
+        base_dir=script_dir,
+    )
+    assert details["script_files"][0]["file"] == "../shared_helper.py"
+    assert len(details["script_files"][0]["sha256"]) == 64
 
 
 def test_run_raw_records_script_provenance_and_manifest_urls(script_dir: Path, tmp_path: Path):

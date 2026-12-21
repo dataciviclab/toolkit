@@ -101,6 +101,32 @@ def test_sniff_encoding_falls_back_to_latin1_for_undefined_cp1252_bytes(tmp_path
 
 
 @pytest.mark.policy
+def test_sniff_delim_ignores_delimiters_inside_quotes():
+    """Un delim dentro le virgolette non deve contare (prima vinceva ';' a pari punteggio)."""
+    sample = '"a;b",1\n"c;d",2\n"e;f",3\n'
+    assert sniff_delim(sample) == ","
+
+
+@pytest.mark.policy
+def test_sniff_decimal_quoted_italian_number_with_comma_delim():
+    """Con delim ',' un campo quotato '1.234,56' resta un solo campo: virgola decimale."""
+    sample = 'nome,valore,flag\nx,"1.234,56",y\nz,"2.345,67",y\n'
+    assert sniff_decimal(sample, delim=",") == ","
+
+
+@pytest.mark.policy
+def test_sniff_source_file_quoted_header_keeps_names_clean(tmp_path: Path):
+    p = tmp_path / "q.csv"
+    p.write_text(
+        '"nome,cognome";valore\n"Rossi,Mario";10\n"Bianchi,Anna";20\n',
+        encoding="utf-8",
+    )
+    hints = sniff_source_file(p)
+    assert hints["delim_suggested"] == ";"
+    assert hints["columns_preview"] == ["nome,cognome", "valore"]
+
+
+@pytest.mark.policy
 def test_suggest_skip_for_preamble_line():
     sample = (
         "Produzione e raccolta differenziata su scala comunale anno 2022 (ISPRA)\n"

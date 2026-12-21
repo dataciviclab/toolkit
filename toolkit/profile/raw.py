@@ -28,7 +28,12 @@ from toolkit.core.paths import RAW_PROFILE, RAW_PROFILE_DIR
 from toolkit.core.io import read_json_or_none, write_json_atomic
 from toolkit.core.sql_utils import q_ident
 from toolkit.profile._sniff_encoding import is_binary_file as _is_binary_file, sniff_encoding
-from toolkit.profile._sniff_delimiter import sniff_decimal, sniff_delim, suggest_skip
+from toolkit.profile._sniff_delimiter import (
+    count_delimited_fields,
+    sniff_decimal,
+    sniff_delim,
+    suggest_skip,
+)
 from toolkit.profile._column_profile import _build_mapping_suggestions, _normalize_colname
 
 
@@ -121,7 +126,11 @@ def _raw_files(raw_dir: Path) -> list[Path]:
 def _preview_columns(header_line: str | None, delim: str | None) -> list[str]:
     if not header_line or not delim:
         return []
-    parts = [segment.strip() for segment in header_line.split(delim)]
+    try:
+        row = next(csv.reader([header_line], delimiter=delim), [])
+        parts = [segment.strip() for segment in row]
+    except csv.Error:
+        parts = [segment.strip() for segment in header_line.split(delim)]
     return [_normalize_colname(part) for part in parts if part.strip()]
 
 
@@ -639,7 +648,7 @@ def profile_with_read_cfg(
                 sep_effective = (
                     effective_read_cfg.get("sep") or effective_read_cfg.get("delim") or ";"
                 )
-                true_header_tokens = true_header_line.count(sep_effective) + 1
+                true_header_tokens = count_delimited_fields(true_header_line, sep_effective)
                 if len(columns_raw) > true_header_tokens:
                     warnings.append(
                         f"header_data_cols_mismatch: header has {true_header_tokens} tokens, "

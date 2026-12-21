@@ -121,7 +121,7 @@ def config(
         # documentato come generatore del profilo RAW (poi raw_profile legge
         # l'artefatto appena scritto). Senza questo passaggio leggeva solo un
         # raw_profile.json preesistente e falliva se mancava.
-        if mode.strip().lower() == "profile" and config_path:
+        if mode.strip().lower() == "profile" and layer.strip().lower() == "raw" and config_path:
             from toolkit.cli.inspect.profile_ops import run_profile
             from toolkit.core.config import load_config
             from toolkit.core.logging import get_logger

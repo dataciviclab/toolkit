@@ -18,6 +18,7 @@ from toolkit.domain.inspect_utils import (
 from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
 from toolkit.core.config import load_config
 from toolkit.core.duckdb_shape import parquet_row_count
+from toolkit.profile.raw import profile_warning_messages
 
 
 # ---------------------------------------------------------------------------
@@ -484,12 +485,16 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     raw_val = raw.get("validation") or {}
     clean_val = clean.get("validation") or {}
     mart_val = mart.get("validation") or {}
-    raw_profile_warnings = raw.get("raw_warnings") or []
+    raw_profile_warnings = profile_warning_messages(
+        list(raw.get("raw_warnings") or []) + list(raw.get("profile_warnings") or [])
+    )
     if raw.get("profile_status") == "failed":
-        raw_profile_warnings = list(raw_profile_warnings) + [
+        raw_profile_empty = (
             "raw_profile_empty: il profilo RAW non ha prodotto colonne "
             f"({raw.get('profile_columns') or 0} colonne) — hint CLEAN ridotti allo sniff leggero"
-        ]
+        )
+        if raw_profile_empty not in raw_profile_warnings:
+            raw_profile_warnings.append(raw_profile_empty)
     raw_profile_hints = {
         "encoding": raw.get("encoding_suggested"),
         "delim": raw.get("delim_suggested"),

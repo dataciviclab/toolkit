@@ -118,6 +118,33 @@ def test_inspect_profile_generates_and_refreshes_profile(
     assert "Colonne:" in result.output
 
 
+@pytest.mark.contract
+def test_inspect_profile_wrong_layer_has_no_side_effects(
+    project_example: Path, runner, chdir_tmp: Path
+) -> None:
+    """Senza `-l raw` il comando fallisce prima di creare/scrivere il profilo."""
+    config_path = project_example / "dataset.yml"
+    raw_year = project_example / "_smoke_out" / "data" / "raw" / "project_example" / "2022"
+
+    result = runner.invoke(
+        app,
+        [
+            "inspect",
+            "config",
+            "--mode",
+            "profile",
+            "--config",
+            str(config_path),
+            "--year",
+            "2022",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "mode=profile" in result.output and "layer=raw" in result.output
+    assert not raw_year.exists()
+
+
 def test_inspect_config_profile_requires_config(tmp_path: Path, runner, chdir_tmp: Path) -> None:
     """inspect config --mode profile senza --config deve dare errore."""
     result = runner.invoke(app, ["inspect", "config", "--mode", "profile"])

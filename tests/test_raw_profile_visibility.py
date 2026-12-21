@@ -124,6 +124,63 @@ def test_inspect_raw_schema_payload_includes_profile_warnings(tmp_path: Path):
 
 
 @pytest.mark.contract
+def test_review_readiness_includes_profile_warnings(tmp_path: Path):
+    """`review_readiness` deve propagare i warning del profilo RAW, non solo lo sniff."""
+    from toolkit.domain.readiness import review_readiness, summary
+    from toolkit.core.paths import layer_year_dir
+
+    proj = tmp_path
+    (proj / "sql").mkdir()
+    (proj / "sql" / "clean.sql").write_text("select 1 as x", encoding="utf-8")
+    config_path = proj / "dataset.yml"
+    config_path.write_text(
+        "\n".join(
+            [
+                f'root: "{(proj / "out").as_posix()}"',
+                "dataset:",
+                '  name: "ds"',
+                "  years: [2024]",
+                "raw: {}",
+                "clean:",
+                '  sql: "sql/clean.sql"',
+                "mart: {}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    raw_year = layer_year_dir(proj / "out", "raw", "ds", 2024)
+    raw_year.mkdir(parents=True)
+    (raw_year / "data.csv").write_text("a\n1\n", encoding="utf-8")
+    (raw_year / METADATA).write_text(
+        json.dumps(
+            {
+                "primary_output_file": "data.csv",
+                "profile_hints": {"file_used": "data.csv", "warnings": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    profile_dir = raw_year / RAW_PROFILE_DIR
+    profile_dir.mkdir()
+    (profile_dir / RAW_PROFILE).write_text(
+        json.dumps(
+            {
+                "file_used": "data.csv",
+                "columns_raw": ["a"],
+                "row_count": 1,
+                "warnings": ["mixed_numeric_format: colonna 'a': 1 comma, 1 dot"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    s = summary(str(config_path), 2024)
+    assert any("mixed_numeric_format" in w for w in s["layers"]["raw"]["profile_warnings"])
+    r = review_readiness(str(config_path), 2024)
+    assert any("mixed_numeric_format" in w for w in r["layers"]["raw"]["profile_warnings"])
+
+
+@pytest.mark.contract
 def test_load_raw_profile_status_missing_profile(tmp_path: Path):
     state = load_raw_profile_status(tmp_path)
 

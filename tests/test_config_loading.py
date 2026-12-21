@@ -75,6 +75,20 @@ def test_load_config_ok(tmp_path: Path):
 
 
 @pytest.mark.contract
+def test_load_config_reads_dataset_time_coverage(tmp_path: Path):
+    yml = _yml(
+        tmp_path / "dataset.yml",
+        dataset={
+            "name": "demo",
+            "years": [2026],
+            "time_coverage": {"start_year": 2016, "end_year": 2026},
+        },
+    )
+    cfg = load_config(yml)
+    assert cfg.time_coverage == {"start_year": 2016, "end_year": 2026}
+
+
+@pytest.mark.contract
 def test_load_config_parses_duckdb_memory_limit(tmp_path: Path):
     """duckdb.memory_limit viene letto e default assente → None."""
     yml = tmp_path / "dataset.yml"

@@ -139,6 +139,7 @@ def _generate_profile(
     files_written: list[dict],
     clean_cfg: dict,
     logger,
+    year_bounds: tuple[int, int] | None = None,
 ) -> tuple[dict | None, dict[str, object] | None]:
     """Sniff + profilo del file primario → ``(profile_hints, profile_meta)``.
 
@@ -165,6 +166,7 @@ def _generate_profile(
             primary_file=primary_output_path,
             read_mode=str((clean_cfg or {}).get("read_mode") or "fallback"),
             source_files=profile_source_files,
+            year_bounds=year_bounds,
             logger=logger,
         )
         write_raw_profile(out_dir / "_profile", raw_profile)
@@ -204,6 +206,7 @@ def run_raw(
     clean_cfg: dict | None = None,
     sample_bytes: int | None = None,
     source_id: str | None = None,
+    year_bounds: tuple[int, int] | None = None,
 ):
     """
     Supporta:
@@ -561,6 +564,7 @@ def run_raw(
                 files_written=files_written,
                 clean_cfg=clean_cfg or {},
                 logger=logger,
+                year_bounds=year_bounds,
             )
             if profile_meta is not None:
                 # Chiave del riuso: il profilo dipende dal dataset.yml

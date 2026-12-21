@@ -127,6 +127,69 @@ def test_sniff_source_file_quoted_header_keeps_names_clean(tmp_path: Path):
 
 
 @pytest.mark.policy
+def test_profile_warns_mixed_numeric_format(tmp_path: Path):
+    """Colonna con decimali a virgola e a punto: warning + audit, senza correggere."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text(
+        "voce;importo;migliaia\nA;1.234,56;1.234\nB;1150;2.345\nC;3250000000.00;1.234\n",
+        encoding="utf-8",
+    )
+
+    profile = profile_raw(raw_dir, "demo", 2024, read_cfg={"all_varchar": True})
+
+    counts = profile.numeric_audit["importo"]
+    assert counts["comma_decimal"] == 1
+    assert counts["dot_decimal"] == 1
+    assert counts["integer"] == 1
+    mixed = [w for w in profile.warnings if "mixed_numeric_format" in w]
+    assert len(mixed) == 1
+    assert "importo" in mixed[0]
+    assert "1 comma, 1 dot" in mixed[0]
+    # Solo migliaia italiane ("1.234") non è formato misto.
+    assert "migliaia" not in mixed[0]
+    assert profile.numeric_audit["migliaia"]["thousands_it"] == 3
+
+
+@pytest.mark.policy
+def test_profile_audits_date_years_out_of_range(tmp_path: Path):
+    """Date con anni refuso oltre il campione di 30 righe vengono segnalate."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text(
+        "data;valore\n30/03/2026;1\n13/05/0026;2\n01/01/1969;3\n",
+        encoding="utf-8",
+    )
+
+    profile = profile_raw(
+        raw_dir,
+        "demo",
+        2026,
+        read_cfg={"all_varchar": True},
+        year_bounds=(2016, 2026),
+    )
+
+    audit = profile.date_audit["columns"]["data"]
+    assert audit["min_year"] == 26
+    assert audit["max_year"] == 2026
+    assert audit["out_of_range"] == 2
+    assert "01/01/1969" in audit["examples"]
+    assert any(
+        "date_year_out_of_range" in w and "data" in w and "2016-2026" in w for w in profile.warnings
+    )
+
+
+@pytest.mark.pure_unit
+def test_dataset_year_bounds_from_time_coverage():
+    from toolkit.core.config import dataset_year_bounds
+    from tests.helpers import make_config
+
+    cfg = make_config(time_coverage={"start_year": 2016, "end_year": 2026})
+    assert dataset_year_bounds(cfg) == (2016, 2026)
+    assert dataset_year_bounds(make_config()) is None
+
+
+@pytest.mark.policy
 def test_suggest_skip_for_preamble_line():
     sample = (
         "Produzione e raccolta differenziata su scala comunale anno 2022 (ISPRA)\n"
@@ -161,6 +224,8 @@ def test_raw_profile_json_persists_runtime_fields(tmp_path: Path):
         "rejected_rows",
         "reject_reasons",
         "ignore_errors_strict_readable",
+        "numeric_audit",
+        "date_audit",
     ):
         assert key in payload
     assert payload["null_counts"] == {"data": 0.0, "valore": 50.0}

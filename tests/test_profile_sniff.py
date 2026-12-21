@@ -77,6 +77,30 @@ def test_sniff_encoding_latin1(tmp_path: Path):
 
 
 @pytest.mark.policy
+def test_sniff_encoding_prefers_cp1252_over_latin1(tmp_path: Path):
+    """Cp1252 viene provato prima di latin-1 (che decodifica qualsiasi byte).
+
+    Il byte 0x80 è ``€`` in cp1252 e un controllo in latin-1: con latin-1
+    prima, windows-1252 non era mai raggiungibile.
+    """
+    p = tmp_path / "euro.csv"
+    p.write_bytes("voce;prezzo\nPUN (€/kWh);1,5\n".encode("cp1252"))
+    enc, txt = sniff_encoding(p)
+    assert enc.lower() in {"cp1252", "windows-1252"}
+    assert "€" in txt
+
+
+@pytest.mark.policy
+def test_sniff_encoding_falls_back_to_latin1_for_undefined_cp1252_bytes(tmp_path: Path):
+    """Un byte non definito in cp1252 (0x81) usa il fallback latin-1."""
+    p = tmp_path / "ctrl.csv"
+    p.write_bytes(b"a;b\ncitt\xe0;\x81\n")
+    enc, txt = sniff_encoding(p)
+    assert enc.lower() == "latin-1"
+    assert "città" in txt
+
+
+@pytest.mark.policy
 def test_suggest_skip_for_preamble_line():
     sample = (
         "Produzione e raccolta differenziata su scala comunale anno 2022 (ISPRA)\n"

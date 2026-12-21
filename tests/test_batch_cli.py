@@ -381,3 +381,291 @@ def test_batch_forwards_refresh_support(tmp_path: Path, monkeypatch: pytest.Monk
     )
     assert result.exit_code == 0, result.output
     assert captured["refresh_support"] is False
+
+
+@pytest.mark.contract
+def test_batch_step_flag_is_forwarded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``run --batch --step clean`` propaga lo step a ``_run_pipeline``; default all."""
+    configs_file = _write_configs_file(tmp_path, "project")
+    captured: dict[str, object] = {}
+
+    def fake_run_pipeline(config: str, **kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {
+            "status": "passed",
+            "dataset_name": "batch_step",
+            "years": [2023],
+            "steps": {},
+        }
+
+    monkeypatch.setattr(cmd_run, "_run_pipeline", fake_run_pipeline)
+    runner = CliRunner()
+
+    result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--step", "clean", "--json"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert captured["step"] == "clean"
+    assert json.loads(result.stdout)["rows"][0]["step"] == "clean"
+
+    captured.clear()
+    result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file)],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert captured["step"] == "all"
+
+
+@pytest.mark.contract
+def test_batch_step_cli_rejects_invalid_and_requires_batch() -> None:
+    """--step accetta solo all|raw|clean|mart e senza --batch rimanda ai subcomandi."""
+    runner = CliRunner()
+
+    invalid = runner.invoke(
+        app,
+        ["run", "--batch", "batch.txt", "--step", "probe"],
+        catch_exceptions=False,
+    )
+    assert invalid.exit_code == 2
+    assert "Invalid --step 'probe'" in invalid.output
+
+    no_batch = runner.invoke(
+        app,
+        ["run", "--step", "clean"],
+        catch_exceptions=False,
+    )
+    assert no_batch.exit_code == 2
+    assert "--step requires --batch" in no_batch.output
+
+
+@pytest.mark.contract
+def test_batch_step_runs_only_requested_layer(tmp_path: Path) -> None:
+    """--step raw/clean/mart esegue un layer per volta e non richiede gli altri."""
+    project = tmp_path / "project_steps"
+    _write_batch_project(project, "batch_steps", 2023)
+    configs_file = _write_configs_file(tmp_path, "project_steps")
+    runner = CliRunner()
+
+    raw_result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--step", "raw"],
+        catch_exceptions=False,
+    )
+    assert raw_result.exit_code == 0, raw_result.output
+    assert (project / "out" / "data" / "raw" / "batch_steps" / "2023").is_dir()
+    assert not (project / "out" / "data" / "clean" / "batch_steps").exists()
+
+    clean_result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--step", "clean"],
+        catch_exceptions=False,
+    )
+    assert clean_result.exit_code == 0, clean_result.output
+    assert (project / "out" / "data" / "clean" / "batch_steps" / "2023").is_dir()
+    assert not (project / "out" / "data" / "mart" / "batch_steps").exists()
+
+    mart_result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--step", "mart"],
+        catch_exceptions=False,
+    )
+    assert mart_result.exit_code == 0, mart_result.output
+    assert (
+        project / "out" / "data" / "mart" / "batch_steps" / "2023" / "mart_totali.parquet"
+    ).exists()
+
+
+@pytest.mark.contract
+def test_batch_failure_label_uses_parent_slug_for_missing_config(tmp_path: Path) -> None:
+    """Se il config non si carica, il report usa lo slug della dir, non 'dataset'."""
+    ghost = tmp_path / "ghost_dataset" / "dataset.yml"
+    configs_file = tmp_path / "batch.txt"
+    configs_file.write_text(f"{ghost}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--json"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    assert report["rows"][0]["dataset"] == "ghost_dataset"
+    assert report["failures"][0]["dataset"] == "ghost_dataset"
+
+
+@pytest.mark.contract
+def test_preflight_batch_json_reports_all_configs(tmp_path: Path) -> None:
+    """``run preflight --batch --sql-only --json`` aggrega i config in un report."""
+    project_a = tmp_path / "proj_a"
+    project_b = tmp_path / "proj_b"
+    _write_batch_project(project_a, "pre_a", 2023)
+    _write_batch_project(project_b, "pre_b", 2024)
+    configs_file = _write_configs_file(tmp_path, "proj_a", "proj_b")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "preflight", "--batch", str(configs_file), "--sql-only", "--json"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["summary"] == {"total": 2, "passed": 2, "failed": 0}
+    assert [row["dataset"] for row in report["rows"]] == ["pre_a", "pre_b"]
+    assert all(row["status"] == "SUCCESS" for row in report["rows"])
+    assert all(row["config_ok"] is True for row in report["rows"])
+    assert all(row["sql_syntax_ok"] is True for row in report["rows"])
+    assert report["failures"] == []
+
+
+@pytest.mark.contract
+def test_preflight_batch_reports_sql_syntax_failure(tmp_path: Path) -> None:
+    """Una config con SQL rotto esce 1, senza bloccare le altre del batch."""
+    good = tmp_path / "good_ds"
+    bad = tmp_path / "bad_ds"
+    _write_batch_project(good, "pre_good", 2023)
+    _write_batch_project(bad, "pre_bad", 2024)
+    write_text(bad / "sql" / "clean.sql", "SELECT FROM ???")
+    configs_file = _write_configs_file(tmp_path, "good_ds", "bad_ds")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "preflight", "--batch", str(configs_file), "--sql-only", "--json"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    assert report["summary"] == {"total": 2, "passed": 1, "failed": 1}
+    rows = {row["dataset"]: row for row in report["rows"]}
+    assert rows["pre_good"]["status"] == "SUCCESS"
+    assert rows["pre_bad"]["status"] == "FAILED"
+    assert rows["pre_bad"]["sql_syntax_ok"] is False
+    assert report["failures"] == []
+
+    human = runner.invoke(
+        app,
+        ["run", "preflight", "--batch", str(configs_file), "--sql-only"],
+        catch_exceptions=False,
+    )
+    assert human.exit_code == 1
+    assert "Preflight Report" in human.output
+    assert "pre_bad" in human.output
+    assert "sql:" in human.output
+
+
+@pytest.mark.contract
+def test_preflight_batch_rejects_config_and_batch(tmp_path: Path) -> None:
+    """``--batch`` e ``--config`` insieme sono un errore d'uso."""
+    configs_file = _write_configs_file(tmp_path, "project")
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "preflight", "--config", "dataset.yml", "--batch", str(configs_file)],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 2
+    assert "Use either --batch or --config" in result.output
+
+
+@pytest.mark.contract
+def test_preflight_batch_missing_config_records_failure(tmp_path: Path) -> None:
+    """Un config non caricabile finisce in failures con lo slug della directory."""
+    ghost = tmp_path / "ghost_preflight" / "dataset.yml"
+    configs_file = tmp_path / "batch.txt"
+    configs_file.write_text(f"{ghost}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "preflight", "--batch", str(configs_file), "--json"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    assert report["rows"][0]["dataset"] == "ghost_preflight"
+    assert report["failures"][0]["dataset"] == "ghost_preflight"
+
+
+@pytest.mark.contract
+def test_batch_years_flag_forwards_latest_and_single_year(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--years`` (anche ``latest``) e ``--year`` arrivano a ``_run_pipeline``."""
+    configs_file = _write_configs_file(tmp_path, "project")
+    captured: dict[str, object] = {}
+
+    def fake_run_pipeline(config: str, **kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {
+            "status": "passed",
+            "dataset_name": "batch_years",
+            "years": [2024],
+            "steps": {},
+        }
+
+    monkeypatch.setattr(cmd_run, "_run_pipeline", fake_run_pipeline)
+    runner = CliRunner()
+
+    latest = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--years", "latest"],
+        catch_exceptions=False,
+    )
+    assert latest.exit_code == 0, latest.output
+    assert captured["years"] == "latest"
+
+    captured.clear()
+    single = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--year", "2024"],
+        catch_exceptions=False,
+    )
+    assert single.exit_code == 0, single.output
+    assert captured["years"] == "2024"
+
+    both = runner.invoke(
+        app,
+        ["run", "--batch", str(configs_file), "--year", "2024", "--years", "latest"],
+        catch_exceptions=False,
+    )
+    assert both.exit_code == 2
+    assert "Use either --year or --years" in both.output
+
+
+@pytest.mark.contract
+def test_preflight_batch_accepts_years_latest(tmp_path: Path) -> None:
+    """``run preflight --batch --years latest`` risolve l'ultimo anno configurato."""
+    project = tmp_path / "proj_latest"
+    _write_batch_project(project, "pre_latest", 2023)
+    configs_file = _write_configs_file(tmp_path, "proj_latest")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "preflight",
+            "--batch",
+            str(configs_file),
+            "--years",
+            "latest",
+            "--sql-only",
+            "--json",
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["summary"] == {"total": 1, "passed": 1, "failed": 0}
+    assert report["rows"][0]["years"] == "2023"

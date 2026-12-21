@@ -53,7 +53,8 @@ La CI di `dataset-incubator` carica su GCS dopo ogni run validato.
 | Comando | Cosa fa |
 |---|---|
 | `toolkit run` | Esecuzione completa RAW→CLEAN→MART (default) |
-| `toolkit run --batch <file>` | Esegue piú dataset in sequenza |
+| `toolkit run --batch <file>` | Esegue piú dataset in sequenza (`--step raw\|clean\|mart`, default `all`; `--years latest` per l'ultimo anno di ogni config) |
+| `toolkit run preflight --batch <file>` | Preflight config/SQL aggregato su più dataset (`--json` con report unico) |
 | `toolkit run --refresh-support` | Forza la rigenerazione dei support (di default i support con output già presenti vengono riusati) |
 | `toolkit run raw` | Solo layer RAW |
 | `toolkit run clean` | Solo layer CLEAN |

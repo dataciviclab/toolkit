@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-import contextlib
-import io
 from pathlib import Path
 from time import perf_counter
 from typing import Any
 
 import typer
 
+from toolkit.cli.batch import (
+    fallback_label,
+    finish_batch_report,
+    read_config_list,
+    stdout_guard,
+)
 from toolkit.cli.common import load_cfg_and_logger, resolve_run_context
 from toolkit.core.config import ensure_dict
 from toolkit.domain.sql_validation import validate_sql_dry_run
@@ -729,29 +733,8 @@ run_mart_cmd = _make_step_cmd("mart")
 # ---------------------------------------------------------------------------
 
 
-def _read_config_list(configs_file: Path) -> list[Path]:
-    """Read a text file with one dataset.yml path per line."""
-    if not configs_file.exists():
-        raise FileNotFoundError(f"Config list not found: {configs_file}")
-
-    config_paths: list[Path] = []
-    for raw_line in configs_file.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        config_path = Path(line)
-        if not config_path.is_absolute():
-            cwd_resolved = (Path.cwd() / config_path).resolve()
-            if cwd_resolved.exists():
-                config_path = cwd_resolved
-            else:
-                config_path = (configs_file.parent / config_path).resolve()
-        config_paths.append(config_path)
-
-    if not config_paths:
-        raise ValueError(f"No config paths found in {configs_file}")
-
-    return config_paths
+# Alias backward-compat per helper interno (test_cmd_batch importa da qui).
+_read_config_list = read_config_list
 
 
 def _run_batch(
@@ -774,7 +757,9 @@ def _run_batch(
     Args:
         batch_file: Path al file con lista di dataset.yml.
         step: Step da eseguire (raw, clean, mart, all). Default ``all``.
-        years: Non usato (ogni config usa i propri anni).
+        years: Anni da eseguire per ogni config: lista esplicita (es. ``"2024,2025"``)
+            oppure ``"latest"`` (ultimo anno configurato). ``None`` = tutti gli anni
+            del dataset.
         smoke: Alias per --sample-rows 1000 --sample-bytes 1048576.
         sample_rows: Limite righe in CLEAN.
         sample_bytes: Limite bytes in RAW.
@@ -784,23 +769,21 @@ def _run_batch(
         refresh_support: Rigenera i support anche se gli output esistono
             (stesso significato di ``toolkit run --refresh-support``).
     """
-    config_paths = _read_config_list(Path(batch_file))
+    config_paths = read_config_list(Path(batch_file))
 
     rows: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
 
     for config_path in config_paths:
         started_at = perf_counter()
-        dataset_label = config_path.stem
+        # Fallback se _run_pipeline fallisce prima di risolvere il config:
+        # lo stem di dataset.yml è sempre "dataset", non lo slug.
+        dataset_label = fallback_label(config_path)
 
         # In modalita' --json, reindirizza stdout per evitare che i log
         # del toolkit contaminino l'output JSON.
-        _stdout_ctx = (
-            contextlib.redirect_stdout(io.StringIO()) if json_output else contextlib.nullcontext()
-        )
-
         results: dict[str, Any] = {}
-        with _stdout_ctx:
+        with stdout_guard(json_output):
             try:
                 results = _run_pipeline(
                     str(config_path),
@@ -828,45 +811,19 @@ def _run_batch(
                 {
                     "dataset": dataset_label,
                     "config": str(config_path),
+                    "step": step,
                     "years": str(results.get("years")) if status in ("SUCCESS", "DRY_RUN") else "-",
                     "status": status,
                     "duration": f"{perf_counter() - started_at:.3f}s",
                 }
             )
 
-    if json_output:
-        from toolkit.cli.common import echo_json
-
-        echo_json(
-            {
-                "summary": {
-                    "total": len(rows),
-                    "passed": sum(1 for r in rows if r["status"] in ("SUCCESS", "DRY_RUN")),
-                    "failed": sum(1 for r in rows if r["status"] not in ("SUCCESS", "DRY_RUN")),
-                },
-                "rows": rows,
-                "failures": failures,
-            }
-        )
-    else:
-        headers = ["dataset", "years", "status", "duration", "config"]
-        widths = {h: len(h) for h in headers}
-        for row in rows:
-            for h in headers:
-                widths[h] = max(widths[h], len(str(row.get(h, ""))))
-        typer.echo("Batch Report")
-        typer.echo("  ".join(h.ljust(widths[h]) for h in headers))
-        typer.echo("  ".join("-" * widths[h] for h in headers))
-        for row in rows:
-            typer.echo("  ".join(str(row.get(h, "")).ljust(widths[h]) for h in headers))
-        if failures:
-            typer.echo("")
-            typer.echo("Failures")
-            for f in failures:
-                typer.echo(f"- config={f['config']} dataset={f['dataset']} error={f['error']}")
-
-    if failures or any(r["status"] not in ("SUCCESS", "DRY_RUN") for r in rows):
-        raise typer.Exit(code=1)
+    finish_batch_report(
+        rows,
+        failures,
+        headers=["dataset", "years", "status", "duration", "config"],
+        json_output=json_output,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1034,7 +991,13 @@ def _run_pipeline(
 
             if not dry_flag:
                 required_layers: tuple[str, ...]
-                if is_mart_only:
+                if run_step == "raw":
+                    required_layers = ("raw",)
+                elif run_step == "clean":
+                    required_layers = ("clean",)
+                elif run_step == "mart":
+                    required_layers = ("mart",)
+                elif is_mart_only:
                     required_layers = ("mart",)
                 elif cfg.raw_disabled:
                     required_layers = ("clean", "mart")
@@ -1051,7 +1014,12 @@ def _run_pipeline(
                 if not all_passed and fail_on_error_flag:
                     results["status"] = "failed"
 
-        if results["status"] == "passed" and not dry_flag and cfg.has_multi_year_mart:
+        if (
+            results["status"] == "passed"
+            and not dry_flag
+            and step in ("all", "mart")
+            and cfg.has_multi_year_mart
+        ):
             try:
                 _maybe_run_multi_year_mart(
                     cfg,
@@ -1189,8 +1157,94 @@ def _execute_pipeline(
         raise typer.Exit(code=1)
 
 
+def _run_preflight_batch(
+    batch_file: str,
+    *,
+    years: str | None = None,
+    sql_check: bool = False,
+    sql_only: bool = False,
+    json_output: bool = False,
+) -> None:
+    """Esegue ``run preflight`` su una lista di config e stampa un report aggregato."""
+    from toolkit.domain.preflight import run_preflight
+
+    config_paths = read_config_list(Path(batch_file))
+    rows: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    details: list[str] = []
+
+    for config_path in config_paths:
+        started_at = perf_counter()
+        dataset_label = fallback_label(config_path)
+        results: dict[str, Any] = {}
+        error_msg: str | None = None
+
+        with stdout_guard(json_output):
+            try:
+                results = run_preflight(
+                    config_path,
+                    years_arg=years,
+                    sql_check=sql_check,
+                    sql_only=sql_only,
+                )
+                status = "SUCCESS" if results.get("status") == "passed" else "FAILED"
+                dataset_label = results.get("dataset") or dataset_label
+            except Exception as exc:
+                status = "FAILED"
+                error_msg = str(exc)
+                failures.append(
+                    {"config": str(config_path), "dataset": dataset_label, "error": error_msg}
+                )
+
+        sql_syntax = results.get("sql_syntax") or {}
+        sources = results.get("sources") or []
+        config_check = results.get("config_check") or {}
+        sources_unreachable = sum(1 for s in sources if s.get("reachable") is False)
+        rows.append(
+            {
+                "dataset": dataset_label,
+                "config": str(config_path),
+                "years": ",".join(str(y) for y in results.get("years") or []) or "-",
+                "status": status,
+                "config_ok": config_check.get("ok"),
+                "sql_syntax_ok": sql_syntax.get("ok") if sql_syntax else None,
+                "sources_unreachable": sources_unreachable,
+                "duration": f"{perf_counter() - started_at:.3f}s",
+            }
+        )
+
+        if status == "FAILED":
+            errs: list[str] = []
+            for err in config_check.get("errors") or []:
+                errs.append(f"config: {err}")
+            for err in sql_syntax.get("errors") or []:
+                errs.append(f"sql: {err}")
+            if sources_unreachable:
+                errs.append(f"{sources_unreachable} fonti non raggiungibili")
+            if error_msg:
+                errs.append(error_msg)
+            if errs:
+                details.append(
+                    f"- dataset={dataset_label} config={config_path}: " + "; ".join(errs)
+                )
+
+    finish_batch_report(
+        rows,
+        failures,
+        headers=["dataset", "years", "status", "duration", "config"],
+        title="Preflight Report",
+        details=details,
+        json_output=json_output,
+    )
+
+
 def run_preflight_cmd(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
+    batch: str | None = typer.Option(
+        None,
+        "--batch",
+        help="File con lista di dataset.yml (uno per riga) — esegue il preflight in sequenza",
+    ),
     years: str | None = typer.Option(None, "--years", help="Comma-separated dataset years"),
     sql_check: bool = typer.Option(
         False,
@@ -1212,6 +1266,19 @@ def run_preflight_cmd(
 
     Non esegue la pipeline — solo diagnostica preventiva.
     """
+    if batch and config:
+        typer.echo("Use either --batch or --config, not both", err=True)
+        raise typer.Exit(code=2)
+    if batch:
+        _run_preflight_batch(
+            batch,
+            years=years,
+            sql_check=sql_check,
+            sql_only=sql_only,
+            json_output=json_output,
+        )
+        return
+
     from toolkit.domain.preflight import run_preflight
 
     result = run_preflight(config, years_arg=years, sql_check=sql_check, sql_only=sql_only)
@@ -1297,6 +1364,11 @@ def register(app: typer.Typer) -> None:
             "--batch",
             help="File con lista di dataset.yml (uno per riga) — esegue in sequenza",
         ),
+        step: str = typer.Option(
+            "all",
+            "--step",
+            help="Step con --batch: all|raw|clean|mart (default: all)",
+        ),
         smoke: bool = typer.Option(
             False, "--smoke", help="Alias per --sample-rows 1000 --sample-bytes 1048576"
         ),
@@ -1320,10 +1392,22 @@ def register(app: typer.Typer) -> None:
         """Esegue la pipeline: singolo dataset o batch (--batch)."""
         if ctx.invoked_subcommand is not None:
             return
+        allowed_steps = ("all", "raw", "clean", "mart")
+        if step not in allowed_steps:
+            typer.echo(
+                f"Invalid --step '{step}': choose from {', '.join(allowed_steps)}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        if year is not None and years is not None:
+            typer.echo("Use either --year or --years, not both", err=True)
+            raise typer.Exit(code=2)
+        years_str = str(year) if year is not None else years
         if batch:
             _run_batch(
                 batch,
-                years=years,
+                step=step,
+                years=years_str,
                 smoke=smoke,
                 sample_rows=sample_rows,
                 sample_bytes=sample_bytes,
@@ -1333,10 +1417,12 @@ def register(app: typer.Typer) -> None:
                 refresh_support=refresh_support,
             )
             return
-        # Unifica --year e --years
-        years_str = str(year) if year is not None else years
-        if year is not None and years is not None:
-            typer.echo("Use either --year or --years, not both", err=True)
+        if step != "all":
+            typer.echo(
+                "--step requires --batch; for a single dataset use: "
+                f"toolkit run {step} --config <dataset.yml>",
+                err=True,
+            )
             raise typer.Exit(code=2)
         try:
             _execute_pipeline(

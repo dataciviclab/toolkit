@@ -7,7 +7,8 @@ Questa matrice serve a chiarire cosa il toolkit considera percorso canonico, cos
 | `query` | stable | query SQL su parquet (path o dataset.yml + layer) |
 | `parquet_preview(sql=...)` | stable | API core per SQL arbitrario su parquet |
 | `run` | stable | percorso canonico |
-| `run --batch` | stable | batch esecuzione sequenziale |
+| `run --batch` | stable | batch esecuzione sequenziale; `--step all\|raw\|clean\|mart` (default `all`) |
+| `run preflight --batch` | stable | preflight aggregato su lista di config (`--json` con `summary`/`rows`/`failures`) |
 | `inspect` | stable | percorso canonico |
 | path contract di `dataset.yml` | stable | percorso canonico |
 | output `raw/clean/mart/_runs` | stable | percorso canonico |

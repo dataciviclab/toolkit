@@ -150,6 +150,30 @@ def test_profile_sample_rows_are_json_safe_without_pandas(tmp_path: Path):
 
 
 @pytest.mark.policy
+def test_profile_materializes_gzipped_csv(tmp_path: Path, monkeypatch):
+    """``data.csv.gz`` ha Path.suffix '.gz' ma deve comunque essere materializzato."""
+    import gzip
+
+    p = tmp_path / "data.csv.gz"
+    p.write_bytes(gzip.compress(b"id;valore\n1;10\n2;20\n"))
+    calls: list[bool] = []
+    orig = profile_raw_module._materialize_profile_snapshot
+
+    def spy(con, files, params_used, logger):
+        ok = orig(con, files, params_used, logger)
+        calls.append(ok)
+        return ok
+
+    monkeypatch.setattr(profile_raw_module, "_materialize_profile_snapshot", spy)
+    result = profile_with_read_cfg(
+        p, {"warnings": []}, {"delim": ";", "encoding": "utf-8", "header": True}
+    )
+
+    assert result["columns_raw"] == ["id", "valore"]
+    assert calls == [True]
+
+
+@pytest.mark.policy
 def test_profile_skips_snapshot_over_materialize_threshold(tmp_path: Path, monkeypatch):
     """Oltre la soglia si resta sulla view (niente errore, risultati invariati)."""
     raw_dir = tmp_path / "raw"

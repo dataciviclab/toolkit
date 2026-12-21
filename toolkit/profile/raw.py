@@ -124,7 +124,12 @@ def _safe_mkdir(p: Path) -> None:
 # Oltre questa dimensione la temp table consumerebbe troppa memoria (misurato:
 # un CSV da 123 MB materializzato usa ~350 MB in DuckDB vs memory_limit 2 GB).
 _PROFILE_MATERIALIZE_MAX_BYTES = 256 * 1024 * 1024
-_PROFILE_MATERIALIZE_SUFFIXES = frozenset({".csv", ".tsv", ".txt", ".csv.gz", ".tsv.gz", ".txt.gz"})
+_PROFILE_MATERIALIZE_SUFFIXES = (".csv", ".tsv", ".txt", ".csv.gz", ".tsv.gz", ".txt.gz")
+
+
+def _has_profile_materialize_suffix(path: Path) -> bool:
+    # ``Path.suffix`` su ``x.csv.gz`` è solo ``.gz``: serve il match sul nome.
+    return path.name.lower().endswith(_PROFILE_MATERIALIZE_SUFFIXES)
 
 
 def _materialize_profile_snapshot(
@@ -144,7 +149,7 @@ def _materialize_profile_snapshot(
     paths = [files] if isinstance(files, Path) else list(files)
     if not paths:
         return False
-    if not all(p.suffix.lower() in _PROFILE_MATERIALIZE_SUFFIXES for p in paths):
+    if not all(_has_profile_materialize_suffix(p) for p in paths):
         return False
     if params_used.get("encoding_normalized"):
         return False

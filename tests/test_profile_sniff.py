@@ -190,11 +190,11 @@ def test_profile_warns_mixed_numeric_format(tmp_path: Path):
 
 @pytest.mark.policy
 def test_profile_audits_date_years_out_of_range(tmp_path: Path):
-    """Date con anni refuso oltre il campione di 30 righe vengono segnalate."""
+    """Anni impossibili = warning; fuori time_coverage = solo audit strutturato."""
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
     (raw_dir / "data.csv").write_text(
-        "data;valore\n30/03/2026;1\n13/05/0026;2\n01/01/1969;3\n",
+        "data;data_valida\n30/03/2026;30/03/2026\n13/05/0026;01/01/1969\n01/01/2011;01/01/2011\n",
         encoding="utf-8",
     )
 
@@ -203,17 +203,25 @@ def test_profile_audits_date_years_out_of_range(tmp_path: Path):
         "demo",
         2026,
         read_cfg={"all_varchar": True},
-        year_bounds=(2016, 2026),
+        coverage_bounds=(2016, 2026),
     )
 
     audit = profile.date_audit["columns"]["data"]
     assert audit["min_year"] == 26
     assert audit["max_year"] == 2026
-    assert audit["out_of_range"] == 2
-    assert "01/01/1969" in audit["examples"]
+    assert audit["out_of_range"] == 1
+    assert "13/05/0026" in audit["examples"]
+    assert audit["outside_coverage"] == 2
+    assert profile.date_audit["bounds"] == {"min": 1900, "max": 2100}
+    assert profile.date_audit["coverage_bounds"] == {"min": 2016, "max": 2026}
     assert any(
-        "date_year_out_of_range" in w and "data" in w and "2016-2026" in w for w in profile.warnings
+        "date_year_out_of_range" in w and "data" in w and "1900-2100" in w for w in profile.warnings
     )
+    # Data solo fuori dal periodo del programma (1969, 2011): niente warning.
+    valid_audit = profile.date_audit["columns"]["data_valida"]
+    assert valid_audit["out_of_range"] == 0
+    assert valid_audit["outside_coverage"] == 2
+    assert not [w for w in profile.warnings if "data_valida" in w]
 
 
 @pytest.mark.pure_unit

@@ -31,7 +31,7 @@ def run_profile(cfg: ToolkitConfig, years: list[int], logger: Logger) -> None:
             read_cfg=clean_cfg.get("read"),
             read_mode=str(clean_cfg.get("read_mode") or "fallback"),
             root=cfg.root,
-            year_bounds=dataset_year_bounds(cfg),
+            coverage_bounds=dataset_year_bounds(cfg),
         )
         paths = write_raw_profile(out_dir, prof)
         written_paths = list(paths.values())

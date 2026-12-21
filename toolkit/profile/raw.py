@@ -605,7 +605,7 @@ def profile_excel(
     *,
     read_mode: str = "fallback",
     logger=None,
-    year_bounds: tuple[int, int] | None = None,
+    coverage_bounds: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Profile an Excel file with the shared CLEAN read pipeline.
 
@@ -621,7 +621,7 @@ def profile_excel(
         dict(read_cfg or {}),
         read_mode=read_mode,
         logger=logger,
-        year_bounds=year_bounds,
+        coverage_bounds=coverage_bounds,
     )
 
 
@@ -632,7 +632,7 @@ def profile_with_read_cfg(
     *,
     read_mode: str = "fallback",
     logger=None,
-    year_bounds: tuple[int, int] | None = None,
+    coverage_bounds: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Profile the RAW relation the CLEAN layer will read.
 
@@ -687,13 +687,7 @@ def profile_with_read_cfg(
     year_max: int | None = None
     read_health: dict[str, Any] = {}
     numeric_audit: dict[str, dict[str, int]] = {}
-    date_audit: dict[str, Any] = {
-        "bounds": {
-            "min": int((year_bounds or _DATE_PLAUSIBLE_BOUNDS)[0]),
-            "max": int((year_bounds or _DATE_PLAUSIBLE_BOUNDS)[1]),
-        },
-        "columns": {},
-    }
+    date_audit: dict[str, Any] = _date_audit_skeleton(coverage_bounds)
 
     try:
         with safe_connect() as con:
@@ -753,7 +747,7 @@ def profile_with_read_cfg(
                 null_counts,
             )
             date_audit, date_warnings = _date_year_audit(
-                con, columns_raw, duckdb_types, sample_rows, year_bounds
+                con, columns_raw, duckdb_types, sample_rows, coverage_bounds
             )
             warnings.extend(numeric_warnings)
             warnings.extend(date_warnings)
@@ -943,21 +937,45 @@ def _numeric_format_audit(
     return audit, warnings
 
 
+def _date_audit_skeleton(coverage_bounds: tuple[int, int] | None) -> dict[str, Any]:
+    return {
+        "bounds": {
+            "min": int(_DATE_PLAUSIBLE_BOUNDS[0]),
+            "max": int(_DATE_PLAUSIBLE_BOUNDS[1]),
+        },
+        "coverage_bounds": (
+            {"min": int(coverage_bounds[0]), "max": int(coverage_bounds[1])}
+            if coverage_bounds
+            else None
+        ),
+        "columns": {},
+    }
+
+
 def _date_year_audit(
     con: duckdb.DuckDBPyConnection,
     columns_raw: list[str],
     duckdb_types: list[str],
     sample_rows: list[dict[str, Any]],
-    year_bounds: tuple[int, int] | None = None,
+    coverage_bounds: tuple[int, int] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Audit anni delle colonne data sulla view RAW.
 
-    Diagnostica pura: riporta min/max anno, conteggio fuori range ed esempi,
-    senza correggere valori. Il range viene da ``time_coverage`` del dataset se
-    disponibile, altrimenti dalla plausibilità [1900, 2100].
+    Due controlli separati:
+
+    - ``out_of_range``: anni fuori dalla plausibilità [1900, 2100] → refuso
+      certo, emette il warning ``date_year_out_of_range``;
+    - ``outside_coverage``: anni fuori da ``dataset.time_coverage`` (che è il
+      periodo del programma, non un vincolo di validità: es. date pianificate
+      PNRR al 2038) → solo dato strutturato, niente warning.
+
+    Diagnostica pura: nessuna correzione dei valori.
     """
-    lo, hi = year_bounds or _DATE_PLAUSIBLE_BOUNDS
-    bounds = {"min": int(lo), "max": int(hi)}
+    plaus_lo, plaus_hi = _DATE_PLAUSIBLE_BOUNDS
+    cov_lo = int(coverage_bounds[0]) if coverage_bounds else None
+    cov_hi = int(coverage_bounds[1]) if coverage_bounds else None
+    audit_out = _date_audit_skeleton(coverage_bounds)
+
     type_map = dict(zip(columns_raw, duckdb_types))
     typed = [
         col
@@ -971,77 +989,120 @@ def _date_year_audit(
         if not str(type_map.get(col, "")).upper().startswith(("DATE", "TIMESTAMP"))
     ]
     if not typed and not varchar:
-        return {"bounds": bounds, "columns": {}}, []
+        return audit_out, []
 
     audit_cols: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
     for col in typed:
         ref = q_ident(col)
+        year_ref = f"EXTRACT(YEAR FROM {ref})"
+        cov_select = (
+            f", COUNT(*) FILTER (WHERE {year_ref} < {cov_lo} OR {year_ref} > {cov_hi})"
+            if cov_lo is not None and cov_hi is not None
+            else ""
+        )
         row = con.execute(
-            f"SELECT MIN(EXTRACT(YEAR FROM {ref})), MAX(EXTRACT(YEAR FROM {ref})), "
-            f"COUNT(*) FILTER (WHERE EXTRACT(YEAR FROM {ref}) < {int(lo)} "
-            f"OR EXTRACT(YEAR FROM {ref}) > {int(hi)}) FROM {RAW_INPUT_VIEW}"
+            f"SELECT MIN({year_ref}), MAX({year_ref}), "
+            f"COUNT(*) FILTER (WHERE {year_ref} < {int(plaus_lo)} "
+            f"OR {year_ref} > {int(plaus_hi)}){cov_select} FROM {RAW_INPUT_VIEW}"
         ).fetchone()
         min_year = int(row[0]) if row and row[0] is not None else None
         max_year = int(row[1]) if row and row[1] is not None else None
         out_of_range = int(row[2]) if row and row[2] is not None else 0
+        outside_coverage = int(row[3]) if cov_select and row and row[3] is not None else None
         examples: list[str] = []
         if out_of_range > 0:
             ex_rows = con.execute(
                 f"SELECT DISTINCT CAST({ref} AS VARCHAR) FROM {RAW_INPUT_VIEW} "
-                f"WHERE EXTRACT(YEAR FROM {ref}) < {int(lo)} "
-                f"OR EXTRACT(YEAR FROM {ref}) > {int(hi)} ORDER BY 1 LIMIT 3"
+                f"WHERE {year_ref} < {int(plaus_lo)} "
+                f"OR {year_ref} > {int(plaus_hi)} ORDER BY 1 LIMIT 3"
             ).fetchall()
             examples = [str(r[0]) for r in ex_rows]
         audit_cols[col] = {
             "min_year": min_year,
             "max_year": max_year,
             "out_of_range": out_of_range,
+            "outside_coverage": outside_coverage,
             "examples": examples,
         }
         if out_of_range > 0:
-            examples_txt = f" (es. {', '.join(examples)})" if examples else ""
             warnings.append(
-                f"date_year_out_of_range: colonna '{col}': {out_of_range} valori con anno "
-                f"fuori range {int(lo)}-{int(hi)} "
-                f"(min={min_year}, max={max_year}){examples_txt}"
+                _date_out_of_range_warning(
+                    col,
+                    out_of_range,
+                    int(plaus_lo),
+                    int(plaus_hi),
+                    min_year,
+                    max_year,
+                    examples,
+                )
             )
 
     for col in varchar:
         ref = q_ident(col)
         v = f"TRIM(CAST({ref} AS VARCHAR))"
         year_expr = _DATE_YEAR_EXPR.format(v=v)
+        cov_select = (
+            f", COUNT(*) FILTER (WHERE yr IS NOT NULL AND (yr < {cov_lo} OR yr > {cov_hi}))"
+            if cov_lo is not None and cov_hi is not None
+            else ""
+        )
         row = con.execute(
             f"SELECT MIN(yr), MAX(yr), "
-            f"COUNT(*) FILTER (WHERE yr IS NOT NULL AND (yr < {int(lo)} OR yr > {int(hi)})) "
+            f"COUNT(*) FILTER (WHERE yr IS NOT NULL "
+            f"AND (yr < {int(plaus_lo)} OR yr > {int(plaus_hi)})){cov_select} "
             f"FROM (SELECT {year_expr} AS yr FROM {RAW_INPUT_VIEW})"
         ).fetchone()
         min_year = int(row[0]) if row and row[0] is not None else None
         max_year = int(row[1]) if row and row[1] is not None else None
         out_of_range = int(row[2]) if row and row[2] is not None else 0
+        outside_coverage = int(row[3]) if cov_select and row and row[3] is not None else None
         examples = []
         if out_of_range > 0:
             ex_rows = con.execute(
                 f"SELECT DISTINCT raw FROM (SELECT {v} AS raw, {year_expr} AS yr "
                 f"FROM {RAW_INPUT_VIEW}) WHERE yr IS NOT NULL "
-                f"AND (yr < {int(lo)} OR yr > {int(hi)}) ORDER BY 1 LIMIT 3"
+                f"AND (yr < {int(plaus_lo)} OR yr > {int(plaus_hi)}) ORDER BY 1 LIMIT 3"
             ).fetchall()
             examples = [str(r[0]) for r in ex_rows]
         audit_cols[col] = {
             "min_year": min_year,
             "max_year": max_year,
             "out_of_range": out_of_range,
+            "outside_coverage": outside_coverage,
             "examples": examples,
         }
         if out_of_range > 0:
-            examples_txt = f" (es. {', '.join(examples)})" if examples else ""
             warnings.append(
-                f"date_year_out_of_range: colonna '{col}': {out_of_range} valori con anno "
-                f"fuori range {int(lo)}-{int(hi)} "
-                f"(min={min_year}, max={max_year}){examples_txt}"
+                _date_out_of_range_warning(
+                    col,
+                    out_of_range,
+                    int(plaus_lo),
+                    int(plaus_hi),
+                    min_year,
+                    max_year,
+                    examples,
+                )
             )
 
-    return {"bounds": bounds, "columns": audit_cols}, warnings
+    audit_out["columns"] = audit_cols
+    return audit_out, warnings
+
+
+def _date_out_of_range_warning(
+    col: str,
+    count: int,
+    lo: int,
+    hi: int,
+    min_year: int | None,
+    max_year: int | None,
+    examples: list[str],
+) -> str:
+    examples_txt = f" (es. {', '.join(examples)})" if examples else ""
+    return (
+        f"date_year_out_of_range: colonna '{col}': {count} valori con anno "
+        f"fuori range {lo}-{hi} (min={min_year}, max={max_year}){examples_txt}"
+    )
 
 
 def _extract_date_raw_values(
@@ -1174,7 +1235,7 @@ def profile_raw(
     read_mode: str = "fallback",
     source_files: list[Path] | None = None,
     root: str | Path | None = None,
-    year_bounds: tuple[int, int] | None = None,
+    coverage_bounds: tuple[int, int] | None = None,
     logger=None,
 ) -> RawProfile:
     """Profile a RAW directory.
@@ -1213,9 +1274,11 @@ def profile_raw(
         Root del dataset (la directory che contiene ``data/raw/...``). Esplicito
         è meglio: senza, si inferisce dal layout di ``raw_dir``. Serve a
         ``select_raw_input`` per leggere le entry del manifest come fa il clean.
-    year_bounds:
-        Range anni atteso per l'audit date (da ``dataset.time_coverage``).
-        Se omesso l'audit usa la plausibilità [1900, 2100].
+    coverage_bounds:
+        Range anni di ``dataset.time_coverage`` (periodo del programma). Serve
+        per ``date_audit[*].outside_coverage``, dato strutturato senza warning:
+        il warning ``date_year_out_of_range`` usa solo la plausibilità
+        [1900, 2100] per distinguere i refusi dalle date fuori periodo.
     logger:
         Logger for the shared read pipeline (retry/fallback diagnostics).
 
@@ -1264,7 +1327,7 @@ def profile_raw(
             read_cfg,
             read_mode=read_mode,
             logger=logger,
-            year_bounds=year_bounds,
+            coverage_bounds=coverage_bounds,
         )
 
         return RawProfile(
@@ -1320,13 +1383,7 @@ def profile_raw(
             mapping_suggestions={},
             date_raw_values={},
             numeric_audit={},
-            date_audit={
-                "bounds": {
-                    "min": int((year_bounds or _DATE_PLAUSIBLE_BOUNDS)[0]),
-                    "max": int((year_bounds or _DATE_PLAUSIBLE_BOUNDS)[1]),
-                },
-                "columns": {},
-            },
+            date_audit=_date_audit_skeleton(coverage_bounds),
             warnings=["binary_file_not_supported: zip — use a different source format"],
         )
 
@@ -1346,7 +1403,7 @@ def profile_raw(
         effective_read_cfg,
         read_mode=read_mode,
         logger=logger,
-        year_bounds=year_bounds,
+        coverage_bounds=coverage_bounds,
     )
     # row_count arriva dal profilo: la view è già stata scansionata una volta,
     # non serve una seconda connessione che rilegge il file da capo.

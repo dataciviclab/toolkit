@@ -117,6 +117,22 @@ def config(
         return
 
     try:
+        # mode=profile è l'unico inspect che rigenera il profilo: il comando è
+        # documentato come generatore del profilo RAW (poi raw_profile legge
+        # l'artefatto appena scritto). Senza questo passaggio leggeva solo un
+        # raw_profile.json preesistente e falliva se mancava.
+        if mode.strip().lower() == "profile" and config_path:
+            from toolkit.cli.inspect.profile_ops import run_profile
+            from toolkit.core.config import load_config
+            from toolkit.core.logging import get_logger
+
+            try:
+                cfg = load_config(config_path)
+            except FileNotFoundError:
+                cfg = None  # layer_query gestisce l'errore (o è mockato nei test)
+            if cfg is not None:
+                target_year = year or (max(cfg.years) if cfg.years else 0)
+                run_profile(cfg, [target_year], get_logger(level="WARNING"))
         result = layer_query(
             config_path,
             layer=layer,

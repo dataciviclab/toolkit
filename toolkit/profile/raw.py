@@ -794,6 +794,15 @@ class RawProfile:
     columns_norm: list[str]
     row_count: int | None
 
+    # Campi calcolati da ``profile_with_read_cfg`` e consumati a valle:
+    # ``clean/validate.py`` usa ``null_counts`` per inferire i NOT NULL.
+    null_counts: dict[str, float]
+    year_min: int | None
+    year_max: int | None
+    rejected_rows: int | None
+    reject_reasons: dict[str, int]
+    ignore_errors_strict_readable: bool | None
+
     missingness_top: list[dict[str, Any]]
     sample_rows: list[dict[str, Any]]
     mapping_suggestions: dict[str, Any]
@@ -913,6 +922,12 @@ def profile_raw(
             columns_raw=runtime_result["columns_raw"],
             columns_norm=runtime_result["columns_norm"],
             row_count=runtime_result.get("row_count"),
+            null_counts=runtime_result["null_counts"],
+            year_min=runtime_result["year_min"],
+            year_max=runtime_result["year_max"],
+            rejected_rows=runtime_result["rejected_rows"],
+            reject_reasons=runtime_result["reject_reasons"],
+            ignore_errors_strict_readable=runtime_result["ignore_errors_strict_readable"],
             missingness_top=runtime_result["missingness_top"],
             sample_rows=runtime_result["sample_rows"],
             mapping_suggestions=runtime_result["mapping_suggestions"],
@@ -934,6 +949,12 @@ def profile_raw(
             columns_raw=[],
             columns_norm=[],
             row_count=None,
+            null_counts={},
+            year_min=None,
+            year_max=None,
+            rejected_rows=None,
+            reject_reasons={},
+            ignore_errors_strict_readable=None,
             missingness_top=[],
             sample_rows=[],
             mapping_suggestions={},
@@ -988,6 +1009,12 @@ def profile_raw(
         columns_raw=runtime_result["columns_raw"],
         columns_norm=runtime_result["columns_norm"],
         row_count=row_count,
+        null_counts=runtime_result["null_counts"],
+        year_min=runtime_result["year_min"],
+        year_max=runtime_result["year_max"],
+        rejected_rows=runtime_result["rejected_rows"],
+        reject_reasons=runtime_result["reject_reasons"],
+        ignore_errors_strict_readable=runtime_result["ignore_errors_strict_readable"],
         missingness_top=runtime_result["missingness_top"],
         sample_rows=runtime_result["sample_rows"],
         mapping_suggestions=runtime_result["mapping_suggestions"],

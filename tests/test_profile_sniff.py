@@ -14,6 +14,7 @@ from toolkit.profile.raw import (
     sniff_encoding,
     sniff_source_file,
     suggest_skip,
+    write_raw_profile,
 )
 
 
@@ -83,6 +84,39 @@ def test_suggest_skip_for_preamble_line():
         "01001001;Piemonte;Torino;AGLIE'\n"
     )
     assert suggest_skip(sample, ";") == 1
+
+
+@pytest.mark.contract
+def test_raw_profile_json_persists_runtime_fields(tmp_path: Path):
+    """Il profilo persistito non deve perdere i campi calcolati a runtime.
+
+    Regressione: ``RawProfile`` copiava solo un sottoinsieme del risultato di
+    ``profile_with_read_cfg``, quindi ``clean/validate.py`` non trovava mai
+    ``null_counts`` in ``raw_profile.json`` e l'inferenza NOT NULL restava morta.
+    """
+    import json
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text("data;valore\n2019-01-01;10\n2024-12-31;\n", encoding="utf-8")
+
+    profile = profile_raw(raw_dir, "demo", 2024)
+    written = write_raw_profile(tmp_path / "profile", profile)
+    payload = json.loads(written["raw_json"].read_text(encoding="utf-8"))
+
+    for key in (
+        "null_counts",
+        "year_min",
+        "year_max",
+        "rejected_rows",
+        "reject_reasons",
+        "ignore_errors_strict_readable",
+    ):
+        assert key in payload
+    assert payload["null_counts"] == {"data": 0.0, "valore": 50.0}
+    assert payload["year_min"] == 2019
+    assert payload["year_max"] == 2024
+    assert payload["reject_reasons"] == {}
 
 
 @pytest.mark.policy
@@ -505,6 +539,8 @@ def test_profile_raw_xlsx_produces_real_columns(tmp_path: Path):
 
     assert profile.columns_raw == ["anno", "comune", "importo"]
     assert profile.columns_norm == ["anno", "comune", "importo"]
+    assert profile.null_counts == {"anno": 0.0, "comune": 0.0, "importo": 0.0}
+    assert profile.reject_reasons == {}
     # Nessun warning di parsing. `binary_file_detected` resta: è il segnale di
     # sniff (già in profile_hints), non un problema del profilo.
     assert not [w for w in profile.warnings if not w.startswith("binary_file_detected")]

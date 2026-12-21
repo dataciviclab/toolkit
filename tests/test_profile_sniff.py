@@ -126,6 +126,43 @@ def test_sniff_source_file_quoted_header_keeps_names_clean(tmp_path: Path):
     assert hints["columns_preview"] == ["nome,cognome", "valore"]
 
 
+@pytest.mark.contract
+def test_profile_sample_rows_are_json_safe_without_pandas(tmp_path: Path):
+    """Il sample usa fetchall: date/decimali restano serializzabili in JSON."""
+    import json
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text(
+        "d,ts,dec\n2024-01-01,2024-01-01 10:00:00,1.25\n2024-01-02,2024-01-02 11:00:00,2.50\n",
+        encoding="utf-8",
+    )
+
+    profile = profile_raw(raw_dir, "demo", 2024)
+    first = profile.sample_rows[0]
+    assert first["d"] == "2024-01-01T00:00:00"
+    assert first["ts"] == "2024-01-01T10:00:00"
+    assert first["dec"] == 1.25
+
+    written = write_raw_profile(tmp_path / "profile", profile)
+    payload = json.loads(written["raw_json"].read_text(encoding="utf-8"))
+    assert payload["sample_rows"][0]["d"] == "2024-01-01T00:00:00"
+
+
+@pytest.mark.policy
+def test_profile_skips_snapshot_over_materialize_threshold(tmp_path: Path, monkeypatch):
+    """Oltre la soglia si resta sulla view (niente errore, risultati invariati)."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text("id;valore\n1;10\n2;20\n", encoding="utf-8")
+    monkeypatch.setattr(profile_raw_module, "_PROFILE_MATERIALIZE_MAX_BYTES", 1)
+
+    profile = profile_raw(raw_dir, "demo", 2024)
+
+    assert profile.columns_raw == ["id", "valore"]
+    assert profile.row_count == 2
+
+
 @pytest.mark.policy
 def test_profile_warns_mixed_numeric_format(tmp_path: Path):
     """Colonna con decimali a virgola e a punto: warning + audit, senza correggere."""

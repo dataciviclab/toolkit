@@ -8,11 +8,13 @@ and mapping suggestion generation. Internal sniffing logic lives in
 from __future__ import annotations
 
 import csv
+import datetime
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import duckdb
 from lab_connectors.duckdb import safe_connect
@@ -117,6 +119,61 @@ def suggest_dateformat(profile: dict[str, Any]) -> str | None:
 
 def _safe_mkdir(p: Path) -> None:
     p.mkdir(parents=True, exist_ok=True)
+
+
+# Oltre questa dimensione la temp table consumerebbe troppa memoria (misurato:
+# un CSV da 123 MB materializzato usa ~350 MB in DuckDB vs memory_limit 2 GB).
+_PROFILE_MATERIALIZE_MAX_BYTES = 256 * 1024 * 1024
+_PROFILE_MATERIALIZE_SUFFIXES = frozenset({".csv", ".tsv", ".txt", ".csv.gz", ".tsv.gz", ".txt.gz"})
+
+
+def _materialize_profile_snapshot(
+    con: duckdb.DuckDBPyConnection,
+    files: Path | Sequence[Path],
+    params_used: dict[str, Any],
+    logger,
+) -> bool:
+    """Materializza ``RAW_INPUT_VIEW`` in una temp table quando conviene.
+
+    La view di ``read_csv`` rilegge il file a ogni SELECT; il profilo fa più
+    scansioni complete (missingness, audit numerico, audit date). Una temp
+    table le rende economiche. Parquet, Excel e CSV già normalizzati
+    (``encoding: auto``) non vengono copiati; oltre la soglia si resta sulla
+    view per non esaurire la memoria.
+    """
+    paths = [files] if isinstance(files, Path) else list(files)
+    if not paths:
+        return False
+    if not all(p.suffix.lower() in _PROFILE_MATERIALIZE_SUFFIXES for p in paths):
+        return False
+    if params_used.get("encoding_normalized"):
+        return False
+    try:
+        total_bytes = sum(p.stat().st_size for p in paths)
+    except OSError:
+        return False
+    if total_bytes > _PROFILE_MATERIALIZE_MAX_BYTES:
+        return False
+    try:
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE _tk_profile_snapshot AS SELECT * FROM {RAW_INPUT_VIEW}"
+        )
+        con.execute(
+            f"CREATE OR REPLACE VIEW {RAW_INPUT_VIEW} AS SELECT * FROM _tk_profile_snapshot"
+        )
+    except Exception as exc:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        prof_logger = logger if logger is not None else get_logger("toolkit.profile")
+        prof_logger.debug(
+            "profile: materializzazione snapshot fallita, uso la view: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+        return False
+    return True
 
 
 def _raw_files(raw_dir: Path) -> list[Path]:
@@ -481,6 +538,17 @@ def _year_range_from_view(
     return int(min(mins)), int(max(maxs))
 
 
+def _sample_cell_value(value: Any) -> Any:
+    """Converte i tipi DuckDB del sample in valori JSON-safe (senza pandas)."""
+    if isinstance(value, datetime.datetime):
+        return value.isoformat()
+    if isinstance(value, datetime.date):
+        return datetime.datetime(value.year, value.month, value.day).isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
 def _sample_profile_rows(
     con: duckdb.DuckDBPyConnection,
     columns_raw: list[str],
@@ -493,10 +561,11 @@ def _sample_profile_rows(
         - ``null_count`` e' una mappa completa ``{col_name: missing_pct}`` per TUTTE
           le colonne (non troncata). Usata dall'inferenza NOT NULL della validazione.
     """
-    df = con.execute(f"SELECT * FROM {RAW_INPUT_VIEW} LIMIT 50").fetchdf()
-    # pandas-stubs: to_dict(orient='records') restituisce dict[Hashable, Any];
-    # le chiavi sono sempre str (nomi colonna) → cast esplicito.
-    sample_rows = cast(list[dict[str, Any]], df.to_dict(orient="records"))
+    # fetchall evita l'import di pandas (~0,8s a processo freddo) per 50 righe.
+    rows = con.execute(f"SELECT * FROM {RAW_INPUT_VIEW} LIMIT 50").fetchall()
+    sample_rows = [
+        {col: _sample_cell_value(value) for col, value in zip(columns_raw, row)} for row in rows
+    ]
 
     # Single-pass missingness: one query with all columns in CASE expressions.
     # Avoids O(N) separate queries (N = columns), which was slow for 50+ column files.
@@ -640,6 +709,7 @@ def profile_with_read_cfg(
                 warnings.append(
                     "profile_read_retry: strict read failed, profiled with robust preset"
                 )
+            _materialize_profile_snapshot(con, files, read_health, logger)
 
             # Forza eager evaluation e riusa il conteggio: DuckDB crea la
             # vista in modo lazy, l'errore di parsing scoppia al primo SELECT

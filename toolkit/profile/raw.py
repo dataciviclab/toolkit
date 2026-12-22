@@ -203,9 +203,17 @@ def _serialize_csv_row(fields: list[str], delim: str) -> str:
     return buf.getvalue()
 
 
+def _bom_safe_csv_encoding(encoding: str) -> str:
+    normalized = encoding.strip().lower().replace("_", "-")
+    if normalized in {"utf-8", "utf8"}:
+        return "utf-8-sig"
+    return encoding
+
+
 def _read_header_rows(filepath: Path, encoding: str, delim: str, limit: int) -> list[list[str]]:
     rows: list[list[str]] = []
-    with filepath.open("r", encoding=encoding, errors="replace", newline="") as f:
+    csv_encoding = _bom_safe_csv_encoding(encoding)
+    with filepath.open("r", encoding=csv_encoding, errors="replace", newline="") as f:
         for row in csv.reader(f, delimiter=delim):
             if not row or not any(cell.strip() for cell in row):
                 continue
@@ -288,9 +296,9 @@ def sniff_source_file(filepath: Path) -> dict[str, Any]:
             with filepath.open("r", encoding=enc, errors="replace") as f:
                 for _ in range(skip):
                     f.readline()
-                header_line = f.readline().rstrip("\n\r")
+                header_line = f.readline().rstrip("\n\r").removeprefix("\ufeff")
             with filepath.open("r", encoding=enc, errors="replace") as f:
-                true_header_line = f.readline().rstrip("\n\r")
+                true_header_line = f.readline().rstrip("\n\r").removeprefix("\ufeff")
     except Exception as exc:
         warnings.append(f"header_read_failed: {type(exc).__name__}: {exc}")
 

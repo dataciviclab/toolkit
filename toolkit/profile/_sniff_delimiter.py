@@ -11,6 +11,7 @@ COMMON_DELIMS = [";", ",", "\t", "|"]
 
 def _split_line_fields(line: str, delim: str) -> list[str]:
     """Campi di una riga CSV, quote-aware. Fallback naive se csv.reader fallisce."""
+    line = line.removeprefix("\ufeff")
     try:
         row = next(csv.reader([line], delimiter=delim), [])
     except csv.Error:
@@ -20,6 +21,7 @@ def _split_line_fields(line: str, delim: str) -> list[str]:
 
 def _read_csv_rows(sample_text: str, delim: str, *, limit: int | None = None) -> list[list[str]]:
     """Righe logiche CSV dal testo campione (quote-aware, newline nei campi gestiti)."""
+    sample_text = sample_text.removeprefix("\ufeff")
     rows: list[list[str]] = []
     try:
         for row in csv.reader(io.StringIO(sample_text), delimiter=delim):

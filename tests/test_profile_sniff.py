@@ -235,6 +235,46 @@ def test_sniff_source_file_strips_utf8_bom_from_header(tmp_path: Path):
 
 
 @pytest.mark.policy
+def test_sniff_source_file_bom_with_quoted_header(tmp_path: Path):
+    """Il BOM va rimosso prima di csv.reader, non dopo il parsing."""
+    p = tmp_path / "bom_quoted.csv"
+    p.write_bytes(b'\xef\xbb\xbf"nome";valore\nA;1\n')
+
+    hints = sniff_source_file(p)
+
+    assert hints["encoding_suggested"] == "utf-8"
+    assert hints["delim_suggested"] == ";"
+    assert hints["skip_suggested"] == 0
+    assert hints["columns_preview"] == ["nome", "valore"]
+    assert hints["header_line"] == "nome;valore"
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "bom_quoted.csv").write_bytes(b'\xef\xbb\xbf"nome";valore\nA;1\n')
+    profile = profile_raw(raw_dir, "demo", 2024)
+    assert profile.columns_raw == ["nome", "valore"]
+
+
+@pytest.mark.policy
+def test_sniff_source_file_bom_with_multiline_quoted_header(tmp_path: Path):
+    p = tmp_path / "bom_multiline.csv"
+    p.write_bytes('\ufeff"nome\nlungo";valore\nA;1\n'.encode("utf-8"))
+
+    hints = sniff_source_file(p)
+
+    assert hints["delim_suggested"] == ";"
+    assert hints["skip_suggested"] == 0
+    assert hints["columns_preview"] == ["nome lungo", "valore"]
+    assert not any("header_preamble_detected" in w for w in hints["warnings"])
+
+    raw_dir = tmp_path / "raw_ml"
+    raw_dir.mkdir()
+    (raw_dir / "bom_multiline.csv").write_bytes('\ufeff"nome\nlungo";valore\nA;1\n'.encode("utf-8"))
+    profile = profile_raw(raw_dir, "demo", 2024)
+    assert profile.columns_raw == ["nome\nlungo", "valore"]
+
+
+@pytest.mark.policy
 def test_sniff_delim_and_decimal_with_multiline_quoted_field():
     sample = 'nota;importo\n"riga 1;\nriga 2";1.5\n"altra;nota";2.5\n'
     assert sniff_delim(sample) == ";"

@@ -89,6 +89,25 @@ def test_load_config_reads_dataset_time_coverage(tmp_path: Path):
 
 
 @pytest.mark.contract
+def test_load_config_reads_clean_validate_infer_not_null(tmp_path: Path):
+    yml = _yml(
+        tmp_path / "dataset.yml",
+        clean={
+            "validate": {
+                "infer_not_null": True,
+                "infer_not_null_exclude": ["col_beta"],
+            }
+        },
+    )
+    cfg = load_config(yml)
+    assert cfg.clean.validate is not None
+    assert cfg.clean.validate.infer_not_null is True
+    assert cfg.clean.validate.infer_not_null_exclude == ["col_beta"]
+    assert cfg.clean.validate.to_dict()["infer_not_null"] is True
+    assert cfg.clean.validate.to_dict()["infer_not_null_exclude"] == ["col_beta"]
+
+
+@pytest.mark.contract
 def test_load_config_parses_duckdb_memory_limit(tmp_path: Path):
     """duckdb.memory_limit viene letto e default assente → None."""
     yml = tmp_path / "dataset.yml"

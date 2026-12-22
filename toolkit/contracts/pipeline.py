@@ -281,6 +281,7 @@ _CONFIG_QUICKREF: dict[str, Any] = {
         "clean.required_columns (lista colonne OUTPUT attese nel clean)",
         "clean.validate.promotion.warn_removed_columns (attiva warning colonne rimosse raw→clean, default true)",
         "clean.validate.promotion.max_row_drop_pct (soglia % righe perse raw→clean, default none)",
+        "clean.validate.infer_not_null (true = aggiunge ai not_null le colonne complete nel RAW, escluse da infer_not_null_exclude; default false: il clean può introdurre NULL)",
         "mart.tables (lista tabelle MART con nome e path SQL)",
         "mart.tables[].years (per tabelle multi-anno)",
         "mart.validate.table_rules (regole per tabella: primary_key, not_null, ranges)",

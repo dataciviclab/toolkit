@@ -335,12 +335,13 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
     elif spec.min_rows is None:
         spec.min_rows = 1
 
-    # NOT NULL inference: colonne con 0% null nel raw diventano not_null impliciti.
-    # Leggiamo il raw profile e facciamo una pre-DESCRIBE del parquet clean
-    # per sapere quali colonne raw sono state mappate nel clean.
+    # NOT NULL inference: opt-in esplicito (`clean.validate.infer_not_null: true`).
+    # La completezza del RAW non garantisce la nullability del CLEAN: la SQL
+    # può azzerare sentinelle, applicare TRY_CAST/safe_date/CASE o filtrare.
+    # Default false = comportamento storico (nessuna inferenza implicita).
     raw_dir = layer_year_dir(cfg.root, "raw", cfg.dataset, year)
     _profile_path = raw_dir / "_profile" / RAW_PROFILE
-    if _profile_path.exists():
+    if spec.infer_not_null and _profile_path.exists():
         try:
             with safe_connect() as _pre_con:
                 if parquet.exists():
@@ -362,6 +363,7 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
                 # null_counts (legacy) non attivano l'inferenza.
                 _raw_null_counts = _raw_profile_data["null_counts"]
                 _clean_set = set(_pre_clean_cols_list)
+                _excluded = set(spec.infer_not_null_exclude)
                 _inferred: list[str] = []
                 for _rc in _trusted_raw:
                     if _rc not in _raw_null_counts:
@@ -371,7 +373,7 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
                     _norm = _re.sub(r"([a-z])([A-Z])", r"\1_\2", _rc.strip())
                     _norm = _re.sub(r"[^a-zA-Z0-9]+", "_", _norm)
                     _norm = _re.sub(r"_+", "_", _norm).lower().strip("_") or "col"
-                    if _norm in _clean_set:
+                    if _norm in _clean_set and _norm not in _excluded and _rc not in _excluded:
                         _inferred.append(_norm)
                 if _inferred:
                     _explicit = set(spec.not_null)

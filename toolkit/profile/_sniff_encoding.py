@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-COMMON_ENCODINGS = ["utf-8", "latin-1", "windows-1252", "CP1252"]
+COMMON_ENCODINGS = ["utf-8", "cp1252", "latin-1"]
 
 # Magic bytes for binary file formats supported by the toolkit.
 # XLS (OLE2/BIFF): D0 CF (0xD0 0xCF) at byte 0 — unambiguous

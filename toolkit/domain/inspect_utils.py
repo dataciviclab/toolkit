@@ -13,7 +13,7 @@ from toolkit.core.duckdb_shape import parquet_preview, parquet_row_count, parque
 from toolkit.core.io import read_json_or_none
 from toolkit.core.metadata import read_layer_metadata
 from toolkit.core.paths import RAW_PROFILE, RAW_PROFILE_DIR, layer_year_dir
-from toolkit.profile.raw import load_raw_profile_status, sniff_source_file
+from toolkit.profile.raw import load_raw_profile_status, profile_warning_messages, sniff_source_file
 
 
 def _raw_primary_file(raw_dir: Path, metadata: dict[str, Any]) -> Path | None:
@@ -59,6 +59,9 @@ def _raw_schema_payload(cfg, year: int) -> dict[str, Any]:
         warnings.append(f"profile_hint_fallback_failed: {sniff_error}")
 
     profile_state = load_raw_profile_status(raw_dir)
+    for warning in profile_warning_messages(profile_state.get("warnings")):
+        if warning not in warnings:
+            warnings.append(warning)
     if profile_state["status"] == "failed":
         warnings.append(
             "raw_profile_empty: il profilo RAW non ha prodotto colonne "

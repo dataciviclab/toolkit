@@ -904,6 +904,7 @@ class PipelineConfig:
     years: list[int] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     category: str | None = None
+    time_coverage: dict[str, Any] | None = None
 
     # Pipeline sections
     raw: RawConfig = field(default_factory=RawConfig)
@@ -969,6 +970,18 @@ ToolkitConfig = PipelineConfig
 # ---------------------------------------------------------------------------
 # ensure_dict — convert config sections to plain dicts for runner layers
 # ---------------------------------------------------------------------------
+
+
+def dataset_year_bounds(cfg: Any) -> tuple[int, int] | None:
+    """Range anni dichiarato in ``dataset.time_coverage``, se valido."""
+    tc = cfg.get("time_coverage") if isinstance(cfg, dict) else getattr(cfg, "time_coverage", None)
+    if not isinstance(tc, dict):
+        return None
+    start = tc.get("start_year")
+    end = tc.get("end_year")
+    if isinstance(start, int) and isinstance(end, int) and start <= end:
+        return (start, end)
+    return None
 
 
 def ensure_dict(cfg: Any) -> Any:
@@ -1207,6 +1220,11 @@ def load_config(
         years=years,
         tags=ensure_str_list(dataset_block.get("tags", []), "dataset.tags"),
         category=dataset_block.get("category"),
+        time_coverage=(
+            dataset_block.get("time_coverage")
+            if isinstance(dataset_block.get("time_coverage"), dict)
+            else None
+        ),
         raw=raw_cfg,
         clean=clean_cfg,
         mart=MartConfig.from_dict(data.get("mart")),

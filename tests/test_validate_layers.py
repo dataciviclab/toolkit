@@ -284,6 +284,65 @@ def test_run_mart_validation_merges_transition_warnings_into_report(tmp_path: Pa
 
 
 @pytest.mark.policy
+def test_run_clean_validation_infers_not_null_from_raw_profile_null_counts(tmp_path: Path):
+    """I ``null_counts`` persistiti nel profilo RAW attivano l'inferenza NOT NULL."""
+    root = tmp_path / "root"
+    dataset = "demo"
+    year = 2024
+
+    raw_dir = root / "data" / "raw" / dataset / str(year)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    (raw_dir / "data.csv").write_text("col_alpha,col_beta\n1,2\n", encoding="utf-8")
+    profile_dir = raw_dir / "_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    (profile_dir / "raw_profile.json").write_text(
+        json.dumps(
+            {
+                "columns_raw": ["col_alpha", "col_beta"],
+                "columns_norm": ["col_alpha", "col_beta"],
+                "row_count": 2,
+                "null_counts": {"col_alpha": 0.0, "col_beta": 0.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    clean_dir = root / "data" / "clean" / dataset / str(year)
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    clean_file = clean_dir / f"{dataset}_{year}_clean.parquet"
+    write_parquet(
+        clean_file,
+        "CREATE TABLE t AS SELECT 1 AS col_alpha, NULL::INTEGER AS col_beta UNION ALL SELECT 2, 3",
+    )
+    (clean_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "input_files": ["data.csv"],
+                "output_profile": {
+                    "columns": [
+                        {"name": "col_alpha", "type": "INTEGER"},
+                        {"name": "col_beta", "type": "INTEGER"},
+                    ],
+                    "row_count": 2,
+                },
+                "outputs": [clean_file.name],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    from tests.helpers import make_config
+
+    cfg = make_config(root=root, base_dir=root, dataset=dataset)
+    summary = run_clean_validation(cfg, year, logger=_noop_logger)
+
+    assert summary["passed"] is False
+    assert any(
+        "col_beta" in str(err) and "NULLs" in str(err) for err in summary.get("errors", [])
+    ), summary.get("errors")
+
+
+@pytest.mark.policy
 @pytest.mark.policy
 def test_run_clean_validation_uses_columns_raw_from_raw_profile(tmp_path: Path):
     """Regression test for issue #145: raw_col_count must come from columns_raw in

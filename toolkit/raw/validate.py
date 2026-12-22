@@ -9,7 +9,7 @@ from toolkit.core.validation import (
     ValidationResult,
     build_validation_summary,
 )
-from toolkit.profile.raw import load_raw_profile_status
+from toolkit.profile.raw import load_raw_profile_status, profile_warning_messages
 
 TEXT_EXT = {".csv", ".txt", ".tsv", ".json", ".xml", ".html"}
 CSV_EXT = {".csv", ".tsv"}
@@ -115,6 +115,9 @@ def run_raw_validation(root: str | None, dataset: str, year: int, logger) -> dic
     # Il warning lo rende visibile nel gate, non solo dentro l'artefatto.
     profile_state = load_raw_profile_status(out_dir)
     warnings = list(result.warnings)
+    for warning in profile_warning_messages(profile_state.get("warnings")):
+        if warning not in warnings:
+            warnings.append(warning)
     if profile_state["status"] == "failed":
         warnings.append(
             "raw_profile_empty: il profilo RAW non ha prodotto colonne "

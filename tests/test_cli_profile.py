@@ -78,6 +78,73 @@ def test_inspect_profile_single_year(project_example: Path, runner, chdir_tmp: P
     _assert_profile_written(project_example)
 
 
+@pytest.mark.policy
+def test_inspect_profile_generates_and_refreshes_profile(
+    project_example: Path, runner, chdir_tmp: Path
+) -> None:
+    """`inspect config -m profile` rigenera il profilo (non legge solo quello vecchio)."""
+    config_path = project_example / "dataset.yml"
+    raw_year = project_example / "_smoke_out" / "data" / "raw" / "project_example" / "2022"
+    raw_year.mkdir(parents=True)
+    data_file = raw_year / "ispra_dettaglio_comunale_2022.csv"
+    data_file.write_text("comune;anno\nRoma;2022\n", encoding="utf-8")
+
+    profile_dir = raw_year / "_profile"
+    profile_dir.mkdir()
+    stale = profile_dir / "raw_profile.json"
+    stale.write_text(json.dumps({"row_count": 999, "columns_raw": ["stale"]}), encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "inspect",
+            "config",
+            "--mode",
+            "profile",
+            "-l",
+            "raw",
+            "--config",
+            str(config_path),
+            "--year",
+            "2022",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(stale.read_text(encoding="utf-8"))
+    assert payload["row_count"] == 1
+    assert payload["columns_raw"] == ["comune", "anno"]
+    assert "null_counts" in payload
+    assert "Colonne:" in result.output
+
+
+@pytest.mark.contract
+def test_inspect_profile_wrong_layer_has_no_side_effects(
+    project_example: Path, runner, chdir_tmp: Path
+) -> None:
+    """Senza `-l raw` il comando fallisce prima di creare/scrivere il profilo."""
+    config_path = project_example / "dataset.yml"
+    raw_year = project_example / "_smoke_out" / "data" / "raw" / "project_example" / "2022"
+
+    result = runner.invoke(
+        app,
+        [
+            "inspect",
+            "config",
+            "--mode",
+            "profile",
+            "--config",
+            str(config_path),
+            "--year",
+            "2022",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "mode=profile" in result.output and "layer=raw" in result.output
+    assert not raw_year.exists()
+
+
 def test_inspect_config_profile_requires_config(tmp_path: Path, runner, chdir_tmp: Path) -> None:
     """inspect config --mode profile senza --config deve dare errore."""
     result = runner.invoke(app, ["inspect", "config", "--mode", "profile"])

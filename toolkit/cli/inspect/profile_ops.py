@@ -10,9 +10,8 @@ from __future__ import annotations
 from logging import Logger
 from typing import Any
 
-from toolkit.core.config import ensure_dict
+from toolkit.core.config import ToolkitConfig, dataset_year_bounds, ensure_dict
 from toolkit.core.paths import layer_year_dir
-from toolkit.core.config import ToolkitConfig
 from toolkit.profile.raw import profile_raw, write_raw_profile
 
 
@@ -32,6 +31,7 @@ def run_profile(cfg: ToolkitConfig, years: list[int], logger: Logger) -> None:
             read_cfg=clean_cfg.get("read"),
             read_mode=str(clean_cfg.get("read_mode") or "fallback"),
             root=cfg.root,
+            coverage_bounds=dataset_year_bounds(cfg),
         )
         paths = write_raw_profile(out_dir, prof)
         written_paths = list(paths.values())

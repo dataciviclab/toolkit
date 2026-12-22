@@ -14,6 +14,7 @@ from toolkit.profile.raw import (
     sniff_encoding,
     sniff_source_file,
     suggest_skip,
+    write_raw_profile,
 )
 
 
@@ -76,6 +77,188 @@ def test_sniff_encoding_latin1(tmp_path: Path):
 
 
 @pytest.mark.policy
+def test_sniff_encoding_prefers_cp1252_over_latin1(tmp_path: Path):
+    """Cp1252 viene provato prima di latin-1 (che decodifica qualsiasi byte).
+
+    Il byte 0x80 è ``€`` in cp1252 e un controllo in latin-1: con latin-1
+    prima, windows-1252 non era mai raggiungibile.
+    """
+    p = tmp_path / "euro.csv"
+    p.write_bytes("voce;prezzo\nPUN (€/kWh);1,5\n".encode("cp1252"))
+    enc, txt = sniff_encoding(p)
+    assert enc.lower() in {"cp1252", "windows-1252"}
+    assert "€" in txt
+
+
+@pytest.mark.policy
+def test_sniff_encoding_falls_back_to_latin1_for_undefined_cp1252_bytes(tmp_path: Path):
+    """Un byte non definito in cp1252 (0x81) usa il fallback latin-1."""
+    p = tmp_path / "ctrl.csv"
+    p.write_bytes(b"a;b\ncitt\xe0;\x81\n")
+    enc, txt = sniff_encoding(p)
+    assert enc.lower() == "latin-1"
+    assert "città" in txt
+
+
+@pytest.mark.policy
+def test_sniff_delim_ignores_delimiters_inside_quotes():
+    """Un delim dentro le virgolette non deve contare (prima vinceva ';' a pari punteggio)."""
+    sample = '"a;b",1\n"c;d",2\n"e;f",3\n'
+    assert sniff_delim(sample) == ","
+
+
+@pytest.mark.policy
+def test_sniff_decimal_quoted_italian_number_with_comma_delim():
+    """Con delim ',' un campo quotato '1.234,56' resta un solo campo: virgola decimale."""
+    sample = 'nome,valore,flag\nx,"1.234,56",y\nz,"2.345,67",y\n'
+    assert sniff_decimal(sample, delim=",") == ","
+
+
+@pytest.mark.policy
+def test_sniff_source_file_quoted_header_keeps_names_clean(tmp_path: Path):
+    p = tmp_path / "q.csv"
+    p.write_text(
+        '"nome,cognome";valore\n"Rossi,Mario";10\n"Bianchi,Anna";20\n',
+        encoding="utf-8",
+    )
+    hints = sniff_source_file(p)
+    assert hints["delim_suggested"] == ";"
+    assert hints["columns_preview"] == ["nome,cognome", "valore"]
+
+
+@pytest.mark.contract
+def test_profile_sample_rows_are_json_safe_without_pandas(tmp_path: Path):
+    """Il sample usa fetchall: date/decimali restano serializzabili in JSON."""
+    import json
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text(
+        "d,ts,dec\n2024-01-01,2024-01-01 10:00:00,1.25\n2024-01-02,2024-01-02 11:00:00,2.50\n",
+        encoding="utf-8",
+    )
+
+    profile = profile_raw(raw_dir, "demo", 2024)
+    first = profile.sample_rows[0]
+    assert first["d"] == "2024-01-01T00:00:00"
+    assert first["ts"] == "2024-01-01T10:00:00"
+    assert first["dec"] == 1.25
+
+    written = write_raw_profile(tmp_path / "profile", profile)
+    payload = json.loads(written["raw_json"].read_text(encoding="utf-8"))
+    assert payload["sample_rows"][0]["d"] == "2024-01-01T00:00:00"
+
+
+@pytest.mark.policy
+def test_profile_materializes_gzipped_csv(tmp_path: Path, monkeypatch):
+    """``data.csv.gz`` ha Path.suffix '.gz' ma deve comunque essere materializzato."""
+    import gzip
+
+    p = tmp_path / "data.csv.gz"
+    p.write_bytes(gzip.compress(b"id;valore\n1;10\n2;20\n"))
+    calls: list[bool] = []
+    orig = profile_raw_module._materialize_profile_snapshot
+
+    def spy(con, files, params_used, logger):
+        ok = orig(con, files, params_used, logger)
+        calls.append(ok)
+        return ok
+
+    monkeypatch.setattr(profile_raw_module, "_materialize_profile_snapshot", spy)
+    result = profile_with_read_cfg(
+        p, {"warnings": []}, {"delim": ";", "encoding": "utf-8", "header": True}
+    )
+
+    assert result["columns_raw"] == ["id", "valore"]
+    assert calls == [True]
+
+
+@pytest.mark.policy
+def test_profile_skips_snapshot_over_materialize_threshold(tmp_path: Path, monkeypatch):
+    """Oltre la soglia si resta sulla view (niente errore, risultati invariati)."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text("id;valore\n1;10\n2;20\n", encoding="utf-8")
+    monkeypatch.setattr(profile_raw_module, "_PROFILE_MATERIALIZE_MAX_BYTES", 1)
+
+    profile = profile_raw(raw_dir, "demo", 2024)
+
+    assert profile.columns_raw == ["id", "valore"]
+    assert profile.row_count == 2
+
+
+@pytest.mark.policy
+def test_profile_warns_mixed_numeric_format(tmp_path: Path):
+    """Colonna con decimali a virgola e a punto: warning + audit, senza correggere."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text(
+        "voce;importo;migliaia\nA;1.234,56;1.234\nB;1150;2.345\nC;3250000000.00;1.234\n",
+        encoding="utf-8",
+    )
+
+    profile = profile_raw(raw_dir, "demo", 2024, read_cfg={"all_varchar": True})
+
+    counts = profile.numeric_audit["importo"]
+    assert counts["comma_decimal"] == 1
+    assert counts["dot_decimal"] == 1
+    assert counts["integer"] == 1
+    mixed = [w for w in profile.warnings if "mixed_numeric_format" in w]
+    assert len(mixed) == 1
+    assert "importo" in mixed[0]
+    assert "1 comma, 1 dot" in mixed[0]
+    # Solo migliaia italiane ("1.234") non è formato misto.
+    assert "migliaia" not in mixed[0]
+    assert profile.numeric_audit["migliaia"]["thousands_it"] == 3
+
+
+@pytest.mark.policy
+def test_profile_audits_date_years_out_of_range(tmp_path: Path):
+    """Anni impossibili = warning; fuori time_coverage = solo audit strutturato."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text(
+        "data;data_valida\n30/03/2026;30/03/2026\n13/05/0026;01/01/1969\n01/01/2011;01/01/2011\n",
+        encoding="utf-8",
+    )
+
+    profile = profile_raw(
+        raw_dir,
+        "demo",
+        2026,
+        read_cfg={"all_varchar": True},
+        coverage_bounds=(2016, 2026),
+    )
+
+    audit = profile.date_audit["columns"]["data"]
+    assert audit["min_year"] == 26
+    assert audit["max_year"] == 2026
+    assert audit["out_of_range"] == 1
+    assert "13/05/0026" in audit["examples"]
+    assert audit["outside_coverage"] == 2
+    assert profile.date_audit["bounds"] == {"min": 1900, "max": 2100}
+    assert profile.date_audit["coverage_bounds"] == {"min": 2016, "max": 2026}
+    assert any(
+        "date_year_out_of_range" in w and "data" in w and "1900-2100" in w for w in profile.warnings
+    )
+    # Data solo fuori dal periodo del programma (1969, 2011): niente warning.
+    valid_audit = profile.date_audit["columns"]["data_valida"]
+    assert valid_audit["out_of_range"] == 0
+    assert valid_audit["outside_coverage"] == 2
+    assert not [w for w in profile.warnings if "data_valida" in w]
+
+
+@pytest.mark.pure_unit
+def test_dataset_year_bounds_from_time_coverage():
+    from toolkit.core.config import dataset_year_bounds
+    from tests.helpers import make_config
+
+    cfg = make_config(time_coverage={"start_year": 2016, "end_year": 2026})
+    assert dataset_year_bounds(cfg) == (2016, 2026)
+    assert dataset_year_bounds(make_config()) is None
+
+
+@pytest.mark.policy
 def test_suggest_skip_for_preamble_line():
     sample = (
         "Produzione e raccolta differenziata su scala comunale anno 2022 (ISPRA)\n"
@@ -83,6 +266,41 @@ def test_suggest_skip_for_preamble_line():
         "01001001;Piemonte;Torino;AGLIE'\n"
     )
     assert suggest_skip(sample, ";") == 1
+
+
+@pytest.mark.contract
+def test_raw_profile_json_persists_runtime_fields(tmp_path: Path):
+    """Il profilo persistito non deve perdere i campi calcolati a runtime.
+
+    Regressione: ``RawProfile`` copiava solo un sottoinsieme del risultato di
+    ``profile_with_read_cfg``, quindi ``clean/validate.py`` non trovava mai
+    ``null_counts`` in ``raw_profile.json`` e l'inferenza NOT NULL restava morta.
+    """
+    import json
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text("data;valore\n2019-01-01;10\n2024-12-31;\n", encoding="utf-8")
+
+    profile = profile_raw(raw_dir, "demo", 2024)
+    written = write_raw_profile(tmp_path / "profile", profile)
+    payload = json.loads(written["raw_json"].read_text(encoding="utf-8"))
+
+    for key in (
+        "null_counts",
+        "year_min",
+        "year_max",
+        "rejected_rows",
+        "reject_reasons",
+        "ignore_errors_strict_readable",
+        "numeric_audit",
+        "date_audit",
+    ):
+        assert key in payload
+    assert payload["null_counts"] == {"data": 0.0, "valore": 50.0}
+    assert payload["year_min"] == 2019
+    assert payload["year_max"] == 2024
+    assert payload["reject_reasons"] == {}
 
 
 @pytest.mark.policy
@@ -505,6 +723,8 @@ def test_profile_raw_xlsx_produces_real_columns(tmp_path: Path):
 
     assert profile.columns_raw == ["anno", "comune", "importo"]
     assert profile.columns_norm == ["anno", "comune", "importo"]
+    assert profile.null_counts == {"anno": 0.0, "comune": 0.0, "importo": 0.0}
+    assert profile.reject_reasons == {}
     # Nessun warning di parsing. `binary_file_detected` resta: è il segnale di
     # sniff (già in profile_hints), non un problema del profilo.
     assert not [w for w in profile.warnings if not w.startswith("binary_file_detected")]

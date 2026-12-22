@@ -259,6 +259,60 @@ def test_dataset_year_bounds_from_time_coverage():
 
 
 @pytest.mark.policy
+def test_suggest_skip_ignores_newline_in_quoted_header():
+    """Header quotato su due righe fisiche = una sola riga logica, skip 0."""
+    sample = (
+        "Codice Regione;\"Codice dell'Unità territoriale sovracomunale \n"
+        '(valida a fini statistici)";Codice Provincia\n'
+        "01;201;TO\n"
+    )
+    assert suggest_skip(sample, ";") == 0
+    assert sniff_delim(sample) == ";"
+
+
+@pytest.mark.policy
+def test_sniff_source_file_multiline_quoted_header(tmp_path: Path):
+    p = tmp_path / "istat_codici.csv"
+    p.write_bytes(
+        (
+            "Codice Regione;\"Codice dell'Unità territoriale sovracomunale \n"
+            '(valida a fini statistici)";Codice Provincia (Storico)\n'
+            "01;201;TO\n"
+        ).encode("cp1252")
+    )
+
+    hints = sniff_source_file(p)
+
+    assert hints["encoding_suggested"] in {"cp1252", "windows-1252"}
+    assert hints["delim_suggested"] == ";"
+    assert hints["skip_suggested"] == 0
+    assert hints["columns_preview"] == [
+        "Codice Regione",
+        "Codice dell'Unità territoriale sovracomunale (valida a fini statistici)",
+        "Codice Provincia (Storico)",
+    ]
+
+
+@pytest.mark.policy
+def test_sniff_source_file_strips_utf8_bom_from_header(tmp_path: Path):
+    p = tmp_path / "bom.csv"
+    p.write_bytes("\ufeffnome;valore\nA;1\n".encode("utf-8"))
+
+    hints = sniff_source_file(p)
+
+    assert hints["encoding_suggested"] == "utf-8"
+    assert hints["columns_preview"] == ["nome", "valore"]
+    assert hints["header_line"] == "nome;valore"
+
+
+@pytest.mark.policy
+def test_sniff_delim_and_decimal_with_multiline_quoted_field():
+    sample = 'nota;importo\n"riga 1;\nriga 2";1.5\n"altra;nota";2.5\n'
+    assert sniff_delim(sample) == ";"
+    assert sniff_decimal(sample, delim=";") == "."
+
+
+@pytest.mark.policy
 def test_suggest_skip_for_preamble_line():
     sample = (
         "Produzione e raccolta differenziata su scala comunale anno 2022 (ISPRA)\n"

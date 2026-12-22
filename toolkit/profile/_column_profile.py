@@ -10,7 +10,7 @@ NULL_TOKENS_DEFAULT = ["", "-", "n.d.", "n.d", "ND", "NA", "N/A", "null", "NULL"
 
 
 def _normalize_colname(c: str) -> str:
-    c = c.strip()
+    c = c.lstrip("\ufeff").strip()
     c = re.sub(r"\s+", " ", c)
     return c
 

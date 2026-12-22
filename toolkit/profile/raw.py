@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import io
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -196,6 +197,31 @@ def _preview_columns(header_line: str | None, delim: str | None) -> list[str]:
     return [_normalize_colname(part) for part in parts if part.strip()]
 
 
+def _serialize_csv_row(fields: list[str], delim: str) -> str:
+    buf = io.StringIO()
+    csv.writer(buf, delimiter=delim, lineterminator="").writerow(fields)
+    return buf.getvalue()
+
+
+def _read_header_rows(filepath: Path, encoding: str, delim: str, limit: int) -> list[list[str]]:
+    rows: list[list[str]] = []
+    with filepath.open("r", encoding=encoding, errors="replace", newline="") as f:
+        for row in csv.reader(f, delimiter=delim):
+            if not row or not any(cell.strip() for cell in row):
+                continue
+            rows.append(row)
+            if len(rows) >= limit:
+                break
+    return rows
+
+
+def _header_row_to_line(row: list[str], delim: str) -> str:
+    fields = list(row)
+    if fields:
+        fields[0] = fields[0].lstrip("\ufeff")
+    return _serialize_csv_row(fields, delim)
+
+
 def sniff_source_file(filepath: Path) -> dict[str, Any]:
     """Pure source sniffing: encoding, delimiter, decimal, skip, header.
 
@@ -248,25 +274,25 @@ def sniff_source_file(filepath: Path) -> dict[str, Any]:
     header_line: str | None = None
     true_header_line: str | None = None
 
-    # Read header at skip offset (where DuckDB would start reading data).
-    # This preserves backward-compatible header_line for suggested_read.
+    # Legge le righe logiche CSV (non fisiche): un header quotato su più righe
+    # resta una sola riga di colonne. `header_line` è la riga ri-serializzata
+    # in CSV, compatibile con _preview_columns e mismatch check.
     try:
-        with filepath.open("r", encoding=enc, errors="replace") as f:
-            for _ in range(skip):
-                f.readline()
-            header_line = f.readline().rstrip("\n\r")
+        if delim:
+            rows = _read_header_rows(filepath, enc, delim, max(skip + 1, 1))
+            if len(rows) > skip:
+                header_line = _header_row_to_line(rows[skip], delim)
+            if rows:
+                true_header_line = _header_row_to_line(rows[0], delim)
+        else:
+            with filepath.open("r", encoding=enc, errors="replace") as f:
+                for _ in range(skip):
+                    f.readline()
+                header_line = f.readline().rstrip("\n\r")
+            with filepath.open("r", encoding=enc, errors="replace") as f:
+                true_header_line = f.readline().rstrip("\n\r")
     except Exception as exc:
         warnings.append(f"header_read_failed: {type(exc).__name__}: {exc}")
-
-    # Also read the true file header from line 0 (independent of skip).
-    # This is the ground-truth header row used for mismatch detection:
-    # if header at line 0 has fewer tokens than data columns returned by
-    # DESCRIBE, the file has extra cols in data rows (IRPEF comunale pattern).
-    try:
-        with filepath.open("r", encoding=enc, errors="replace") as f:
-            true_header_line = f.readline().rstrip("\n\r")
-    except Exception:
-        pass  # already logged above; degrade gracefully
 
     return {
         "file_used": filepath.name,

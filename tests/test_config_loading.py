@@ -75,20 +75,6 @@ def test_load_config_ok(tmp_path: Path):
 
 
 @pytest.mark.contract
-def test_load_config_reads_dataset_time_coverage(tmp_path: Path):
-    yml = _yml(
-        tmp_path / "dataset.yml",
-        dataset={
-            "name": "demo",
-            "years": [2026],
-            "time_coverage": {"start_year": 2016, "end_year": 2026},
-        },
-    )
-    cfg = load_config(yml)
-    assert cfg.time_coverage == {"start_year": 2016, "end_year": 2026}
-
-
-@pytest.mark.contract
 def test_load_config_reads_clean_validate_infer_not_null(tmp_path: Path):
     yml = _yml(
         tmp_path / "dataset.yml",

@@ -526,6 +526,15 @@ manca (es. `COALESCE(tipo_ufficio, __sheet_name)`).
 | `ranges` | `dict[str, RangeRule]` | `{}` |
 | `max_null_pct` | `dict[str, float]` | `{}` |
 | `min_rows` | `int \| null` | `null` |
+| `infer_not_null` | `bool` | `false` |
+| `infer_not_null_exclude` | `list[str]` | `[]` |
+
+`infer_not_null` è opt-in: se `true`, le colonne del RAW complete (0% missing
+nel profilo) e non elencate in `infer_not_null_exclude` vengono aggiunte ai
+`not_null` del CLEAN. La completezza del RAW non garantisce che il CLEAN resti
+non-null (sentinelle azzerate, `TRY_CAST`, `safe_date`, `CASE`): per questo il
+default è `false` e le colonne con trasformazioni che producono NULL vanno
+dichiarate esplicitamente solo quando serve il controllo.
 
 `RangeRule`:
 

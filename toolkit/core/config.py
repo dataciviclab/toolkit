@@ -271,6 +271,8 @@ class CleanValidationSpec:
     max_null_pct: dict[str, float] = field(default_factory=dict)
     min_rows: int | None = None
     promotion: TransitionConfig | None = None
+    infer_not_null: bool = False
+    infer_not_null_exclude: list[str] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict | None) -> CleanValidationSpec | None:
@@ -295,6 +297,12 @@ class CleanValidationSpec:
             promotion=TransitionConfig(**promote)
             if promote and isinstance(promote, dict)
             else None,
+            infer_not_null=parse_bool(
+                d.get("infer_not_null", False), "clean.validate.infer_not_null"
+            ),
+            infer_not_null_exclude=ensure_str_list(
+                d.get("infer_not_null_exclude", []), "infer_not_null_exclude"
+            ),
         )
 
 
@@ -435,6 +443,8 @@ class CleanValidateConfig:
     max_null_pct: dict[str, float] = field(default_factory=dict)
     min_rows: int | None = None
     promotion: TransitionConfig | None = None
+    infer_not_null: bool = False
+    infer_not_null_exclude: list[str] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict | None) -> CleanValidateConfig | None:
@@ -458,6 +468,12 @@ class CleanValidateConfig:
             promotion=TransitionConfig(**promote)
             if promote and isinstance(promote, dict)
             else None,
+            infer_not_null=parse_bool(
+                d.get("infer_not_null", False), "clean.validate.infer_not_null"
+            ),
+            infer_not_null_exclude=ensure_str_list(
+                d.get("infer_not_null_exclude", []), "infer_not_null_exclude"
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -475,6 +491,10 @@ class CleanValidateConfig:
             result["min_rows"] = self.min_rows
         if self.promotion:
             result["promotion"] = asdict(self.promotion)
+        if self.infer_not_null:
+            result["infer_not_null"] = True
+        if self.infer_not_null_exclude:
+            result["infer_not_null_exclude"] = self.infer_not_null_exclude
         return result
 
 

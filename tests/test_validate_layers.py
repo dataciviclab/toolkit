@@ -283,9 +283,25 @@ def test_run_mart_validation_merges_transition_warnings_into_report(tmp_path: Pa
     assert any(item["kind"] == "removed_columns" for item in transition_warnings)
 
 
+@pytest.mark.parametrize(
+    ("validate_cfg", "expect_pass"),
+    [
+        (None, True),
+        ({"infer_not_null": True}, False),
+        ({"infer_not_null": True, "infer_not_null_exclude": ["col_beta"]}, True),
+    ],
+    ids=["default-off", "opt-in", "opt-in-exclude"],
+)
 @pytest.mark.policy
-def test_run_clean_validation_infers_not_null_from_raw_profile_null_counts(tmp_path: Path):
-    """I ``null_counts`` persistiti nel profilo RAW attivano l'inferenza NOT NULL."""
+def test_run_clean_validation_not_null_inference_is_opt_in(
+    tmp_path: Path, validate_cfg: dict | None, expect_pass: bool
+):
+    """L'inferenza NOT NULL da raw completo è opt-in e escludibile.
+
+    Regressione #609: un clean che azzera sentinelle crea NULL da un raw
+    completo; l'inferenza implicita faceva fallire la validazione. Default
+    false ripristina il comportamento storico.
+    """
     root = tmp_path / "root"
     dataset = "demo"
     year = 2024
@@ -333,13 +349,15 @@ def test_run_clean_validation_infers_not_null_from_raw_profile_null_counts(tmp_p
 
     from tests.helpers import make_config
 
-    cfg = make_config(root=root, base_dir=root, dataset=dataset)
+    clean_cfg = {"validate": validate_cfg} if validate_cfg else {}
+    cfg = make_config(root=root, base_dir=root, dataset=dataset, clean=clean_cfg)
     summary = run_clean_validation(cfg, year, logger=_noop_logger)
 
-    assert summary["passed"] is False
-    assert any(
-        "col_beta" in str(err) and "NULLs" in str(err) for err in summary.get("errors", [])
-    ), summary.get("errors")
+    assert summary["passed"] is expect_pass
+    if not expect_pass:
+        assert any(
+            "col_beta" in str(err) and "NULLs" in str(err) for err in summary.get("errors", [])
+        ), summary.get("errors")
 
 
 @pytest.mark.policy

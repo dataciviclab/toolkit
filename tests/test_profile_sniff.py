@@ -188,74 +188,97 @@ def test_profile_skips_snapshot_over_materialize_threshold(tmp_path: Path, monke
 
 
 @pytest.mark.policy
-def test_profile_warns_mixed_numeric_format(tmp_path: Path):
-    """Colonna con decimali a virgola e a punto: warning + audit, senza correggere."""
-    raw_dir = tmp_path / "raw"
-    raw_dir.mkdir()
-    (raw_dir / "data.csv").write_text(
-        "voce;importo;migliaia\nA;1.234,56;1.234\nB;1150;2.345\nC;3250000000.00;1.234\n",
-        encoding="utf-8",
+def test_suggest_skip_ignores_newline_in_quoted_header():
+    """Header quotato su due righe fisiche = una sola riga logica, skip 0."""
+    sample = (
+        "Codice Regione;\"Codice dell'Unità territoriale sovracomunale \n"
+        '(valida a fini statistici)";Codice Provincia\n'
+        "01;201;TO\n"
     )
-
-    profile = profile_raw(raw_dir, "demo", 2024, read_cfg={"all_varchar": True})
-
-    counts = profile.numeric_audit["importo"]
-    assert counts["comma_decimal"] == 1
-    assert counts["dot_decimal"] == 1
-    assert counts["integer"] == 1
-    mixed = [w for w in profile.warnings if "mixed_numeric_format" in w]
-    assert len(mixed) == 1
-    assert "importo" in mixed[0]
-    assert "1 comma, 1 dot" in mixed[0]
-    # Solo migliaia italiane ("1.234") non è formato misto.
-    assert "migliaia" not in mixed[0]
-    assert profile.numeric_audit["migliaia"]["thousands_it"] == 3
+    assert suggest_skip(sample, ";") == 0
+    assert sniff_delim(sample) == ";"
 
 
 @pytest.mark.policy
-def test_profile_audits_date_years_out_of_range(tmp_path: Path):
-    """Anni impossibili = warning; fuori time_coverage = solo audit strutturato."""
+def test_sniff_source_file_multiline_quoted_header(tmp_path: Path):
+    p = tmp_path / "istat_codici.csv"
+    p.write_bytes(
+        (
+            "Codice Regione;\"Codice dell'Unità territoriale sovracomunale \n"
+            '(valida a fini statistici)";Codice Provincia (Storico)\n'
+            "01;201;TO\n"
+        ).encode("cp1252")
+    )
+
+    hints = sniff_source_file(p)
+
+    assert hints["encoding_suggested"] in {"cp1252", "windows-1252"}
+    assert hints["delim_suggested"] == ";"
+    assert hints["skip_suggested"] == 0
+    assert hints["columns_preview"] == [
+        "Codice Regione",
+        "Codice dell'Unità territoriale sovracomunale (valida a fini statistici)",
+        "Codice Provincia (Storico)",
+    ]
+
+
+@pytest.mark.policy
+def test_sniff_source_file_strips_utf8_bom_from_header(tmp_path: Path):
+    p = tmp_path / "bom.csv"
+    p.write_bytes("\ufeffnome;valore\nA;1\n".encode("utf-8"))
+
+    hints = sniff_source_file(p)
+
+    assert hints["encoding_suggested"] == "utf-8"
+    assert hints["columns_preview"] == ["nome", "valore"]
+    assert hints["header_line"] == "nome;valore"
+
+
+@pytest.mark.policy
+def test_sniff_source_file_bom_with_quoted_header(tmp_path: Path):
+    """Il BOM va rimosso prima di csv.reader, non dopo il parsing."""
+    p = tmp_path / "bom_quoted.csv"
+    p.write_bytes(b'\xef\xbb\xbf"nome";valore\nA;1\n')
+
+    hints = sniff_source_file(p)
+
+    assert hints["encoding_suggested"] == "utf-8"
+    assert hints["delim_suggested"] == ";"
+    assert hints["skip_suggested"] == 0
+    assert hints["columns_preview"] == ["nome", "valore"]
+    assert hints["header_line"] == "nome;valore"
+
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
-    (raw_dir / "data.csv").write_text(
-        "data;data_valida\n30/03/2026;30/03/2026\n13/05/0026;01/01/1969\n01/01/2011;01/01/2011\n",
-        encoding="utf-8",
-    )
-
-    profile = profile_raw(
-        raw_dir,
-        "demo",
-        2026,
-        read_cfg={"all_varchar": True},
-        coverage_bounds=(2016, 2026),
-    )
-
-    audit = profile.date_audit["columns"]["data"]
-    assert audit["min_year"] == 26
-    assert audit["max_year"] == 2026
-    assert audit["out_of_range"] == 1
-    assert "13/05/0026" in audit["examples"]
-    assert audit["outside_coverage"] == 2
-    assert profile.date_audit["bounds"] == {"min": 1900, "max": 2100}
-    assert profile.date_audit["coverage_bounds"] == {"min": 2016, "max": 2026}
-    assert any(
-        "date_year_out_of_range" in w and "data" in w and "1900-2100" in w for w in profile.warnings
-    )
-    # Data solo fuori dal periodo del programma (1969, 2011): niente warning.
-    valid_audit = profile.date_audit["columns"]["data_valida"]
-    assert valid_audit["out_of_range"] == 0
-    assert valid_audit["outside_coverage"] == 2
-    assert not [w for w in profile.warnings if "data_valida" in w]
+    (raw_dir / "bom_quoted.csv").write_bytes(b'\xef\xbb\xbf"nome";valore\nA;1\n')
+    profile = profile_raw(raw_dir, "demo", 2024)
+    assert profile.columns_raw == ["nome", "valore"]
 
 
-@pytest.mark.pure_unit
-def test_dataset_year_bounds_from_time_coverage():
-    from toolkit.core.config import dataset_year_bounds
-    from tests.helpers import make_config
+@pytest.mark.policy
+def test_sniff_source_file_bom_with_multiline_quoted_header(tmp_path: Path):
+    p = tmp_path / "bom_multiline.csv"
+    p.write_bytes('\ufeff"nome\nlungo";valore\nA;1\n'.encode("utf-8"))
 
-    cfg = make_config(time_coverage={"start_year": 2016, "end_year": 2026})
-    assert dataset_year_bounds(cfg) == (2016, 2026)
-    assert dataset_year_bounds(make_config()) is None
+    hints = sniff_source_file(p)
+
+    assert hints["delim_suggested"] == ";"
+    assert hints["skip_suggested"] == 0
+    assert hints["columns_preview"] == ["nome lungo", "valore"]
+    assert not any("header_preamble_detected" in w for w in hints["warnings"])
+
+    raw_dir = tmp_path / "raw_ml"
+    raw_dir.mkdir()
+    (raw_dir / "bom_multiline.csv").write_bytes('\ufeff"nome\nlungo";valore\nA;1\n'.encode("utf-8"))
+    profile = profile_raw(raw_dir, "demo", 2024)
+    assert profile.columns_raw == ["nome\nlungo", "valore"]
+
+
+@pytest.mark.policy
+def test_sniff_delim_and_decimal_with_multiline_quoted_field():
+    sample = 'nota;importo\n"riga 1;\nriga 2";1.5\n"altra;nota";2.5\n'
+    assert sniff_delim(sample) == ";"
+    assert sniff_decimal(sample, delim=";") == "."
 
 
 @pytest.mark.policy
@@ -293,8 +316,6 @@ def test_raw_profile_json_persists_runtime_fields(tmp_path: Path):
         "rejected_rows",
         "reject_reasons",
         "ignore_errors_strict_readable",
-        "numeric_audit",
-        "date_audit",
     ):
         assert key in payload
     assert payload["null_counts"] == {"data": 0.0, "valore": 50.0}

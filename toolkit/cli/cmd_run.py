@@ -13,7 +13,7 @@ from toolkit.cli.batch import (
     stdout_guard,
 )
 from toolkit.cli.common import load_cfg_and_logger, resolve_run_context
-from toolkit.core.config import ensure_dict, dataset_year_bounds
+from toolkit.core.config import ensure_dict
 from toolkit.domain.sql_validation import validate_sql_dry_run
 from toolkit.clean.run import run_clean
 from toolkit.clean.validate import run_clean_validation
@@ -402,7 +402,6 @@ def run_year(
                 clean_cfg=ensure_dict(cfg.clean),
                 sample_bytes=sample_bytes,
                 source_id=source_id,
-                coverage_bounds=dataset_year_bounds(cfg),
                 sample_mode=sample_mode,
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,

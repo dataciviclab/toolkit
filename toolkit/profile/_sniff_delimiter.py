@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import re
 
 COMMON_DELIMS = [";", ",", "\t", "|"]
@@ -10,11 +11,34 @@ COMMON_DELIMS = [";", ",", "\t", "|"]
 
 def _split_line_fields(line: str, delim: str) -> list[str]:
     """Campi di una riga CSV, quote-aware. Fallback naive se csv.reader fallisce."""
+    line = line.removeprefix("\ufeff")
     try:
         row = next(csv.reader([line], delimiter=delim), [])
     except csv.Error:
         return line.split(delim)
     return row
+
+
+def _read_csv_rows(sample_text: str, delim: str, *, limit: int | None = None) -> list[list[str]]:
+    """Righe logiche CSV dal testo campione (quote-aware, newline nei campi gestiti)."""
+    sample_text = sample_text.removeprefix("\ufeff")
+    rows: list[list[str]] = []
+    try:
+        for row in csv.reader(io.StringIO(sample_text), delimiter=delim):
+            if not row or not any(cell.strip() for cell in row):
+                continue
+            rows.append(row)
+            if limit is not None and len(rows) >= limit:
+                break
+    except csv.Error:
+        rows = []
+        for line in sample_text.splitlines():
+            if not line.strip():
+                continue
+            rows.append(_split_line_fields(line, delim))
+            if limit is not None and len(rows) >= limit:
+                break
+    return rows
 
 
 def count_delimited_fields(line: str, delim: str | None) -> int:
@@ -25,12 +49,12 @@ def count_delimited_fields(line: str, delim: str | None) -> int:
 
 
 def sniff_delim(sample_text: str) -> str | None:
-    lines = [ln for ln in sample_text.splitlines() if ln.strip()][:25]
-    if not lines:
+    if not sample_text.strip():
         return None
     scores = {}
     for d in COMMON_DELIMS:
-        counts = [len(_split_line_fields(ln, d)) - 1 for ln in lines]
+        rows = _read_csv_rows(sample_text, d, limit=25)
+        counts = [len(row) - 1 for row in rows]
         non_zero = [c for c in counts if c > 0]
         if not non_zero:
             continue
@@ -42,25 +66,21 @@ def sniff_delim(sample_text: str) -> str | None:
 
 
 def sniff_decimal(sample_text: str, delim: str | None = None) -> str | None:
+    chunk = sample_text[:200_000]
     if delim is None:
         # Legacy (senza delim): conteggio regex su tutto il chunk.
-        chunk = sample_text[:200_000]
         comma_dec = len(re.findall(r"\d+,\d{1,3}\b", chunk))
         dot_dec = len(re.findall(r"\d+\.\d{1,3}\b", chunk))
         if comma_dec == 0 and dot_dec == 0:
             return None
         return "," if comma_dec >= dot_dec else "."
 
-    # Field-aware: ragiona sui campi separati dal delim del CSV. La virgola che
-    # separa due colonne (es. "2008,88") NON è un separatore decimale — senza
-    # delim produce falsi positivi quando i valori numerici hanno <=3 cifre.
-    # I campi sono letti con csv.reader: un delim dentro le virgolette non
-    # spezza il campo.
-    chunk = sample_text[:200_000]
+    # Field-aware sui record CSV logici: separatori interni a campi quotati
+    # (anche su più righe) non spezzano il campo.
     comma_dec = 0
     dot_dec = 0
-    for line in chunk.splitlines():
-        fields = [f.strip() for f in _split_line_fields(line, delim)]
+    for fields in _read_csv_rows(chunk, delim):
+        fields = [f.strip() for f in fields]
         for field in fields:
             if re.fullmatch(r"\d+,\d{1,2}", field):
                 # "88,5" — virgola decimale semplice (es. delim ';')
@@ -85,11 +105,11 @@ def sniff_decimal(sample_text: str, delim: str | None = None) -> str | None:
 def suggest_skip(sample_text: str, delim: str | None) -> int:
     if not delim:
         return 0
-    lines = [ln for ln in sample_text.splitlines() if ln.strip()][:5]
-    if len(lines) < 2:
+    rows = _read_csv_rows(sample_text, delim, limit=5)
+    if len(rows) < 2:
         return 0
-    first_count = count_delimited_fields(lines[0], delim) - 1
-    second_count = count_delimited_fields(lines[1], delim) - 1
+    first_count = len(rows[0]) - 1
+    second_count = len(rows[1]) - 1
     if first_count == 0 and second_count > 0:
         return 1
     if first_count < second_count and first_count <= 1 and second_count >= 3:

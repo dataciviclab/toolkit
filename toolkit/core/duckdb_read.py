@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -468,6 +469,78 @@ def _force_eager(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(f"SELECT COUNT(*) FROM {RAW_INPUT_VIEW}").fetchone()
 
 
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def _is_utf8_encoding(enc: Any) -> bool:
+    value = str(enc or "utf-8").strip().lower().replace("_", "-")
+    return value in {"utf-8", "utf8"}
+
+
+def _file_starts_with_utf8_bom(path: Path) -> bool:
+    try:
+        with path.open("rb") as f:
+            return f.read(3) == _UTF8_BOM
+    except OSError:
+        return False
+
+
+def _snapshot_raw_views(con: duckdb.DuckDBPyConnection) -> None:
+    """Materializza raw_input (e raw_input_source) su temp table, poi view su tabella."""
+    con.execute(f"CREATE OR REPLACE TEMP TABLE _tk_raw_snapshot AS SELECT * FROM {RAW_INPUT_VIEW}")
+    con.execute(f"CREATE OR REPLACE VIEW {RAW_INPUT_VIEW} AS SELECT * FROM _tk_raw_snapshot")
+    try:
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE _tk_raw_source_snapshot AS "
+            f"SELECT * FROM {RAW_INPUT_SOURCE_VIEW}"
+        )
+        con.execute(
+            f"CREATE OR REPLACE VIEW {RAW_INPUT_SOURCE_VIEW} AS "
+            f"SELECT * FROM _tk_raw_source_snapshot"
+        )
+    except duckdb.Error:
+        pass
+
+
+def _read_csv_bom_stripped(
+    con: duckdb.DuckDBPyConnection,
+    input_files: list[RawInputFile],
+    read_cfg: dict[str, Any],
+    *,
+    mode: str,
+    logger,
+) -> ReadInfo:
+    """Legge CSV UTF-8 con BOM rimuovendolo prima del parser DuckDB.
+
+    DuckDB non riconosce come quote l'apice dopo un BOM (`\\ufeff"nome"`), e non
+    supporta `utf-8-sig`: si normalizza in un temp file (stesso nome) e si
+    materializza la view prima di cancellarlo.
+    """
+    with tempfile.TemporaryDirectory(prefix="dcl-csv-bom-") as tmp:
+        normalized: list[RawInputFile] = []
+        for index, source in enumerate(input_files):
+            target_dir = Path(tmp) / str(index)
+            target_dir.mkdir()
+            target = target_dir / source.path.name
+            with source.path.open("rb") as src, target.open("wb") as dst:
+                first = src.read(3)
+                if first != _UTF8_BOM:
+                    dst.write(first)
+                shutil.copyfileobj(src, dst)
+            normalized.append(RawInputFile(path=target, inject_column=source.inject_column))
+
+        info = _read_csv_relation(
+            con,
+            normalized,
+            read_cfg,
+            mode=mode,
+            logger=logger,
+            eager=True,
+        )
+        _snapshot_raw_views(con)
+        return info
+
+
 def _read_csv_mixed_encoding(
     con: duckdb.DuckDBPyConnection,
     input_files: list[RawInputFile],
@@ -511,21 +584,7 @@ def _read_csv_mixed_encoding(
 
         # Materializza raw_input e l'eventuale raw_input_source su temp table,
         # poi sostituisce le view: i file normalizzati possono sparire.
-        con.execute(
-            f"CREATE OR REPLACE TEMP TABLE _tk_raw_snapshot AS SELECT * FROM {RAW_INPUT_VIEW}"
-        )
-        con.execute(f"CREATE OR REPLACE VIEW {RAW_INPUT_VIEW} AS SELECT * FROM _tk_raw_snapshot")
-        try:
-            con.execute(
-                f"CREATE OR REPLACE TEMP TABLE _tk_raw_source_snapshot AS "
-                f"SELECT * FROM {RAW_INPUT_SOURCE_VIEW}"
-            )
-            con.execute(
-                f"CREATE OR REPLACE VIEW {RAW_INPUT_SOURCE_VIEW} AS "
-                f"SELECT * FROM _tk_raw_source_snapshot"
-            )
-        except duckdb.Error:
-            pass
+        _snapshot_raw_views(con)
 
         if eager:
             _force_eager(con)
@@ -684,6 +743,19 @@ def read_raw_to_relation(
             mode=_validate_read_mode(mode),
             logger=logger,
             eager=eager,
+        )
+
+    if (
+        exts <= {".csv", ".tsv", ".txt"}
+        and _is_utf8_encoding(read_cfg.get("encoding"))
+        and any(_file_starts_with_utf8_bom(f.path) for f in normalized)
+    ):
+        return _read_csv_bom_stripped(
+            con,
+            normalized,
+            read_cfg,
+            mode=_validate_read_mode(mode),
+            logger=logger,
         )
 
     normalized_mode = _validate_read_mode(mode)

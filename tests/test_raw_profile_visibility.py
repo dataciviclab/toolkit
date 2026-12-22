@@ -76,7 +76,7 @@ def test_metadata_records_profile_failed_and_validation_warns(tmp_path: Path):
 def test_raw_profile_warnings_surface_in_validation_without_failing(tmp_path: Path):
     """Un warning del profilo compare nel gate RAW ma non rende il run rosso."""
     csv_path = tmp_path / "input.csv"
-    csv_path.write_text("voce;importo\nA;1.234,56\nB;3250000000.00\n", encoding="utf-8")
+    csv_path.write_text("titolo report\nvoce;importo\nA;1,5\n", encoding="utf-8")
     raw_cfg = {
         "sources": [{"name": "src", "type": "local_file", "args": {"path": str(csv_path)}}],
         "output_policy": "overwrite",
@@ -87,7 +87,7 @@ def test_raw_profile_warnings_surface_in_validation_without_failing(tmp_path: Pa
     summary = run_raw_validation(str(tmp_path), "demo", 2024, LOGGER)
 
     assert summary["passed"] is True
-    assert any("mixed_numeric_format" in w for w in summary["warnings"]), summary["warnings"]
+    assert any("header_preamble_detected" in w for w in summary["warnings"]), summary["warnings"]
     assert summary["summary"]["profile_status"] == "ok"
 
 
@@ -111,7 +111,7 @@ def test_inspect_raw_schema_payload_includes_profile_warnings(tmp_path: Path):
                 "file_used": "data.csv",
                 "columns_raw": ["a"],
                 "row_count": 2,
-                "warnings": ["mixed_numeric_format: colonna 'a': 1 comma, 1 dot"],
+                "warnings": ["profile_read_retry: strict read failed, profiled with robust preset"],
             }
         ),
         encoding="utf-8",
@@ -120,7 +120,7 @@ def test_inspect_raw_schema_payload_includes_profile_warnings(tmp_path: Path):
 
     payload = _raw_schema_payload(cfg, 2024)
 
-    assert any("mixed_numeric_format" in w for w in payload["warnings"])
+    assert any("profile_read_retry" in w for w in payload["warnings"])
 
 
 @pytest.mark.contract
@@ -168,16 +168,16 @@ def test_review_readiness_includes_profile_warnings(tmp_path: Path):
                 "file_used": "data.csv",
                 "columns_raw": ["a"],
                 "row_count": 1,
-                "warnings": ["mixed_numeric_format: colonna 'a': 1 comma, 1 dot"],
+                "warnings": ["profile_read_retry: strict read failed, profiled with robust preset"],
             }
         ),
         encoding="utf-8",
     )
 
     s = summary(str(config_path), 2024)
-    assert any("mixed_numeric_format" in w for w in s["layers"]["raw"]["profile_warnings"])
+    assert any("profile_read_retry" in w for w in s["layers"]["raw"]["profile_warnings"])
     r = review_readiness(str(config_path), 2024)
-    assert any("mixed_numeric_format" in w for w in r["layers"]["raw"]["profile_warnings"])
+    assert any("profile_read_retry" in w for w in r["layers"]["raw"]["profile_warnings"])
 
 
 @pytest.mark.contract

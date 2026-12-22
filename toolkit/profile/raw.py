@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import io
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -196,6 +197,39 @@ def _preview_columns(header_line: str | None, delim: str | None) -> list[str]:
     return [_normalize_colname(part) for part in parts if part.strip()]
 
 
+def _serialize_csv_row(fields: list[str], delim: str) -> str:
+    buf = io.StringIO()
+    csv.writer(buf, delimiter=delim, lineterminator="").writerow(fields)
+    return buf.getvalue()
+
+
+def _bom_safe_csv_encoding(encoding: str) -> str:
+    normalized = encoding.strip().lower().replace("_", "-")
+    if normalized in {"utf-8", "utf8"}:
+        return "utf-8-sig"
+    return encoding
+
+
+def _read_header_rows(filepath: Path, encoding: str, delim: str, limit: int) -> list[list[str]]:
+    rows: list[list[str]] = []
+    csv_encoding = _bom_safe_csv_encoding(encoding)
+    with filepath.open("r", encoding=csv_encoding, errors="replace", newline="") as f:
+        for row in csv.reader(f, delimiter=delim):
+            if not row or not any(cell.strip() for cell in row):
+                continue
+            rows.append(row)
+            if len(rows) >= limit:
+                break
+    return rows
+
+
+def _header_row_to_line(row: list[str], delim: str) -> str:
+    fields = list(row)
+    if fields:
+        fields[0] = fields[0].lstrip("\ufeff")
+    return _serialize_csv_row(fields, delim)
+
+
 def sniff_source_file(filepath: Path) -> dict[str, Any]:
     """Pure source sniffing: encoding, delimiter, decimal, skip, header.
 
@@ -248,25 +282,25 @@ def sniff_source_file(filepath: Path) -> dict[str, Any]:
     header_line: str | None = None
     true_header_line: str | None = None
 
-    # Read header at skip offset (where DuckDB would start reading data).
-    # This preserves backward-compatible header_line for suggested_read.
+    # Legge le righe logiche CSV (non fisiche): un header quotato su più righe
+    # resta una sola riga di colonne. `header_line` è la riga ri-serializzata
+    # in CSV, compatibile con _preview_columns e mismatch check.
     try:
-        with filepath.open("r", encoding=enc, errors="replace") as f:
-            for _ in range(skip):
-                f.readline()
-            header_line = f.readline().rstrip("\n\r")
+        if delim:
+            rows = _read_header_rows(filepath, enc, delim, max(skip + 1, 1))
+            if len(rows) > skip:
+                header_line = _header_row_to_line(rows[skip], delim)
+            if rows:
+                true_header_line = _header_row_to_line(rows[0], delim)
+        else:
+            with filepath.open("r", encoding=enc, errors="replace") as f:
+                for _ in range(skip):
+                    f.readline()
+                header_line = f.readline().rstrip("\n\r").removeprefix("\ufeff")
+            with filepath.open("r", encoding=enc, errors="replace") as f:
+                true_header_line = f.readline().rstrip("\n\r").removeprefix("\ufeff")
     except Exception as exc:
         warnings.append(f"header_read_failed: {type(exc).__name__}: {exc}")
-
-    # Also read the true file header from line 0 (independent of skip).
-    # This is the ground-truth header row used for mismatch detection:
-    # if header at line 0 has fewer tokens than data columns returned by
-    # DESCRIBE, the file has extra cols in data rows (IRPEF comunale pattern).
-    try:
-        with filepath.open("r", encoding=enc, errors="replace") as f:
-            true_header_line = f.readline().rstrip("\n\r")
-    except Exception:
-        pass  # already logged above; degrade gracefully
 
     return {
         "file_used": filepath.name,
@@ -610,7 +644,6 @@ def profile_excel(
     *,
     read_mode: str = "fallback",
     logger=None,
-    coverage_bounds: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Profile an Excel file with the shared CLEAN read pipeline.
 
@@ -626,7 +659,6 @@ def profile_excel(
         dict(read_cfg or {}),
         read_mode=read_mode,
         logger=logger,
-        coverage_bounds=coverage_bounds,
     )
 
 
@@ -637,7 +669,6 @@ def profile_with_read_cfg(
     *,
     read_mode: str = "fallback",
     logger=None,
-    coverage_bounds: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Profile the RAW relation the CLEAN layer will read.
 
@@ -678,8 +709,6 @@ def profile_with_read_cfg(
         - rejected_rows (int | None): righe scartate da ignore_errors
         - reject_reasons (dict[str, int]): motivi delle righe scartate
         - ignore_errors_strict_readable (bool | None): il file è leggibile senza ignore_errors?
-        - numeric_audit (dict): classi di formato numerico per colonna testuale
-        - date_audit (dict): min/max anno, fuori range ed esempi per colonna data
         - mapping_suggestions (dict)
         - warnings (list[str]): extended with runtime-specific warnings
         - robust_read_suggested (bool): True if robust preset was needed
@@ -691,8 +720,6 @@ def profile_with_read_cfg(
     year_min: int | None = None
     year_max: int | None = None
     read_health: dict[str, Any] = {}
-    numeric_audit: dict[str, dict[str, int]] = {}
-    date_audit: dict[str, Any] = _date_audit_skeleton(coverage_bounds)
 
     try:
         with safe_connect() as con:
@@ -743,19 +770,6 @@ def profile_with_read_cfg(
             }
             year_min, year_max = _year_range_from_view(con, columns_raw, duckdb_types)
             sample_rows, missingness_top, null_counts = _sample_profile_rows(con, columns_raw)
-            numeric_audit, numeric_warnings = _numeric_format_audit(
-                con,
-                columns_raw,
-                duckdb_types,
-                sample_rows,
-                int(row_count),
-                null_counts,
-            )
-            date_audit, date_warnings = _date_year_audit(
-                con, columns_raw, duckdb_types, sample_rows, coverage_bounds
-            )
-            warnings.extend(numeric_warnings)
-            warnings.extend(date_warnings)
             mapping_suggestions = _build_mapping_suggestions(
                 columns_raw, sample_rows, duckdb_types=duckdb_type_map
             )
@@ -771,7 +785,6 @@ def profile_with_read_cfg(
         row_count = None
         year_min, year_max = None, None
         read_health = {}
-        numeric_audit = {}
 
     return {
         "columns_raw": columns_raw,
@@ -786,8 +799,6 @@ def profile_with_read_cfg(
         "rejected_rows": read_health.get("rejected_rows"),
         "reject_reasons": read_health.get("reject_reasons") or {},
         "ignore_errors_strict_readable": read_health.get("ignore_errors_strict_readable"),
-        "numeric_audit": numeric_audit,
-        "date_audit": date_audit,
         "mapping_suggestions": mapping_suggestions,
         "warnings": warnings,
         "robust_read_suggested": robust_read_suggested,
@@ -798,316 +809,6 @@ def profile_with_read_cfg(
 # Usato in _extract_date_raw_values per trovare colonne VARCHAR che DuckDB
 # non ha classificato come DATE per mancanza di dateformat.
 _DATE_LIKE_RE = re.compile(r"^\d{1,4}[/\-]\d{1,2}[/\-]\d{1,4}$")
-
-# Range di plausibilità per l'audit date quando il dataset non dichiara un
-# `time_coverage`: gli anni fuori da questo intervallo sono refusi certi.
-_DATE_PLAUSIBLE_BOUNDS = (1900, 2100)
-
-# Classi di formato numerico usate dall'audit sulle colonne VARCHAR.
-_NUM_INT_RE = r"^[+-]?[0-9]+$"
-_NUM_PCT_RE = r"^[+-]?[0-9]+([.,][0-9]+)?%$"
-_NUM_THOUSANDS_RE = r"^[+-]?[1-9][0-9]{0,2}(\.[0-9]{3})+$"
-_NUM_COMMA_RE = r"^[+-]?([0-9]{1,3}(\.[0-9]{3})+|[0-9]+),[0-9]+$"
-_NUM_DOT_RE = r"^[+-]?[0-9]+\.[0-9]+$"
-
-_DATE_YEAR_EXPR = (
-    "CASE "
-    "WHEN regexp_full_match({v}, '^[0-9]{{4}}[-/][0-9]{{1,2}}[-/][0-9]{{1,2}}$') "
-    "THEN TRY_CAST(regexp_extract({v}, '^([0-9]{{4}})', 1) AS INTEGER) "
-    "WHEN regexp_full_match({v}, '^[0-9]{{1,2}}[-/][0-9]{{1,2}}[-/][0-9]{{4}}$') "
-    "THEN TRY_CAST(regexp_extract({v}, '([0-9]{{4}})$', 1) AS INTEGER) "
-    "ELSE NULL END"
-)
-
-
-def _sample_text_value(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, float) and value != value:  # NaN pandas
-        return ""
-    return str(value).strip()
-
-
-def _classify_numeric_text(value: str) -> str | None:
-    """Classe di formato numerico di un singolo valore testuale (per il prefilter sample)."""
-    if not value:
-        return None
-    if re.fullmatch(_NUM_PCT_RE, value):
-        return "percent"
-    if re.fullmatch(_NUM_COMMA_RE, value):
-        return "comma_decimal"
-    if re.fullmatch(_NUM_THOUSANDS_RE, value):
-        return "thousands_it"
-    if re.fullmatch(_NUM_DOT_RE, value) and not re.fullmatch(_NUM_THOUSANDS_RE, value):
-        return "dot_decimal"
-    if re.fullmatch(_NUM_INT_RE, value):
-        return "integer"
-    return None
-
-
-def _date_sample_candidate(columns_raw: list[str], sample_rows: list[dict[str, Any]]) -> list[str]:
-    """Colonne VARCHAR il cui campione sembra composto da date (>=60%)."""
-    out: list[str] = []
-    for col in columns_raw:
-        vals = [_sample_text_value(row.get(col)) for row in sample_rows]
-        vals = [v for v in vals if v]
-        if not vals:
-            continue
-        date_like = sum(1 for v in vals if _DATE_LIKE_RE.match(v))
-        if date_like >= len(vals) * 0.6:
-            out.append(col)
-    return out
-
-
-def _numeric_format_audit(
-    con: duckdb.DuckDBPyConnection,
-    columns_raw: list[str],
-    duckdb_types: list[str],
-    sample_rows: list[dict[str, Any]],
-    n_total: int,
-    null_counts: dict[str, float],
-) -> tuple[dict[str, dict[str, int]], list[str]]:
-    """Conta le classi di formato numerico sulle colonne testuali candidate.
-
-    Diagnostica pura: niente conversione o correzione dei valori. Emette
-    ``mixed_numeric_format`` quando la stessa colonna contiene sia decimali con
-    virgola sia decimali con punto (es. ``pnrr_gare``: 478 righe su 318.759).
-    """
-    if n_total <= 0:
-        return {}, []
-    type_map = dict(zip(columns_raw, duckdb_types))
-    candidates: list[str] = []
-    for col in columns_raw[:200]:
-        if not str(type_map.get(col, "")).upper().startswith(("VARCHAR", "CHAR", "TEXT", "STRING")):
-            continue
-        vals = [_sample_text_value(row.get(col)) for row in sample_rows]
-        vals = [v for v in vals if v]
-        if not vals:
-            continue
-        numeric = sum(1 for v in vals if _classify_numeric_text(v))
-        if numeric >= len(vals) * 0.6:
-            candidates.append(col)
-    if not candidates:
-        return {}, []
-
-    exprs: list[str] = []
-    for i, col in enumerate(candidates):
-        v = f"TRIM(CAST({q_ident(col)} AS VARCHAR))"
-        guard = f"({v} <> '')"
-        exprs.append(
-            f"COUNT(*) FILTER (WHERE {guard} AND regexp_full_match({v}, '{_NUM_INT_RE}')) AS n{i}_int"
-        )
-        exprs.append(
-            f"COUNT(*) FILTER (WHERE {guard} AND regexp_full_match({v}, '{_NUM_COMMA_RE}')) AS n{i}_comma"
-        )
-        exprs.append(
-            f"COUNT(*) FILTER (WHERE {guard} AND regexp_full_match({v}, '{_NUM_DOT_RE}') "
-            f"AND NOT regexp_full_match({v}, '{_NUM_THOUSANDS_RE}')) AS n{i}_dot"
-        )
-        exprs.append(
-            f"COUNT(*) FILTER (WHERE {guard} AND regexp_full_match({v}, '{_NUM_THOUSANDS_RE}')) AS n{i}_thous"
-        )
-        exprs.append(
-            f"COUNT(*) FILTER (WHERE {guard} AND regexp_full_match({v}, '{_NUM_PCT_RE}')) AS n{i}_pct"
-        )
-    row = con.execute(f"SELECT {', '.join(exprs)} FROM {RAW_INPUT_VIEW}").fetchone()
-    if row is None:
-        return {}, []
-
-    audit: dict[str, dict[str, int]] = {}
-    warnings: list[str] = []
-    for i, col in enumerate(candidates):
-        offset = i * 5
-        counts = {
-            "integer": int(row[offset]),
-            "comma_decimal": int(row[offset + 1]),
-            "dot_decimal": int(row[offset + 2]),
-            "thousands_it": int(row[offset + 3]),
-            "percent": int(row[offset + 4]),
-        }
-        numeric_total = sum(counts.values())
-        missing_pct = null_counts.get(col)
-        if missing_pct is None:
-            non_empty = n_total
-        else:
-            non_empty = n_total - int(round(missing_pct * n_total / 100.0))
-        if non_empty <= 0 or numeric_total < non_empty * 0.6:
-            continue
-        audit[col] = counts
-        if counts["comma_decimal"] > 0 and counts["dot_decimal"] > 0:
-            warnings.append(
-                f"mixed_numeric_format: colonna '{col}': "
-                f"{counts['comma_decimal']} comma, {counts['dot_decimal']} dot"
-            )
-    return audit, warnings
-
-
-def _date_audit_skeleton(coverage_bounds: tuple[int, int] | None) -> dict[str, Any]:
-    return {
-        "bounds": {
-            "min": int(_DATE_PLAUSIBLE_BOUNDS[0]),
-            "max": int(_DATE_PLAUSIBLE_BOUNDS[1]),
-        },
-        "coverage_bounds": (
-            {"min": int(coverage_bounds[0]), "max": int(coverage_bounds[1])}
-            if coverage_bounds
-            else None
-        ),
-        "columns": {},
-    }
-
-
-def _date_year_audit(
-    con: duckdb.DuckDBPyConnection,
-    columns_raw: list[str],
-    duckdb_types: list[str],
-    sample_rows: list[dict[str, Any]],
-    coverage_bounds: tuple[int, int] | None = None,
-) -> tuple[dict[str, Any], list[str]]:
-    """Audit anni delle colonne data sulla view RAW.
-
-    Due controlli separati:
-
-    - ``out_of_range``: anni fuori dalla plausibilità [1900, 2100] → refuso
-      certo, emette il warning ``date_year_out_of_range``;
-    - ``outside_coverage``: anni fuori da ``dataset.time_coverage`` (che è il
-      periodo del programma, non un vincolo di validità: es. date pianificate
-      PNRR al 2038) → solo dato strutturato, niente warning.
-
-    Diagnostica pura: nessuna correzione dei valori.
-    """
-    plaus_lo, plaus_hi = _DATE_PLAUSIBLE_BOUNDS
-    cov_lo = int(coverage_bounds[0]) if coverage_bounds else None
-    cov_hi = int(coverage_bounds[1]) if coverage_bounds else None
-    audit_out = _date_audit_skeleton(coverage_bounds)
-
-    type_map = dict(zip(columns_raw, duckdb_types))
-    typed = [
-        col
-        for col in columns_raw
-        if str(type_map.get(col, "")).upper().startswith(("DATE", "TIMESTAMP"))
-    ]
-    varchar_candidates = _date_sample_candidate(columns_raw, sample_rows)
-    varchar = [
-        col
-        for col in varchar_candidates
-        if not str(type_map.get(col, "")).upper().startswith(("DATE", "TIMESTAMP"))
-    ]
-    if not typed and not varchar:
-        return audit_out, []
-
-    audit_cols: dict[str, dict[str, Any]] = {}
-    warnings: list[str] = []
-    for col in typed:
-        ref = q_ident(col)
-        year_ref = f"EXTRACT(YEAR FROM {ref})"
-        cov_select = (
-            f", COUNT(*) FILTER (WHERE {year_ref} < {cov_lo} OR {year_ref} > {cov_hi})"
-            if cov_lo is not None and cov_hi is not None
-            else ""
-        )
-        row = con.execute(
-            f"SELECT MIN({year_ref}), MAX({year_ref}), "
-            f"COUNT(*) FILTER (WHERE {year_ref} < {int(plaus_lo)} "
-            f"OR {year_ref} > {int(plaus_hi)}){cov_select} FROM {RAW_INPUT_VIEW}"
-        ).fetchone()
-        min_year = int(row[0]) if row and row[0] is not None else None
-        max_year = int(row[1]) if row and row[1] is not None else None
-        out_of_range = int(row[2]) if row and row[2] is not None else 0
-        outside_coverage = int(row[3]) if cov_select and row and row[3] is not None else None
-        examples: list[str] = []
-        if out_of_range > 0:
-            ex_rows = con.execute(
-                f"SELECT DISTINCT CAST({ref} AS VARCHAR) FROM {RAW_INPUT_VIEW} "
-                f"WHERE {year_ref} < {int(plaus_lo)} "
-                f"OR {year_ref} > {int(plaus_hi)} ORDER BY 1 LIMIT 3"
-            ).fetchall()
-            examples = [str(r[0]) for r in ex_rows]
-        audit_cols[col] = {
-            "min_year": min_year,
-            "max_year": max_year,
-            "out_of_range": out_of_range,
-            "outside_coverage": outside_coverage,
-            "examples": examples,
-        }
-        if out_of_range > 0:
-            warnings.append(
-                _date_out_of_range_warning(
-                    col,
-                    out_of_range,
-                    int(plaus_lo),
-                    int(plaus_hi),
-                    min_year,
-                    max_year,
-                    examples,
-                )
-            )
-
-    for col in varchar:
-        ref = q_ident(col)
-        v = f"TRIM(CAST({ref} AS VARCHAR))"
-        year_expr = _DATE_YEAR_EXPR.format(v=v)
-        cov_select = (
-            f", COUNT(*) FILTER (WHERE yr IS NOT NULL AND (yr < {cov_lo} OR yr > {cov_hi}))"
-            if cov_lo is not None and cov_hi is not None
-            else ""
-        )
-        row = con.execute(
-            f"SELECT MIN(yr), MAX(yr), "
-            f"COUNT(*) FILTER (WHERE yr IS NOT NULL "
-            f"AND (yr < {int(plaus_lo)} OR yr > {int(plaus_hi)})){cov_select} "
-            f"FROM (SELECT {year_expr} AS yr FROM {RAW_INPUT_VIEW})"
-        ).fetchone()
-        min_year = int(row[0]) if row and row[0] is not None else None
-        max_year = int(row[1]) if row and row[1] is not None else None
-        out_of_range = int(row[2]) if row and row[2] is not None else 0
-        outside_coverage = int(row[3]) if cov_select and row and row[3] is not None else None
-        examples = []
-        if out_of_range > 0:
-            ex_rows = con.execute(
-                f"SELECT DISTINCT raw FROM (SELECT {v} AS raw, {year_expr} AS yr "
-                f"FROM {RAW_INPUT_VIEW}) WHERE yr IS NOT NULL "
-                f"AND (yr < {int(plaus_lo)} OR yr > {int(plaus_hi)}) ORDER BY 1 LIMIT 3"
-            ).fetchall()
-            examples = [str(r[0]) for r in ex_rows]
-        audit_cols[col] = {
-            "min_year": min_year,
-            "max_year": max_year,
-            "out_of_range": out_of_range,
-            "outside_coverage": outside_coverage,
-            "examples": examples,
-        }
-        if out_of_range > 0:
-            warnings.append(
-                _date_out_of_range_warning(
-                    col,
-                    out_of_range,
-                    int(plaus_lo),
-                    int(plaus_hi),
-                    min_year,
-                    max_year,
-                    examples,
-                )
-            )
-
-    audit_out["columns"] = audit_cols
-    return audit_out, warnings
-
-
-def _date_out_of_range_warning(
-    col: str,
-    count: int,
-    lo: int,
-    hi: int,
-    min_year: int | None,
-    max_year: int | None,
-    examples: list[str],
-) -> str:
-    examples_txt = f" (es. {', '.join(examples)})" if examples else ""
-    return (
-        f"date_year_out_of_range: colonna '{col}': {count} valori con anno "
-        f"fuori range {lo}-{hi} (min={min_year}, max={max_year}){examples_txt}"
-    )
 
 
 def _extract_date_raw_values(
@@ -1224,8 +925,6 @@ class RawProfile:
     sample_rows: list[dict[str, Any]]
     mapping_suggestions: dict[str, Any]
     date_raw_values: dict[str, list[str]]
-    numeric_audit: dict[str, dict[str, int]]
-    date_audit: dict[str, Any]
 
     warnings: list[str]
 
@@ -1240,7 +939,6 @@ def profile_raw(
     read_mode: str = "fallback",
     source_files: list[Path] | None = None,
     root: str | Path | None = None,
-    coverage_bounds: tuple[int, int] | None = None,
     logger=None,
 ) -> RawProfile:
     """Profile a RAW directory.
@@ -1279,11 +977,6 @@ def profile_raw(
         Root del dataset (la directory che contiene ``data/raw/...``). Esplicito
         è meglio: senza, si inferisce dal layout di ``raw_dir``. Serve a
         ``select_raw_input`` per leggere le entry del manifest come fa il clean.
-    coverage_bounds:
-        Range anni di ``dataset.time_coverage`` (periodo del programma). Serve
-        per ``date_audit[*].outside_coverage``, dato strutturato senza warning:
-        il warning ``date_year_out_of_range`` usa solo la plausibilità
-        [1900, 2100] per distinguere i refusi dalle date fuori periodo.
     logger:
         Logger for the shared read pipeline (retry/fallback diagnostics).
 
@@ -1332,7 +1025,6 @@ def profile_raw(
             read_cfg,
             read_mode=read_mode,
             logger=logger,
-            coverage_bounds=coverage_bounds,
         )
 
         return RawProfile(
@@ -1358,8 +1050,6 @@ def profile_raw(
             sample_rows=runtime_result["sample_rows"],
             mapping_suggestions=runtime_result["mapping_suggestions"],
             date_raw_values={},
-            numeric_audit=runtime_result["numeric_audit"],
-            date_audit=runtime_result["date_audit"],
             warnings=runtime_result["warnings"],
         )
     # ZIP or other unsupported binary — return empty profile with warning
@@ -1387,8 +1077,6 @@ def profile_raw(
             sample_rows=[],
             mapping_suggestions={},
             date_raw_values={},
-            numeric_audit={},
-            date_audit=_date_audit_skeleton(coverage_bounds),
             warnings=["binary_file_not_supported: zip — use a different source format"],
         )
 
@@ -1408,7 +1096,6 @@ def profile_raw(
         effective_read_cfg,
         read_mode=read_mode,
         logger=logger,
-        coverage_bounds=coverage_bounds,
     )
     # row_count arriva dal profilo: la view è già stata scansionata una volta,
     # non serve una seconda connessione che rilegge il file da capo.
@@ -1450,8 +1137,6 @@ def profile_raw(
         sample_rows=runtime_result["sample_rows"],
         mapping_suggestions=runtime_result["mapping_suggestions"],
         date_raw_values=date_raw_values,
-        numeric_audit=runtime_result["numeric_audit"],
-        date_audit=runtime_result["date_audit"],
         warnings=runtime_result["warnings"],
     )
 

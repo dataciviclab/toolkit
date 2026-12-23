@@ -1515,3 +1515,34 @@ def test_last_run_fallback_per_record_senza_started_at(tmp_path: Path) -> None:
         "year": 2025,
         "status": "SUCCESS",
     }
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("payload", [[], "abc", 5])
+def test_last_run_ignora_json_non_oggetto_in_partizione_storica(
+    tmp_path: Path, payload: object
+) -> None:
+    """Un JSON valido ma non oggetto in una partizione vecchia non deve rompere run_state."""
+    layout = _make_repo(tmp_path, with_run=False)
+    runs = tmp_path / "out" / "data" / "_runs" / "my_dataset"
+    valid = {
+        **RUN_RECORD,
+        "year": 2024,
+        "run_id": "20260101T120000Z_bbbbbbbb",
+        "started_at": "2026-01-01T12:00:00+00:00",
+        "finished_at": "2026-01-01T12:00:01+00:00",
+    }
+    for path, content in [
+        (runs / "2024" / f"{valid['run_id']}.json", valid),
+        (runs / "2023" / "20260101T130000Z_aaaaaaaa.json", payload),
+    ]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(content), encoding="utf-8")
+
+    catalog, _ = build_clean_catalog(layout)
+    ds = catalog["datasets"][0]
+    assert ds["last_run"] == {
+        "at": "2026-01-01T12:00:00+00:00",
+        "year": 2024,
+        "status": "SUCCESS",
+    }

@@ -94,7 +94,7 @@ def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
             candidati: list[tuple[datetime, str, dict[str, Any]]] = []
             for path in year_files:
                 record = read_json_or_none(path)
-                if record is not None:
+                if isinstance(record, dict):
                     started = _run_started_at(record) or _run_file_started_at(path) or epoca
                     candidati.append((started, path.name, record))
             if candidati:

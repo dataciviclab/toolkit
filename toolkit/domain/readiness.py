@@ -34,6 +34,15 @@ def _run_started_at(record: dict[str, Any]) -> datetime | None:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
+def _run_file_started_at(path: Path) -> datetime | None:
+    """Timestamp UTC dal prefisso del ``run_id`` nel nome file (fallback legacy)."""
+    stem = path.name.split("_", 1)[0]
+    try:
+        return datetime.strptime(stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # run_state
 # ---------------------------------------------------------------------------
@@ -81,17 +90,15 @@ def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
             path for path in sorted(run_dir.parent.glob("*/*.json")) if path.parent.name.isdigit()
         ]
         if year_files:
-            candidati: list[tuple[datetime | None, str, dict[str, Any]]] = []
+            epoca = datetime.min.replace(tzinfo=UTC)
+            candidati: list[tuple[datetime, str, dict[str, Any]]] = []
             for path in year_files:
                 record = read_json_or_none(path)
                 if record is not None:
-                    candidati.append((_run_started_at(record), path.name, record))
+                    started = _run_started_at(record) or _run_file_started_at(path) or epoca
+                    candidati.append((started, path.name, record))
             if candidati:
-                con_timestamp = [c for c in candidati if c[0] is not None]
-                if con_timestamp:
-                    latest_run_record_abs = max(con_timestamp, key=lambda c: (c[0], c[1]))[2]
-                else:
-                    latest_run_record_abs = max(candidati, key=lambda c: c[1])[2]
+                latest_run_record_abs = max(candidati, key=lambda c: (c[0], c[1]))[2]
 
     return {
         "dataset": paths.get("dataset"),

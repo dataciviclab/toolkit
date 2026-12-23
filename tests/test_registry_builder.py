@@ -1482,3 +1482,36 @@ def test_last_run_usa_started_at_nello_stesso_secondo(tmp_path: Path) -> None:
         "year": 2025,
         "status": "SUCCESS",
     }
+
+
+@pytest.mark.regression
+def test_last_run_fallback_per_record_senza_started_at(tmp_path: Path) -> None:
+    """Un record più recente senza ``started_at`` usa il timestamp del nome file."""
+    layout = _make_repo(tmp_path, with_run=False)
+    runs = tmp_path / "out" / "data" / "_runs" / "my_dataset"
+    record_2024 = {
+        **RUN_RECORD,
+        "year": 2024,
+        "run_id": "20260101T120000Z_bbbbbbbb",
+        "started_at": "2026-01-01T12:00:00+00:00",
+        "finished_at": "2026-01-01T12:00:01+00:00",
+    }
+    record_2025 = {
+        **RUN_RECORD,
+        "year": 2025,
+        "run_id": "20260101T130000Z_aaaaaaa",
+        "finished_at": "2026-01-01T13:00:01+00:00",
+    }
+    record_2025.pop("started_at")
+    for record in (record_2024, record_2025):
+        year_dir = runs / str(record["year"])
+        year_dir.mkdir(parents=True, exist_ok=True)
+        (year_dir / f"{record['run_id']}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    catalog, _ = build_clean_catalog(layout)
+    ds = catalog["datasets"][0]
+    assert ds["last_run"] == {
+        "at": "2026-01-01T13:00:01+00:00",
+        "year": 2025,
+        "status": "SUCCESS",
+    }

@@ -5,6 +5,7 @@ Implementazione condivisa per la CLI.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,18 @@ from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
 from toolkit.core.config import load_config
 from toolkit.core.duckdb_shape import parquet_row_count
 from toolkit.profile.raw import profile_warning_messages
+
+
+def _run_started_at(record: dict[str, Any]) -> datetime | None:
+    """``started_at`` del run record normalizzato a UTC (None se assente/invalido)."""
+    value = record.get("started_at")
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -57,16 +70,28 @@ def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
 
     # Ultimo run record assoluto: attraverso TUTTE le partizioni con run
     # records (non solo il target year). È l'esecuzione più recente per
-    # ``started_at``: i ``run_id`` iniziano col timestamp UTC, quindi l'ordine
-    # per nome file è cronologico (una lettura sola). Usato dai consumer
-    # aggregati (registry builder).
+    # ``started_at`` (con fallback al nome file se il campo manca o non è
+    # parsabile). Non basta ordinare il nome file: due run nello stesso
+    # secondo condividono il prefisso del ``run_id`` e il suffisso casuale
+    # deciderebbe l'ordine, scegliendo anche una partizione più vecchia.
+    # Usato dai consumer aggregati (registry builder).
     latest_run_record_abs: dict[str, Any] | None = None
     if years_seen:
         year_files = [
             path for path in sorted(run_dir.parent.glob("*/*.json")) if path.parent.name.isdigit()
         ]
         if year_files:
-            latest_run_record_abs = read_json_or_none(max(year_files, key=lambda p: p.name))
+            candidati: list[tuple[datetime | None, str, dict[str, Any]]] = []
+            for path in year_files:
+                record = read_json_or_none(path)
+                if record is not None:
+                    candidati.append((_run_started_at(record), path.name, record))
+            if candidati:
+                con_timestamp = [c for c in candidati if c[0] is not None]
+                if con_timestamp:
+                    latest_run_record_abs = max(con_timestamp, key=lambda c: (c[0], c[1]))[2]
+                else:
+                    latest_run_record_abs = max(candidati, key=lambda c: c[1])[2]
 
     return {
         "dataset": paths.get("dataset"),

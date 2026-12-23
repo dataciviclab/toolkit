@@ -1454,3 +1454,31 @@ def test_clean_catalog_does_not_regress_newer_registry(tmp_path: Path) -> None:
     ds = catalog["datasets"][0]
     assert ds["partitions"] == {2024: 99, 2025: 99}
     assert ds["last_run"]["at"] == "2026-02-01T00:00:00Z"
+
+
+@pytest.mark.regression
+def test_last_run_usa_started_at_nello_stesso_secondo(tmp_path: Path) -> None:
+    """Due run nello stesso secondo: decide started_at, non il suffisso del run_id.
+
+    I ``run_id`` hanno timestamp al secondo + hash casuale. Con due partizioni
+    eseguite nello stesso secondo, l'ordine per nome file può eleggere quella
+    più vecchia (bug visto su irap_vp_regime: ultima run 2024 ma last_run 2023).
+    """
+    layout = _make_repo(tmp_path, with_run=False)
+    runs = tmp_path / "out" / "data" / "_runs" / "my_dataset"
+    for year, run_id, started_at in [
+        (2024, "20260101T132425Z_ffffffff", "2026-01-01T13:24:25.003969+00:00"),
+        (2025, "20260101T132425Z_00000000", "2026-01-01T13:24:25.708715+00:00"),
+    ]:
+        year_dir = runs / str(year)
+        year_dir.mkdir(parents=True, exist_ok=True)
+        record = {**RUN_RECORD, "year": year, "run_id": run_id, "started_at": started_at}
+        (year_dir / f"{run_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    catalog, _ = build_clean_catalog(layout)
+    ds = catalog["datasets"][0]
+    assert ds["last_run"] == {
+        "at": "2026-01-01T13:24:25.708715+00:00",
+        "year": 2025,
+        "status": "SUCCESS",
+    }

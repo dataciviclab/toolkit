@@ -1454,3 +1454,95 @@ def test_clean_catalog_does_not_regress_newer_registry(tmp_path: Path) -> None:
     ds = catalog["datasets"][0]
     assert ds["partitions"] == {2024: 99, 2025: 99}
     assert ds["last_run"]["at"] == "2026-02-01T00:00:00Z"
+
+
+@pytest.mark.regression
+def test_last_run_usa_started_at_nello_stesso_secondo(tmp_path: Path) -> None:
+    """Due run nello stesso secondo: decide started_at, non il suffisso del run_id.
+
+    I ``run_id`` hanno timestamp al secondo + hash casuale. Con due partizioni
+    eseguite nello stesso secondo, l'ordine per nome file può eleggere quella
+    più vecchia (bug visto su irap_vp_regime: ultima run 2024 ma last_run 2023).
+    """
+    layout = _make_repo(tmp_path, with_run=False)
+    runs = tmp_path / "out" / "data" / "_runs" / "my_dataset"
+    for year, run_id, started_at in [
+        (2024, "20260101T132425Z_ffffffff", "2026-01-01T13:24:25.003969+00:00"),
+        (2025, "20260101T132425Z_00000000", "2026-01-01T13:24:25.708715+00:00"),
+    ]:
+        year_dir = runs / str(year)
+        year_dir.mkdir(parents=True, exist_ok=True)
+        record = {**RUN_RECORD, "year": year, "run_id": run_id, "started_at": started_at}
+        (year_dir / f"{run_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    catalog, _ = build_clean_catalog(layout)
+    ds = catalog["datasets"][0]
+    assert ds["last_run"] == {
+        "at": "2026-01-01T13:24:25.708715+00:00",
+        "year": 2025,
+        "status": "SUCCESS",
+    }
+
+
+@pytest.mark.regression
+def test_last_run_fallback_per_record_senza_started_at(tmp_path: Path) -> None:
+    """Un record più recente senza ``started_at`` usa il timestamp del nome file."""
+    layout = _make_repo(tmp_path, with_run=False)
+    runs = tmp_path / "out" / "data" / "_runs" / "my_dataset"
+    record_2024 = {
+        **RUN_RECORD,
+        "year": 2024,
+        "run_id": "20260101T120000Z_bbbbbbbb",
+        "started_at": "2026-01-01T12:00:00+00:00",
+        "finished_at": "2026-01-01T12:00:01+00:00",
+    }
+    record_2025 = {
+        **RUN_RECORD,
+        "year": 2025,
+        "run_id": "20260101T130000Z_aaaaaaa",
+        "finished_at": "2026-01-01T13:00:01+00:00",
+    }
+    record_2025.pop("started_at")
+    for record in (record_2024, record_2025):
+        year_dir = runs / str(record["year"])
+        year_dir.mkdir(parents=True, exist_ok=True)
+        (year_dir / f"{record['run_id']}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    catalog, _ = build_clean_catalog(layout)
+    ds = catalog["datasets"][0]
+    assert ds["last_run"] == {
+        "at": "2026-01-01T13:00:01+00:00",
+        "year": 2025,
+        "status": "SUCCESS",
+    }
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("payload", [[], "abc", 5])
+def test_last_run_ignora_json_non_oggetto_in_partizione_storica(
+    tmp_path: Path, payload: object
+) -> None:
+    """Un JSON valido ma non oggetto in una partizione vecchia non deve rompere run_state."""
+    layout = _make_repo(tmp_path, with_run=False)
+    runs = tmp_path / "out" / "data" / "_runs" / "my_dataset"
+    valid = {
+        **RUN_RECORD,
+        "year": 2024,
+        "run_id": "20260101T120000Z_bbbbbbbb",
+        "started_at": "2026-01-01T12:00:00+00:00",
+        "finished_at": "2026-01-01T12:00:01+00:00",
+    }
+    for path, content in [
+        (runs / "2024" / f"{valid['run_id']}.json", valid),
+        (runs / "2023" / "20260101T130000Z_aaaaaaaa.json", payload),
+    ]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(content), encoding="utf-8")
+
+    catalog, _ = build_clean_catalog(layout)
+    ds = catalog["datasets"][0]
+    assert ds["last_run"] == {
+        "at": "2026-01-01T12:00:00+00:00",
+        "year": 2024,
+        "status": "SUCCESS",
+    }

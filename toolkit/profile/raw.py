@@ -589,12 +589,14 @@ def _sample_cell_value(value: Any) -> Any:
 
 
 def _sample_select_sql(columns_raw: list[str], duckdb_types: list[str] | None) -> str:
-    """SELECT del campione con i TIMESTAMPTZ castati a VARCHAR.
+    """SELECT del campione con i TIMESTAMPTZ normalizzati a ISO UTC.
 
     DuckDB converte i valori TIMESTAMP WITH TIME ZONE in Python usando ``pytz``,
     che non è dipendenza del toolkit: in ambienti senza pytz (es. CI con pandas
-    3) il fetch falliva con ``profile_failed``. Castando a VARCHAR nel SQL il
-    campione resta JSON-safe senza richiedere quel modulo.
+    3) il fetch falliva con ``profile_failed``. Nel SQL i TIMESTAMPTZ vengono
+    convertiti a ``YYYY-MM-DDTHH:MM:SS[.ffffff]+00:00`` con ``AT TIME ZONE 'UTC'``:
+    il campione resta JSON-safe, stabile rispetto al timezone locale e non
+    richiede quel modulo.
     """
     if not duckdb_types or len(duckdb_types) != len(columns_raw):
         return "*"
@@ -602,7 +604,9 @@ def _sample_select_sql(columns_raw: list[str], duckdb_types: list[str] | None) -
     for col, dtype in zip(columns_raw, duckdb_types, strict=True):
         ref = q_ident(col)
         if "WITH TIME ZONE" in str(dtype).upper():
-            exprs.append(f"CAST({ref} AS VARCHAR) AS {ref}")
+            exprs.append(
+                f"replace(CAST({ref} AT TIME ZONE 'UTC' AS VARCHAR), ' ', 'T') || '+00:00' AS {ref}"
+            )
         else:
             exprs.append(ref)
     return ", ".join(exprs)

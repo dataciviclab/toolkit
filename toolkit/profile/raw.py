@@ -588,9 +588,34 @@ def _sample_cell_value(value: Any) -> Any:
     return value
 
 
+def _sample_select_sql(columns_raw: list[str], duckdb_types: list[str] | None) -> str:
+    """SELECT del campione con i TIMESTAMPTZ normalizzati a ISO UTC.
+
+    DuckDB converte i valori TIMESTAMP WITH TIME ZONE in Python usando ``pytz``,
+    che non è dipendenza del toolkit: in ambienti senza pytz (es. CI con pandas
+    3) il fetch falliva con ``profile_failed``. Nel SQL i TIMESTAMPTZ vengono
+    convertiti a ``YYYY-MM-DDTHH:MM:SS[.ffffff]+00:00`` con ``AT TIME ZONE 'UTC'``:
+    il campione resta JSON-safe, stabile rispetto al timezone locale e non
+    richiede quel modulo.
+    """
+    if not duckdb_types or len(duckdb_types) != len(columns_raw):
+        return "*"
+    exprs: list[str] = []
+    for col, dtype in zip(columns_raw, duckdb_types, strict=True):
+        ref = q_ident(col)
+        if "WITH TIME ZONE" in str(dtype).upper():
+            exprs.append(
+                f"replace(CAST({ref} AT TIME ZONE 'UTC' AS VARCHAR), ' ', 'T') || '+00:00' AS {ref}"
+            )
+        else:
+            exprs.append(ref)
+    return ", ".join(exprs)
+
+
 def _sample_profile_rows(
     con: duckdb.DuckDBPyConnection,
     columns_raw: list[str],
+    duckdb_types: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, float]]:
     """Sample rows, missingness_top (top 25), and full null_counts for ALL columns.
 
@@ -601,7 +626,8 @@ def _sample_profile_rows(
           le colonne (non troncata). Usata dall'inferenza NOT NULL della validazione.
     """
     # fetchall evita l'import di pandas (~0,8s a processo freddo) per 50 righe.
-    rows = con.execute(f"SELECT * FROM {RAW_INPUT_VIEW} LIMIT 50").fetchall()
+    select_sql = _sample_select_sql(columns_raw, duckdb_types)
+    rows = con.execute(f"SELECT {select_sql} FROM {RAW_INPUT_VIEW} LIMIT 50").fetchall()
     sample_rows = [
         {col: _sample_cell_value(value) for col, value in zip(columns_raw, row)} for row in rows
     ]
@@ -769,7 +795,9 @@ def profile_with_read_cfg(
                 raw: dtype for raw, dtype in zip(columns_raw, duckdb_types)
             }
             year_min, year_max = _year_range_from_view(con, columns_raw, duckdb_types)
-            sample_rows, missingness_top, null_counts = _sample_profile_rows(con, columns_raw)
+            sample_rows, missingness_top, null_counts = _sample_profile_rows(
+                con, columns_raw, duckdb_types
+            )
             mapping_suggestions = _build_mapping_suggestions(
                 columns_raw, sample_rows, duckdb_types=duckdb_type_map
             )

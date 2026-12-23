@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -322,6 +323,42 @@ def test_raw_profile_json_persists_runtime_fields(tmp_path: Path):
     assert payload["year_min"] == 2019
     assert payload["year_max"] == 2024
     assert payload["reject_reasons"] == {}
+
+
+@pytest.mark.regression
+def test_profile_raw_timestamptz_senza_pytz(tmp_path: Path, monkeypatch):
+    """Un CSV con timestamp ISO 'Z' non deve dipendere da pytz per il profilo.
+
+    DuckDB converte TIMESTAMPTZ in Python importando pytz; la CI non lo installa.
+    Il campione normalizza i TIMESTAMPTZ a ISO UTC nel SQL, quindi resta
+    completo e stabile rispetto al timezone locale.
+    """
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "data.csv").write_text("quando;valore\n2026-01-01T00:00:00Z;1\n", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "pytz", None)
+
+    profile = profile_raw(raw_dir, "demo", 2024)
+
+    assert profile.columns_raw == ["quando", "valore"]
+    assert profile.row_count == 1
+    assert not any("profile_failed" in w for w in profile.warnings)
+    assert profile.sample_rows[0]["quando"] == "2026-01-01T00:00:00+00:00"
+
+
+@pytest.mark.regression
+def test_sample_timestamptz_utc_indipendente_dal_timezone():
+    """Il formato del sample non deve cambiare con il timezone della sessione."""
+    import duckdb
+
+    con = duckdb.connect()
+    con.execute("SET TimeZone = 'America/New_York'")
+    con.execute("CREATE TABLE raw_input AS SELECT TIMESTAMPTZ '2026-01-01 00:00:00+00' AS quando")
+    select_sql = profile_raw_module._sample_select_sql(["quando"], ["TIMESTAMP WITH TIME ZONE"])
+
+    assert con.execute(f"SELECT {select_sql} FROM raw_input").fetchone() == (
+        "2026-01-01T00:00:00+00:00",
+    )
 
 
 @pytest.mark.policy

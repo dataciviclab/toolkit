@@ -4,7 +4,7 @@ import hashlib
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from toolkit.core.config import load_config
 from toolkit.core.paths import layer_dataset_dir, layer_year_dir
@@ -15,8 +15,9 @@ SUPPORT_TYPES = ("dataset", "codelist", "file", "external")
 # Convenzione layer materializzazione codelist: out/data/support/{name}/{name}.parquet
 SUPPORT_LAYER = "support"
 
-# Cache degli artefatti `external` materializzati: out/data/support/_external/<hash(url)>/
+# Cache degli artefatti `external` materializzati: out/data/support/_external/<hash(URI canonico)>/
 EXTERNAL_CACHE_DIR = "_external"
+_GCS_PUBLIC_HOST = "storage.googleapis.com"
 
 
 def _support_expected_mart_outputs(cfg, year: int) -> list[Path]:
@@ -282,20 +283,46 @@ def materialize_requested(entry: dict[str, Any]) -> bool:
     return bool(entry.get("materialize", False))
 
 
-def external_cache_dir(root: str | Path, url: str) -> Path:
-    """Directory di cache per un artefatto esterno (chiave = hash dell'URL).
+def canonical_external_uri(url: str) -> str:
+    """URI canonico per chiave cache e provenienza di un support external.
 
-    Chiave per URL, non per nome support: due compose nello stesso repo che
-    leggono lo stesso artefatto condividono un file solo. ``_external`` tiene
-    fuori la cache dalle codelist ``support/<name>/``.
+    Gli URL firmati GCS cambiano a ogni richiesta (query ``X-Goog-*``): la
+    chiave di cache e l'origine devono restare l'oggetto, cioè
+    ``gs://bucket/key``. Per URL non GCS l'URL resta invariato.
     """
-    key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    raw = str(url)
+    parts = urlsplit(raw)
+    if parts.scheme == "gs":
+        return f"gs://{parts.netloc}{parts.path}"
+    if parts.scheme in ("http", "https"):
+        host = (parts.hostname or "").lower()
+        if host == _GCS_PUBLIC_HOST:
+            bucket, sep, key = parts.path.lstrip("/").partition("/")
+            if bucket and sep and key:
+                return f"gs://{bucket}/{key}"
+        elif host.endswith(f".{_GCS_PUBLIC_HOST}"):
+            bucket = host[: -(len(_GCS_PUBLIC_HOST) + 1)]
+            key = parts.path.lstrip("/")
+            if bucket and key:
+                return f"gs://{bucket}/{key}"
+    return raw
+
+
+def external_cache_dir(root: str | Path, url: str) -> Path:
+    """Directory di cache per un artefatto esterno (chiave = URI canonico).
+
+    Chiave per oggetto (``gs://bucket/key`` anche se l'URL è firmato), non per
+    URL effimero: due compose/run dello stesso artefatto con URL firmati
+    diversi riusano lo stesso file. ``_external`` tiene fuori la cache dalle
+    codelist ``support/<name>/``.
+    """
+    key = hashlib.sha256(canonical_external_uri(url).encode("utf-8")).hexdigest()[:16]
     return Path(root) / "data" / SUPPORT_LAYER / EXTERNAL_CACHE_DIR / key
 
 
 def external_cache_path(root: str | Path, url: str) -> Path:
-    """Path del file materializzato (nome dall'URL, univocità dalla dir)."""
-    filename = Path(urlparse(url).path).name or "artifact.bin"
+    """Path del file materializzato (nome dall'URI canonico, univocità dalla dir)."""
+    filename = Path(urlparse(canonical_external_uri(url)).path).name or "artifact.bin"
     return external_cache_dir(root, url) / filename
 
 

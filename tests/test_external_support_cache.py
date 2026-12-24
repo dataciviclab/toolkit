@@ -10,6 +10,7 @@ Nessuna rete esterna: un HTTP server locale serve il parquet e conta HEAD/GET.
 from __future__ import annotations
 
 import functools
+import hashlib
 import http.server
 import json
 import threading
@@ -22,6 +23,7 @@ from toolkit.cli.app import app
 from toolkit.core.config import load_config
 from toolkit.clean.run import run_clean
 from toolkit.core.support import (
+    canonical_external_uri,
     external_cache_path,
     external_cache_state_path,
     resolve_support_payloads,
@@ -328,3 +330,149 @@ def test_smoke_skips_materialization(served, tmp_path: Path) -> None:
     assert status == "passed"
     assert _CountingHandler.get_count == 0
     assert not external_cache_path(cfg.root, url).exists()
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "gs://dataciviclab-clean/demo/2024/file.parquet",
+            "gs://dataciviclab-clean/demo/2024/file.parquet",
+        ),
+        (
+            "https://storage.googleapis.com/dataciviclab-clean/demo/file.parquet"
+            "?X-Goog-Signature=abc&X-Goog-Date=20261224T100000Z",
+            "gs://dataciviclab-clean/demo/file.parquet",
+        ),
+        (
+            "https://dataciviclab-clean.storage.googleapis.com/demo/file.parquet"
+            "?X-Goog-Signature=def",
+            "gs://dataciviclab-clean/demo/file.parquet",
+        ),
+        (
+            "http://127.0.0.1:8000/artifact.parquet",
+            "http://127.0.0.1:8000/artifact.parquet",
+        ),
+        (
+            "https://raw.githubusercontent.com/dataciviclab/repo/main/file.parquet",
+            "https://raw.githubusercontent.com/dataciviclab/repo/main/file.parquet",
+        ),
+    ],
+)
+def test_canonical_external_uri(url: str, expected: str) -> None:
+    assert canonical_external_uri(url) == expected
+
+
+@pytest.mark.contract
+def test_url_firmati_diversi_stesso_oggetto_riusano_cache(monkeypatch, tmp_path: Path) -> None:
+    """La chiave è l'URI canonico: due URL firmati diversi riusano un file solo."""
+    root = tmp_path / "out"
+    base = "gs://dataciviclab-clean/demo/2024/file.parquet"
+    signed_1 = (
+        "https://storage.googleapis.com/dataciviclab-clean/demo/2024/file.parquet"
+        "?X-Goog-Signature=aaa&X-Goog-Date=20261224T100000Z"
+    )
+    signed_2 = (
+        "https://storage.googleapis.com/dataciviclab-clean/demo/2024/file.parquet"
+        "?X-Goog-Signature=bbb&X-Goog-Date=20261224T110000Z"
+    )
+    probes: list[str] = []
+    downloads: list[str] = []
+
+    def fake_probe(_stype, _client, args, **_kwargs):
+        probes.append(args["url"])
+        return {
+            "url": args["url"],
+            "final_url": args["url"],
+            "status_code": 200,
+            "content_length": 4,
+            "etag": '"etag-1"',
+            "last_modified": None,
+        }
+
+    def fake_download(url: str, target: Path) -> tuple[str, int]:
+        downloads.append(url)
+        data = b"abcd"
+        target.write_bytes(data)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+    monkeypatch.setattr("toolkit.domain.support.probe_fingerprint", fake_probe)
+    monkeypatch.setattr("toolkit.domain.support._download_to_file", fake_download)
+
+    entry_1 = {"name": "src", "type": "external", "uri": signed_1, "materialize": True}
+    entry_2 = dict(entry_1, uri=signed_2)
+    out_1 = materialize_external(entry_1, root=root, logger=NoopLogger())
+    state_path = external_cache_state_path(root, signed_1)
+    state_1 = json.loads(state_path.read_text())
+    out_2 = materialize_external(entry_2, root=root, logger=NoopLogger())
+    state_2 = json.loads(state_path.read_text())
+
+    assert out_1 == out_2 == [external_cache_path(root, base)]
+    assert downloads == [signed_1]
+    assert probes == [signed_1, signed_2]
+    assert external_cache_path(root, signed_1) == external_cache_path(root, signed_2)
+    assert state_2["origin"] == base
+    assert state_2["probe"]["url"] == base
+    assert state_2["probe"]["final_url"] == base
+    assert state_2["status"] == "unchanged"
+    assert state_2["content_sha256"] == state_1["content_sha256"]
+    assert state_2["content_bytes"] == 4
+    assert state_2["source_hash"] == state_1["source_hash"]
+    assert len(list((root / "data" / "support" / "_external").iterdir())) == 1
+
+
+@pytest.mark.contract
+def test_clean_metadata_con_url_firmato_usa_origine_canonica(monkeypatch, tmp_path: Path) -> None:
+    serve_dir = tmp_path / "serve"
+    serve_dir.mkdir()
+    parquet = serve_dir / "artifact.parquet"
+    write_parquet(parquet, "CREATE TABLE t AS SELECT 1 AS id")
+    data = parquet.read_bytes()
+    base = "gs://dataciviclab-clean/src/2026/artifact.parquet"
+    signed = (
+        "https://storage.googleapis.com/dataciviclab-clean/src/2026/artifact.parquet"
+        "?X-Goog-Signature=ccc"
+    )
+
+    def fake_probe(_stype, _client, args, **_kwargs):
+        return {
+            "url": args["url"],
+            "final_url": args["url"],
+            "status_code": 200,
+            "content_length": len(data),
+            "etag": '"etag-1"',
+            "last_modified": None,
+        }
+
+    def fake_download(_url: str, target: Path) -> tuple[str, int]:
+        target.write_bytes(data)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+    monkeypatch.setattr("toolkit.domain.support.probe_fingerprint", fake_probe)
+    monkeypatch.setattr("toolkit.domain.support._download_to_file", fake_download)
+    root = tmp_path / "out"
+    entry = {"name": "src", "type": "external", "uri": signed, "materialize": True}
+    materialize_external(entry, root=root, logger=NoopLogger())
+
+    sql = tmp_path / "clean.sql"
+    sql.write_text("SELECT * FROM read_parquet('{support.src.path}')", encoding="utf-8")
+    run_clean(
+        "compose_cache",
+        2026,
+        str(root),
+        {"sql": str(sql)},
+        NoopLogger(),
+        base_dir=tmp_path,
+        support_cfg=[entry],
+        raw_enabled=False,
+    )
+    metadata = json.loads(
+        (root / "data" / "clean" / "compose_cache" / "2026" / "metadata.json").read_text()
+    )
+    support_input = metadata["inputs"][0]
+    assert support_input["origin"] == base
+    assert support_input["file"] == "artifact.parquet"
+    assert support_input["sha256"] == hashlib.sha256(data).hexdigest()
+    assert support_input["bytes"] == len(data)
+    assert_no_absolute_paths(metadata, root)

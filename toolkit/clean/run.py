@@ -24,7 +24,7 @@ from toolkit.core.paths import (
     serialize_metadata_path,
 )
 from toolkit.core.logging import short_path
-from toolkit.core.support import resolve_support_payloads
+from toolkit.core.support import canonical_external_uri, resolve_support_payloads
 from toolkit.core.template import (
     _strip_sql_comments,
     build_runtime_template_ctx,
@@ -101,14 +101,17 @@ def _support_input_records(
             remote = list(payload.get("remote_outputs") or payload.get("outputs") or [])
             local = list(payload.get("outputs") or [])
             for index, uri in enumerate(remote):
+                origin = canonical_external_uri(str(uri))
                 local_path = local[index] if index < len(local) else uri
-                # `origin` resta l'URL della fonte; `file` è il nome del file
+                # `origin` resta l'URI canonico della fonte (`gs://bucket/key`
+                # anche se l'URL effettivo è firmato); `file` è il nome del file
                 # locale quando la cache lo ha materializzato (portabile), con
-                # lo sha256 e i byte dal sidecar. Senza cache: URL, niente sha.
+                # lo sha256 e i byte dal sidecar. Senza cache: URI canonico,
+                # niente sha.
                 record: dict[str, Any] = {
                     "support": name,
-                    "file": str(uri),
-                    "origin": str(uri),
+                    "file": origin,
+                    "origin": origin,
                     "sha256": None,
                     "bytes": None,
                 }

@@ -26,6 +26,7 @@ from toolkit.core.io import read_json_or_none, write_json_atomic
 from toolkit.core.support import (
     _codelist_output_path,
     _entry_type,
+    canonical_external_uri,
     external_cache_path,
     external_cache_state_path,
     external_uris,
@@ -142,7 +143,14 @@ def _materialize_external_url(
     logger: Any,
     name: str,
 ) -> tuple[Path, bool]:
-    """Riusa o scarica un singolo artefatto. Ritorna ``(path, reused)``."""
+    """Riusa o scarica un singolo artefatto. Ritorna ``(path, reused)``.
+
+    La cache è keyed sull'URI canonico (``gs://bucket/key``); HEAD e download
+    usano l'URL effettivo passato (eventualmente firmato). ``probe`` e
+    ``origin`` vengono normalizzati all'URI canonico così il ``metadata.json``
+    resta stabile tra URL firmati diversi dello stesso oggetto.
+    """
+    origin = canonical_external_uri(url)
     target = external_cache_path(root, url)
     state_path = external_cache_state_path(root, url)
     previous = read_json_or_none(state_path) or {}
@@ -152,6 +160,11 @@ def _materialize_external_url(
     previous_bytes = previous.get("content_bytes")
 
     probe = probe_fingerprint("http_file", entry.get("client"), {"url": url})
+    if probe:
+        probe = dict(probe)
+        probe["url"] = origin
+        if probe.get("final_url"):
+            probe["final_url"] = canonical_external_uri(str(probe["final_url"]))
     file_ok = target.is_file() and target.stat().st_size > 0
     size_ok = file_ok and (
         not isinstance(previous_bytes, int) or target.stat().st_size == previous_bytes
@@ -168,13 +181,13 @@ def _materialize_external_url(
                 build_state(
                     status="unchanged",
                     basis="probe",
-                    origin=url,
+                    origin=origin,
                     content_sha256=expected_sha,
                     content_bytes=previous_bytes if isinstance(previous_bytes, int) else None,
                     files=[{"file": target.name}],
                     probe=probe,
                     source_hash=str(
-                        previous.get("source_hash") or _source_hash_for_url(entry, url)
+                        previous.get("source_hash") or _source_hash_for_url(entry, origin)
                     ),
                 ),
             )
@@ -192,12 +205,12 @@ def _materialize_external_url(
         build_state(
             status="fetched",
             basis="probe" if probe else None,
-            origin=url,
+            origin=origin,
             content_sha256=sha256,
             content_bytes=size,
             files=[{"file": target.name, "bytes": size}],
             probe=probe,
-            source_hash=_source_hash_for_url(entry, url),
+            source_hash=_source_hash_for_url(entry, origin),
         ),
     )
     return target, False

@@ -244,8 +244,14 @@ def _clean_files_by_name(root: Path, dataset: str) -> dict[str, Path]:
     return files
 
 
-def _input_hash_mismatch(metadata: dict[str, Any], files_by_name: dict[str, Path]) -> str | None:
-    """Confronta gli input dichiarati nel metadata con i file upstream correnti."""
+def _input_hash_check(metadata: dict[str, Any], files_by_name: dict[str, Path]) -> dict[str, Any]:
+    """Confronta gli input dichiarati nel metadata con i file upstream correnti.
+
+    Distingue: verificato, parziale (alcuni input non risolvibili), mismatch,
+    non verificato (nessun input verificabile).
+    """
+    checked = 0
+    unchecked = 0
     for entry in metadata.get("inputs") or []:
         if not isinstance(entry, dict):
             continue
@@ -254,25 +260,75 @@ def _input_hash_mismatch(metadata: dict[str, Any], files_by_name: dict[str, Path
             continue
         path = files_by_name.get(str(name))
         if path is None or not path.is_file():
+            unchecked += 1
             continue
         expected = entry.get("sha256")
         if not expected:
+            unchecked += 1
             continue
         expected_bytes = entry.get("bytes")
         if isinstance(expected_bytes, int):
             try:
                 actual_bytes = path.stat().st_size
             except OSError:
+                unchecked += 1
                 continue
             if actual_bytes != expected_bytes:
-                return f"upstream input cambiato: {name}"
+                return {
+                    "status": "mismatch",
+                    "reason": f"upstream input cambiato: {name}",
+                    "checked": checked + 1,
+                    "unchecked": unchecked,
+                }
         try:
             actual_sha = sha256_file(path)
         except OSError:
+            unchecked += 1
             continue
+        checked += 1
         if actual_sha != expected:
-            return f"upstream input sha256 diverso: {name}"
-    return None
+            return {
+                "status": "mismatch",
+                "reason": f"upstream input sha256 diverso: {name}",
+                "checked": checked,
+                "unchecked": unchecked,
+            }
+    if checked == 0:
+        return {
+            "status": "not_verified",
+            "reason": "nessun input upstream verificabile",
+            "checked": 0,
+            "unchecked": unchecked,
+        }
+    if unchecked > 0:
+        return {
+            "status": "partial",
+            "reason": f"{unchecked} input upstream non verificabili",
+            "checked": checked,
+            "unchecked": unchecked,
+        }
+    return {"status": "verified", "reason": None, "checked": checked, "unchecked": 0}
+
+
+def _config_freshness(
+    metadata: dict[str, Any],
+    current_operational_hash: str | None,
+    *,
+    applicable: bool,
+) -> dict[str, Any]:
+    if not applicable:
+        return {"status": "not_applicable", "reason": None}
+    if not metadata:
+        return {"status": "not_available", "reason": "metadata assente"}
+    meta_hash = metadata.get("operational_config_hash")
+    if not meta_hash:
+        return {
+            "status": "legacy_unverified",
+            "reason": "operational_config_hash assente (metadata legacy)",
+        }
+    if current_operational_hash and meta_hash != current_operational_hash:
+        return {"status": "mismatch", "reason": "operational_config_hash diverso"}
+    return {"status": "verified", "reason": None}
 
 
 def _raw_output_state(
@@ -426,6 +482,10 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     else:
         mart_output_state = "partial"
 
+    raw_freshness = {
+        "config": _config_freshness(raw_metadata, raw_operational_hash, applicable=raw_applicable),
+        "upstream": {"status": "not_applicable", "reason": None, "checked": 0, "unchecked": 0},
+    }
     raw_state, raw_state_reason = _effective_layer_state(
         applicable=raw_applicable,
         output_state=raw_output_state,
@@ -433,38 +493,84 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
         metadata=raw_metadata,
         current_operational_hash=raw_operational_hash,
     )
-    clean_upstream: str | None = None
-    if clean_applicable:
-        if raw_applicable and raw_state != "present":
-            clean_upstream = f"upstream raw non aggiornato: {raw_state}"
-        else:
-            clean_upstream = _input_hash_mismatch(
-                clean_metadata, _files_by_name(raw_dir) if raw_applicable else {}
-            )
+
+    clean_upstream_problem: str | None = None
+    if not clean_applicable:
+        clean_upstream_check = {
+            "status": "not_applicable",
+            "reason": None,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    elif raw_applicable and raw_state != "present":
+        clean_upstream_problem = f"upstream raw non aggiornato: {raw_state}"
+        clean_upstream_check = {
+            "status": "not_verified",
+            "reason": clean_upstream_problem,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    else:
+        clean_upstream_check = _input_hash_check(
+            clean_metadata, _files_by_name(raw_dir) if raw_applicable else {}
+        )
+        if clean_upstream_check.get("status") == "mismatch":
+            reason = clean_upstream_check.get("reason")
+            if isinstance(reason, str):
+                clean_upstream_problem = reason
+    clean_freshness = {
+        "config": _config_freshness(
+            clean_metadata, clean_operational_hash, applicable=clean_applicable
+        ),
+        "upstream": clean_upstream_check,
+    }
     clean_state, clean_state_reason = _effective_layer_state(
         applicable=clean_applicable,
         output_state=clean_output_state,
         execution=layer_run_statuses.get("clean"),
         metadata=clean_metadata,
         current_operational_hash=clean_operational_hash,
-        upstream_problem=clean_upstream,
+        upstream_problem=clean_upstream_problem,
     )
-    mart_upstream: str | None = None
-    if mart_applicable:
-        if clean_applicable and clean_state != "present":
-            mart_upstream = f"upstream clean non aggiornato: {clean_state}"
-        else:
-            mart_upstream = _input_hash_mismatch(
-                mart_metadata,
-                _clean_files_by_name(Path(cfg.root), cfg.dataset) if clean_applicable else {},
-            )
+
+    mart_upstream_problem: str | None = None
+    if not mart_applicable:
+        mart_upstream_check = {
+            "status": "not_applicable",
+            "reason": None,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    elif clean_applicable and clean_state != "present":
+        mart_upstream_problem = f"upstream clean non aggiornato: {clean_state}"
+        mart_upstream_check = {
+            "status": "not_verified",
+            "reason": mart_upstream_problem,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    else:
+        mart_upstream_check = _input_hash_check(
+            mart_metadata,
+            _clean_files_by_name(Path(cfg.root), cfg.dataset) if clean_applicable else {},
+        )
+        if mart_upstream_check.get("status") == "mismatch":
+            reason = mart_upstream_check.get("reason")
+            if isinstance(reason, str):
+                mart_upstream_problem = reason
+    mart_freshness = {
+        "config": _config_freshness(
+            mart_metadata, mart_operational_hash, applicable=mart_applicable
+        ),
+        "upstream": mart_upstream_check,
+    }
     mart_state, mart_state_reason = _effective_layer_state(
         applicable=mart_applicable,
         output_state=mart_output_state,
         execution=layer_run_statuses.get("mart"),
         metadata=mart_metadata,
         current_operational_hash=mart_operational_hash,
-        upstream_problem=mart_upstream,
+        upstream_problem=mart_upstream_problem,
     )
 
     return {
@@ -475,6 +581,7 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             "raw": {
                 "state": raw_state,
                 "state_reason": raw_state_reason,
+                "freshness": raw_freshness,
                 "applicable": raw_applicable,
                 "dir": str(raw_dir),
                 "dir_exists": raw_dir.exists(),
@@ -496,6 +603,7 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             "clean": {
                 "state": clean_state,
                 "state_reason": clean_state_reason,
+                "freshness": clean_freshness,
                 "applicable": clean_applicable,
                 "dir": str(clean_dir),
                 "dir_exists": clean_dir.exists(),
@@ -508,6 +616,7 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             "mart": {
                 "state": mart_state,
                 "state_reason": mart_state_reason,
+                "freshness": mart_freshness,
                 "applicable": mart_applicable,
                 "dir": str(mart_dir),
                 "dir_exists": mart_dir.exists(),

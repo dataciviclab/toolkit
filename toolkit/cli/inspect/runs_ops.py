@@ -6,12 +6,12 @@ from __future__ import annotations
 import typer
 
 from toolkit.core.config import load_config
-from toolkit.core.run_records import get_run_dir, read_run_record
+from toolkit.core.run_records import get_run_dir, list_runs, read_run_record
 
 
 def runs(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
-    year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: first)"),
+    year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: latest)"),
     run_id: str | None = typer.Option(None, "--run-id", help="Specific run id"),
     limit: int = typer.Option(10, "--limit", help="Max runs da elencare"),
     json_output: bool = typer.Option(False, "--json", help="Output JSON"),
@@ -23,7 +23,7 @@ def runs(
         toolkit inspect runs -c dataset.yml --run-id <id>      # dettaglio specifico
     """
     cfg = load_config(config)
-    yr = year if year is not None else (cfg.years[0] if cfg.years else None)
+    yr = year if year is not None else (max(cfg.years) if cfg.years else None)
     if yr is None:
         raise typer.BadParameter(f"No years configured in {config}")
 
@@ -64,15 +64,7 @@ def runs(
         typer.echo("Nessun run trovato.")
         return
 
-    run_files = sorted(run_dir.glob("*.json"), reverse=True)[:limit]
-    records = []
-    for f in run_files:
-        rid = f.stem
-        try:
-            rec = read_run_record(run_dir, rid)
-            records.append(rec)
-        except (FileNotFoundError, ValueError):
-            continue
+    records = list_runs(run_dir, limit=limit)
 
     if json_output:
         from toolkit.cli.common import echo_json

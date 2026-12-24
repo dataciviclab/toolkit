@@ -957,6 +957,72 @@ class RawProfile:
     warnings: list[str]
 
 
+def create_raw_relation_for_profile(
+    con: duckdb.DuckDBPyConnection,
+    raw_dir: Path,
+    dataset: str,
+    year: int,
+    read_cfg: dict[str, Any] | None = None,
+    *,
+    primary_file: Path | None = None,
+    read_mode: str = "fallback",
+    source_files: list[Path] | None = None,
+    root: str | Path | None = None,
+    logger=None,
+) -> tuple[list[Path], dict[str, Any], ReadInfo]:
+    """Seleziona i file RAW come il CLEAN e crea ``RAW_INPUT_VIEW`` per il profiler.
+
+    Stessa selezione (``_select_profile_files``) e stessa pipeline di lettura
+    (``create_profile_relation`` → ``read_raw_to_relation``) del layer CLEAN:
+    il profiler non introduce un parser parallelo.
+    """
+    files = _raw_files(raw_dir)
+    if not files:
+        raise FileNotFoundError(f"Nessun file RAW trovato in {raw_dir}")
+
+    file0 = primary_file if primary_file is not None else _pick_data_file(files)
+    selected = _select_profile_files(
+        raw_dir,
+        file0,
+        read_cfg,
+        logger,
+        source_files=source_files,
+        dataset=dataset,
+        year=year,
+        root=root,
+    )
+    file0 = selected[0]
+    sniff_hints = sniff_source_file(file0)
+    binary_fmt = sniff_hints.get("is_binary_file")
+    if binary_fmt == "zip":
+        raise ValueError("Formato RAW non supportato per il profilo: zip")
+
+    if binary_fmt in ("xlsx", "xls", "ods"):
+        effective_read_cfg = dict(read_cfg) if isinstance(read_cfg, dict) else {}
+        effective_read_cfg.pop("source", None)
+        effective_read_cfg = {
+            key: value for key, value in effective_read_cfg.items() if value is not None
+        }
+        effective_read_cfg.setdefault("header", True)
+    else:
+        effective_read_cfg = _effective_profile_read_cfg(
+            read_cfg,
+            encoding=sniff_hints["encoding_suggested"] or "",
+            delim=sniff_hints["delim_suggested"],
+            decimal=sniff_hints["decimal_suggested"],
+            skip=int(sniff_hints["skip_suggested"] or 0),
+        )
+
+    info = create_profile_relation(
+        con,
+        selected,
+        effective_read_cfg,
+        read_mode=read_mode,
+        logger=logger,
+    )
+    return selected, effective_read_cfg, info
+
+
 def profile_raw(
     raw_dir: Path,
     dataset: str,

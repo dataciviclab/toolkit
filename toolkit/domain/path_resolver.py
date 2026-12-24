@@ -71,6 +71,23 @@ def _mart_output_paths(root: Path, year_dir: Path, dataset: str, tables: list[An
     return result
 
 
+def mart_output_path(cfg, year: int, table_name: str) -> Path:
+    """Path del parquet MART per una tabella (annuale o flat multi-anno)."""
+    tables = list(getattr(cfg.mart, "tables", None) or [])
+    available = [str(getattr(t, "name", "")) for t in tables if getattr(t, "name", None)]
+    match = [t for t in tables if getattr(t, "name", None) == table_name]
+    if not match:
+        raise ValueError(
+            f"Tabella MART '{table_name}' non dichiarata. Disponibili: {', '.join(available) or '—'}"
+        )
+    root = Path(cfg.root)
+    mart_dir = layer_year_dir(root, "mart", cfg.dataset, year)
+    paths = _mart_output_paths(root, mart_dir, cfg.dataset, match)
+    if not paths:
+        raise ValueError(f"Path MART non risolvibile per tabella '{table_name}'")
+    return paths[0]
+
+
 def _mart_paths(
     root: Path, dataset: str, year: int, tables: list[dict[str, Any]]
 ) -> dict[str, Any]:

@@ -24,7 +24,9 @@ def register(app: typer.Typer) -> None:
         config: str | None = typer.Option(
             None, "--config", "-c", help="Path or slug to dataset.yml"
         ),
-        year: int | None = typer.Option(None, "--year", "-y", help="Dataset year"),
+        year: int | None = typer.Option(
+            None, "--year", "-y", help="Dataset year (default: latest)"
+        ),
         json_output: bool = typer.Option(False, "--json", help="Output JSON"),
     ):
         """Mostra lo stato del dataset (riassunto)."""
@@ -60,6 +62,11 @@ def register(app: typer.Typer) -> None:
             None, "--mart-name", help="Nome tabella mart (es. mart_comuni)"
         ),
         diff: bool = typer.Option(False, "--diff", help="Schema-diff RAW tra anni"),
+        regenerate_profile: bool = typer.Option(
+            False,
+            "--regenerate-profile",
+            help="Rigenera raw_profile.json (scrive); default: legge solo l'artefatto",
+        ),
         json_output: bool = typer.Option(False, "--json", help="Output JSON"),
     ):
         """Ispeziona configurazione e dati: schema, preview, profile, SQL o diff."""
@@ -73,6 +80,7 @@ def register(app: typer.Typer) -> None:
             mart_index=mart_index,
             mart_name=mart_name,
             diff=diff,
+            regenerate_profile=regenerate_profile,
             json_output=json_output,
         )
 
@@ -81,7 +89,9 @@ def register(app: typer.Typer) -> None:
         config: str | None = typer.Option(
             None, "--config", "-c", help="Path or slug to dataset.yml"
         ),
-        year: int | None = typer.Option(None, "--year", "-y", help="Dataset year"),
+        year: int | None = typer.Option(
+            None, "--year", "-y", help="Dataset year (default: latest)"
+        ),
         run_id: str | None = typer.Option(None, "--run-id", help="Specific run id"),
         limit: int = typer.Option(10, "--limit", help="Max runs"),
         json_output: bool = typer.Option(False, "--json", help="Output JSON"),
@@ -100,7 +110,9 @@ def register(app: typer.Typer) -> None:
         config: str | None = typer.Option(
             None, "--config", "-c", help="Path or slug to dataset.yml"
         ),
-        year: int | None = typer.Option(None, "--year", "-y", help="Dataset year"),
+        year: int | None = typer.Option(
+            None, "--year", "-y", help="Dataset year (default: latest)"
+        ),
         layer: str = typer.Option("clean", "--layer", "-l", help="Layer: clean, mart"),
         prefix: str = typer.Option("", "--prefix", help="Prefisso GCS del repo"),
         source: str = typer.Option("remote", "--source", help="remote (GCS) o local (out/)"),

@@ -215,7 +215,7 @@ def _print_chain(
 
 def provenance(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
-    year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: first)"),
+    year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: latest)"),
     layer: str = typer.Option("clean", "--layer", "-l", help="Layer: clean, mart"),
     prefix: str = typer.Option("", "--prefix", help="Prefisso GCS del repo (solo remote)"),
     source: str = typer.Option(
@@ -233,7 +233,7 @@ def provenance(
 
     cfg = load_config(config)
     slug = cfg.dataset
-    yr = year if year is not None else (cfg.years[0] if cfg.years else None)
+    yr = year if year is not None else (max(cfg.years) if cfg.years else None)
     if yr is None:
         raise typer.BadParameter(f"No years configured in {config}")
 

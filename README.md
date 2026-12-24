@@ -37,7 +37,7 @@ RAW ──→ CLEAN ──→ MART
 | **CLEAN** | Dato normalizzato: nomi colonna coerenti, tipi fissi, schema stabile | Notebook, analisi, data-explorer |
 | **MART** | Dato aggregato per report e dashboard | Report, insight rapidi |
 
-Ogni run produce `metadata.json` e `validation.json` per audit trail.
+Ogni run produce `metadata.json` e un run record (`_runs/<dataset>/<year>/<run_id>.json`) con l'esito della validazione per layer e i riferimenti di provenienza.
 
 ## Ecosistema
 
@@ -61,6 +61,7 @@ La CI di `dataset-incubator` carica su GCS dopo ogni run validato.
 | `toolkit run mart` | Solo layer MART |
 | `toolkit inspect` | Stato ultimo run (riassunto) |
 | `toolkit inspect config --diff` | Schema-diff RAW tra anni |
+| `toolkit profile config -c <slug> --layer <raw\|clean\|mart>` | Profilo strutturato e statistico del layer (`--table` per MART, `--depth deep` selettivo, `--json`/`--out`) |
 | `toolkit scout <URL>` | Esplora fonte esterna (HTTP/CKAN/SDMX) |
 | `toolkit preview <URL>` | Profila un CSV/TSV remoto (colonne, tipi, righe, anni, warning) |
 
@@ -113,6 +114,7 @@ dati pubblicati restano sul server `dataciviclab`
 | `toolkit inspect config -c <slug> -l <layer> -m schema\|preview\|profile --json` | Overview di un dataset |
 | `toolkit inspect -c <slug> --json` | Stato dell'ultimo run |
 | `toolkit inspect config -c <slug> -m sql --sql "…" --json` | Query SQL su un layer |
+| `toolkit profile config -c <slug> --layer <raw\|clean\|mart> --json` | Profilo strutturato del layer (contratto `table_profile` v1, tempi separati) |
 | `toolkit preview <url> --json` | Profilo di un CSV/TSV remoto |
 | `toolkit contract --json` | Contratti di pipeline |
 | `toolkit inspect runs -c <slug> --json` | Storico run |

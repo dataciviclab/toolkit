@@ -17,6 +17,7 @@ from toolkit.core.metadata import (
     config_hash_for_year,
     file_record,
     merge_layer_manifest,
+    operational_config_hash,
     write_metadata,
 )
 from toolkit.core.multi_year_source import bind_multi_year_view, collect_multi_year_files
@@ -261,6 +262,14 @@ def run_mart_multi_year(
         "dataset": dataset,
         "years": dataset_years,
         "config_hash": config_hash_for_year(base_dir, dataset_years[0]) if dataset_years else None,
+        "operational_config_hash": operational_config_hash(
+            "mart",
+            dataset=dataset,
+            year=None,
+            base_dir=base_dir,
+            mart_cfg=mart_cfg,
+            support_cfg=support_cfg or [],
+        ),
         "outputs": outputs,
         # Gli input del mart multi-anno: ogni tabella legge N parquet clean
         # (uno per anno). Senza questo elenco il sidecar a livello dataset non
@@ -607,6 +616,14 @@ def run_mart(
         "dataset": dataset,
         "year": year,
         "config_hash": config_hash_for_year(base_dir, year),
+        "operational_config_hash": operational_config_hash(
+            "mart",
+            dataset=dataset,
+            year=year,
+            base_dir=base_dir,
+            mart_cfg=mart_cfg,
+            support_cfg=support_cfg or [],
+        ),
         "inputs": [file_record(p) for p in clean_files],
         "outputs": outputs,
         "output_paths": [serialize_metadata_path(p, root_dir) for p in written],

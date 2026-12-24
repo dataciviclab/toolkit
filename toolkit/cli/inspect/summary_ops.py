@@ -291,6 +291,25 @@ def summary(
             f"{str(rs.get('validation_warnings', 0)):<7}"
         )
 
+    typer.echo("")
+    typer.echo("freshness:")
+    for layer_name in ("raw", "clean", "mart"):
+        fr = (layers.get(layer_name) or {}).get("freshness") or {}
+        config_fr = fr.get("config") or {}
+        upstream_fr = fr.get("upstream") or {}
+        cfg_status = str(config_fr.get("status") or "?")
+        if config_fr.get("reason"):
+            cfg_status += f" ({config_fr['reason']})"
+        up_status = str(upstream_fr.get("status") or "?")
+        if up_status not in ("not_applicable",):
+            up_status += (
+                f" [checked={upstream_fr.get('checked', 0)}, "
+                f"unchecked={upstream_fr.get('unchecked', 0)}]"
+            )
+        if upstream_fr.get("reason"):
+            up_status += f" ({upstream_fr['reason']})"
+        typer.echo(f"  {layer_name}: config={cfg_status} · upstream={up_status}")
+
     # Warning messages dagli ultimi esiti per-layer (anche run precedenti a un parziale)
     if not run_id:
         any_warnings = False

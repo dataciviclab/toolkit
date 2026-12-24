@@ -91,6 +91,9 @@ def test_descriptive_metadata_change_does_not_mark_stale(tmp_path: Path) -> None
     assert layers["raw"]["state"] == "present"
     assert layers["clean"]["state"] == "present"
     assert layers["mart"]["state"] == "present"
+    assert layers["raw"]["freshness"]["config"]["status"] == "verified"
+    assert layers["clean"]["freshness"]["config"]["status"] == "verified"
+    assert layers["mart"]["freshness"]["config"]["status"] == "verified"
 
 
 def test_clean_sql_change_marks_clean_and_mart_stale_not_raw(tmp_path: Path) -> None:
@@ -105,8 +108,10 @@ def test_clean_sql_change_marks_clean_and_mart_stale_not_raw(tmp_path: Path) -> 
     assert layers["raw"]["state"] == "present"
     assert layers["clean"]["state"] == "stale"
     assert "operational_config_hash" in layers["clean"]["state_reason"]
+    assert layers["clean"]["freshness"]["config"]["status"] == "mismatch"
     assert layers["mart"]["state"] == "stale"
     assert "upstream clean" in layers["mart"]["state_reason"]
+    assert layers["mart"]["freshness"]["upstream"]["status"] == "not_verified"
 
 
 def test_clean_read_config_change_marks_clean_and_mart_stale_not_raw(tmp_path: Path) -> None:
@@ -148,6 +153,7 @@ def test_upstream_clean_output_change_marks_mart_stale(tmp_path: Path) -> None:
     assert layers["clean"]["state"] == "present"
     assert layers["mart"]["state"] == "stale"
     assert "upstream input" in layers["mart"]["state_reason"]
+    assert layers["mart"]["freshness"]["upstream"]["status"] == "mismatch"
 
 
 def test_upstream_raw_output_change_marks_clean_and_mart_stale(tmp_path: Path) -> None:
@@ -161,3 +167,29 @@ def test_upstream_raw_output_change_marks_clean_and_mart_stale(tmp_path: Path) -
     assert "upstream input" in layers["clean"]["state_reason"]
     assert layers["mart"]["state"] == "stale"
     assert "upstream clean" in layers["mart"]["state_reason"]
+
+
+def test_legacy_metadata_state_present_but_freshness_unverified(tmp_path: Path) -> None:
+    project, cfg_path = _make_project(tmp_path)
+    _run_pipeline(cfg_path)
+    clean_meta = project / "out" / "data" / "clean" / "demo" / "2022" / "metadata.json"
+    payload = json.loads(clean_meta.read_text(encoding="utf-8"))
+    payload.pop("operational_config_hash", None)
+    clean_meta.write_text(json.dumps(payload), encoding="utf-8")
+
+    layers = _states(cfg_path)
+    assert layers["raw"]["state"] == "present"
+    assert layers["raw"]["freshness"]["config"]["status"] == "verified"
+    assert layers["raw"]["freshness"]["upstream"]["status"] == "not_applicable"
+    assert layers["clean"]["state"] == "present"
+    assert layers["clean"]["freshness"]["config"]["status"] == "legacy_unverified"
+    assert layers["clean"]["freshness"]["upstream"]["status"] == "verified"
+    assert layers["clean"]["freshness"]["upstream"]["checked"] == 1
+    assert layers["mart"]["state"] == "present"
+    assert layers["mart"]["freshness"]["config"]["status"] == "verified"
+    assert layers["mart"]["freshness"]["upstream"]["status"] == "verified"
+
+    human = runner.invoke(app, ["inspect", "-c", str(cfg_path), "-y", "2022"])
+    assert human.exit_code == 0, human.output
+    assert "freshness:" in human.output
+    assert "legacy_unverified" in human.output

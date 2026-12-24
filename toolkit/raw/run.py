@@ -9,6 +9,7 @@ from toolkit.core.exceptions import DownloadError, EmptyResultError
 from toolkit.core.metadata import (
     config_hash_for_year,
     merge_layer_manifest,
+    operational_config_hash,
     read_layer_metadata,
     sha256_bytes,
     write_metadata,
@@ -228,6 +229,7 @@ def run_raw(
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = run_id or _generate_run_id()
     config_hash = config_hash_for_year(base_dir, year)
+    operational_hash = operational_config_hash("raw", dataset=dataset, year=year, raw_cfg=raw_cfg)
 
     # Stato del run precedente: i fingerprint vivono nel metadata del layer
     # (lo stesso file che riscriviamo a fine run), quindi la lettura va qui.
@@ -574,6 +576,7 @@ def run_raw(
         "run_id": run_id,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "config_hash": config_hash,
+        "operational_config_hash": operational_hash,
         "inputs": inputs,
         "outputs": [
             {"file": f["file"], "sha256": f["sha256"], "bytes": f["bytes"]} for f in files_written

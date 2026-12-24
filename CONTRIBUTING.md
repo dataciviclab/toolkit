@@ -75,7 +75,7 @@ python -m toolkit.cli.app validate all --config project-example/dataset.yml
 python -m toolkit.cli.app inspect --config project-example/dataset.yml
 
 # Profile RAW (canonico: inspect config)
-python -m toolkit.cli.app inspect config -c project-example/dataset.yml -l raw -m profile
+python -m toolkit.cli.app inspect config -c project-example/dataset.yml -l raw -m profile --regenerate-profile
 ```
 
 ## Test Suite Tiers

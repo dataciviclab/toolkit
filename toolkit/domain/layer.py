@@ -227,7 +227,8 @@ def raw_profile(config_path: str, year: int | None = None) -> dict[str, Any]:
     else:
         raise FileNotFoundError(
             f"Profilo raw non trovato in {profile_path}. "
-            "Nessun file raw_profile.json ne suggested_read.yml."
+            "Nessun file raw_profile.json ne suggested_read.yml. "
+            "Rigeneralo con: toolkit inspect config -m profile -l raw --regenerate-profile"
         )
 
     return {

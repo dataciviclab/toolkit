@@ -62,6 +62,21 @@ def test_resolve_layers_single():
 
 
 @pytest.mark.pure_unit
+def test_resolve_layers_raw_disabled():
+    from toolkit.cli.cmd_validate import _resolve_layers
+
+    class FakeCfg:
+        is_mart_only = False
+        raw_disabled = True
+
+        class mart:
+            tables = [1]
+
+    cfg = FakeCfg()
+    assert _resolve_layers(None, cfg) == ["clean", "mart"]
+
+
+@pytest.mark.pure_unit
 def test_resolve_layers_mart_only():
     from toolkit.cli.cmd_validate import _resolve_layers
 

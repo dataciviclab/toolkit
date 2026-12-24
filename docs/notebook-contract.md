@@ -11,13 +11,13 @@ Contratto stabile:
 
 File utili:
 
-- RAW: `metadata.json`, `raw_validation.json`
+- RAW: `metadata.json`, run record in `data/_runs/<dataset>/<year>/<run_id>.json` per validation/stato
 - CLEAN: `<dataset>_<year>_clean.parquet`, `metadata.json`
 - MART: `<table>.parquet`, `metadata.json`
 
 Ruoli dei file:
 
-- `metadata.json`: payload ricco del layer. Contiene input, output, `config_hash`, summary di validazione e campi specifici del layer.
+- `metadata.json`: payload ricco del layer. Contiene input, output, `config_hash`, `operational_config_hash`, profili/transizioni e campi specifici del layer.
 - run record in `data/_runs/...`: stato del run (`run_id`, layer, validations, status), utile per `status` e `inspect runs`.
 - `inspect --json` (o `inspect --config dataset.yml --json`): helper read-only per notebook e script locali; restituisce i path assoluti utili del runtime, incluso `latest_run`.
 

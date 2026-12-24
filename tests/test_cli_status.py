@@ -7,7 +7,7 @@ import pytest
 from toolkit.core.run_records import get_run_dir
 
 from toolkit.cli.app import app
-from tests.helpers import make_dataset_yml, make_standard_sql
+from tests.helpers import make_dataset_yml, make_standard_sql, write_parquet
 
 pytestmark = [pytest.mark.contract, pytest.mark.core]
 
@@ -295,6 +295,10 @@ def test_status_reports_layer_profiles_from_metadata(
     mart_dir = project_dir / "out" / "data" / "mart" / "demo_ds" / "2022"
     clean_dir.mkdir(parents=True, exist_ok=True)
     mart_dir.mkdir(parents=True, exist_ok=True)
+    write_parquet(
+        clean_dir / "demo_ds_2022_clean.parquet",
+        "CREATE TABLE t AS SELECT 1 AS id, 'x' AS regione",
+    )
 
     (clean_dir / "metadata.json").write_text(
         json.dumps(

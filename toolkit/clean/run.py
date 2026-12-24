@@ -14,6 +14,7 @@ from toolkit.core.metadata import (
     config_hash_for_year,
     file_record,
     merge_layer_manifest,
+    operational_config_hash,
     read_layer_metadata,
     write_metadata,
 )
@@ -329,6 +330,7 @@ def _clean_metadata_payload(
     run_id: str | None = None,
     origins: dict[str, str] | None = None,
     support_inputs: list[dict[str, Any]] | None = None,
+    operational_hash: str | None = None,
 ) -> dict[str, Any]:
     # Estrai i path effettivi, supportando sia RawInputFile che Path
     if input_files and hasattr(input_files[0], "path"):
@@ -361,6 +363,8 @@ def _clean_metadata_payload(
         "outputs": outputs,
         "input_files": [p.name for p in file_paths],
     }
+    if operational_hash:
+        metadata_payload["operational_config_hash"] = operational_hash
     if source_id:
         metadata_payload["source_id"] = source_id
     # Ponte verso pipeline_run.json: senza run_id il sidecar del clean non si
@@ -389,6 +393,14 @@ def run_clean(
     run_id: str | None = None,
 ):
     clean_cfg = ensure_dict(clean_cfg)
+    operational_hash = operational_config_hash(
+        "clean",
+        dataset=dataset,
+        year=year,
+        base_dir=base_dir,
+        clean_cfg=clean_cfg,
+        support_cfg=ensure_dict(support_cfg) if support_cfg else [],
+    )
     override = (clean_cfg.get("read_by_year") or {}).get(str(year))
     if override:
         # Override di lettura per anno (es. un dataset multi-anno in cui solo
@@ -501,6 +513,7 @@ def run_clean(
         run_id=run_id,
         origins=_source_origins(raw_dir),
         support_inputs=support_inputs,
+        operational_hash=operational_hash,
     )
     metadata_payload["output_profile"] = output_profile
     metadata_path = write_metadata(

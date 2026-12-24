@@ -48,6 +48,117 @@ def config_hash_for_year(base_dir: Path | None, year: int) -> str | None:
     return None
 
 
+def sha256_file(path: Path) -> str:
+    """SHA256 streaming di un file (senza caricarlo tutto in memoria)."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sql_file_sha(sql_ref: Any, base_dir: Path | None) -> str | None:
+    if not sql_ref:
+        return None
+    path = Path(str(sql_ref))
+    if not path.is_absolute() and base_dir is not None:
+        path = Path(base_dir) / path
+    if not path.is_file():
+        return None
+    return sha256_file(path)
+
+
+def _canonical_payload_hash(payload: Any) -> str:
+    raw = json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    return sha256_bytes(raw.encode("utf-8"))
+
+
+def operational_config_hash(
+    layer: str,
+    *,
+    dataset: str,
+    year: int | None,
+    base_dir: Path | None = None,
+    raw_cfg: dict[str, Any] | None = None,
+    clean_cfg: dict[str, Any] | None = None,
+    mart_cfg: dict[str, Any] | None = None,
+    support_cfg: list[dict[str, Any]] | None = None,
+) -> str:
+    """Hash della sola configurazione operativa che influenza l'output del layer.
+
+    - RAW: sezione ``raw``.
+    - CLEAN: sezione ``clean`` senza regole di validazione + contenuto SQL.
+    - MART: sezione ``mart`` senza regole di validazione + contenuto SQL delle
+      tabelle pertinenti (annuali per output per-anno, multi-anno per flat).
+    Metadati descrittivi (description, tags, category, notes) non entrano.
+    """
+    layer_norm = str(layer).strip().lower()
+    if layer_norm == "raw":
+        return _canonical_payload_hash(
+            {
+                "layer": "raw",
+                "dataset": dataset,
+                "year": year,
+                "raw": raw_cfg or {},
+            }
+        )
+    if layer_norm == "clean":
+        clean_ops = dict(clean_cfg or {})
+        clean_ops.pop("validate", None)
+        clean_ops.pop("required_columns", None)
+        read_by_year = clean_ops.pop("read_by_year", None)
+        if isinstance(read_by_year, dict) and str(year) in read_by_year:
+            clean_ops["read_by_year_for_year"] = read_by_year[str(year)]
+        sql_sha = _sql_file_sha(clean_ops.get("sql"), base_dir)
+        return _canonical_payload_hash(
+            {
+                "layer": "clean",
+                "dataset": dataset,
+                "year": year,
+                "clean": clean_ops,
+                "clean_sql_sha256": sql_sha,
+                "support": support_cfg or [],
+            }
+        )
+    if layer_norm == "mart":
+        mart_ops = {
+            key: value
+            for key, value in (mart_cfg or {}).items()
+            if key not in {"validate", "required_tables", "tables"}
+        }
+        tables = (mart_cfg or {}).get("tables") or []
+        flat = year is None
+        selected: list[dict[str, Any]] = []
+        sql_hashes: dict[str, str | None] = {}
+        for index, table in enumerate(tables):
+            if not isinstance(table, dict):
+                continue
+            is_multi_year = bool(table.get("years"))
+            if is_multi_year != flat:
+                continue
+            name = str(table.get("name") or f"#{index}")
+            selected.append(dict(table))
+            sql_hashes[name] = _sql_file_sha(table.get("sql"), base_dir)
+        mart_ops["tables"] = selected
+        mart_ops["sql_sha256"] = sql_hashes
+        return _canonical_payload_hash(
+            {
+                "layer": "mart",
+                "dataset": dataset,
+                "year": year,
+                "mart": mart_ops,
+                "support": support_cfg or [],
+            }
+        )
+    raise ValueError(f"layer sconosciuto per operational_config_hash: {layer}")
+
+
 def write_metadata(
     folder: Path,
     data: dict[str, Any],

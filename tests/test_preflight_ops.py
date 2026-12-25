@@ -557,7 +557,7 @@ class TestRunConfigCheck:
         cfg = load_config(str(config_path))
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
-        assert any("name" in e for e in result["errors"])
+        assert any("name" in e["message"] for e in result["errors"])
 
     @pytest.mark.policy
     def test_empty_years(self, tmp_path: Path) -> None:
@@ -573,7 +573,7 @@ class TestRunConfigCheck:
         cfg = load_config(str(config_path))
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
-        assert any("years" in e for e in result["errors"])
+        assert any("years" in e["message"] for e in result["errors"])
 
     @pytest.mark.policy
     def test_years_as_strings(self, tmp_path: Path) -> None:
@@ -589,7 +589,7 @@ class TestRunConfigCheck:
         cfg = load_config(str(config_path))
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
-        assert any("interi" in e for e in result["errors"])
+        assert any("interi" in e["message"] for e in result["errors"])
 
     @pytest.mark.policy
     def test_no_sources_no_support(self, tmp_path: Path) -> None:
@@ -605,7 +605,7 @@ class TestRunConfigCheck:
         cfg = load_config(str(config_path))
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
-        assert any("sources" in e or "support" in e for e in result["errors"])
+        assert any("sources" in e["message"] or "support" in e["message"] for e in result["errors"])
 
     @pytest.mark.policy
     def test_source_id_warning(self, tmp_path: Path) -> None:
@@ -616,4 +616,4 @@ class TestRunConfigCheck:
         cfg = load_config(str(config_path))
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is True
-        assert any("source_id" in w for w in result["warnings"])
+        assert any("source_id" in w["message"] for w in result["warnings"])

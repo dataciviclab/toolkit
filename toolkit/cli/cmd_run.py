@@ -300,6 +300,26 @@ def _make_step_cmd(step: str):
         selected_years = iter_selected_years(cfg, year_arg=year_arg, years_arg=years_arg)
         pipeline = PipelineRunContext(cfg.dataset, root=cfg.root, steps=[_step], smoke=smoke)
 
+        from toolkit.domain.preflight import run_config_check
+
+        config_check = run_config_check(cfg, config)
+        if not config_check.get("ok", False):
+            errors = config_check.get("errors", [])
+            errors_text = "; ".join(
+                str(error.get("message", error)) if isinstance(error, dict) else str(error)
+                for error in errors
+            )
+            logger.error("Config validation failed — aborting")
+            pipeline.record_stage(
+                "config_check",
+                execution="SUCCESS",
+                validation="FAILED",
+                publication="NOT_PUBLISHED",
+                error=errors_text,
+            )
+            pipeline.finish(status="FAILED", error=errors_text)
+            raise typer.Exit(code=1)
+
         # Cache degli external anche nei comandi di step: `run clean`/`run mart`
         # chiamano run_year direttamente e non passano da resolve_and_run_support.
         if _step in ("clean", "mart") and not params.dry_run:
@@ -514,7 +534,11 @@ def _run_pipeline(
         config_check = run_config_check(cfg, config)
         results["config_check"] = config_check
         if not config_check.get("ok", False):
-            errors_text = "; ".join(str(e) for e in config_check.get("errors", []))
+            errors = config_check.get("errors", [])
+            errors_text = "; ".join(
+                str(error.get("message", error)) if isinstance(error, dict) else str(error)
+                for error in errors
+            )
             pipeline.record_stage(
                 "config_check",
                 execution="SUCCESS",
@@ -522,13 +546,10 @@ def _run_pipeline(
                 publication="NOT_PUBLISHED",
                 error=errors_text,
             )
-            if dry_flag:
-                logger.warning("Config: %s (dry-run, continua)", errors_text)
-            else:
-                logger.error("Config validation failed — aborting")
-                results["status"] = "failed"
-                pipeline.finish(status="FAILED", error=errors_text)
-                return results
+            logger.error("Config validation failed — aborting")
+            results["status"] = "failed"
+            pipeline.finish(status="FAILED", error=errors_text)
+            return results
         for warn in config_check.get("warnings", []):
             logger.warning("Config: %s", warn)
 
@@ -998,7 +1019,8 @@ def run_preflight_cmd(
             typer.echo("   Config: OK")
         else:
             for e in ck.get("errors", []):
-                typer.echo(f"   Config: 🔴 {e}")
+                message = e.get("message", e) if isinstance(e, dict) else e
+                typer.echo(f"   Config: 🔴 {message}")
 
         if sql_only:
             typer.echo("   Fonti: non sondate (--sql-only)")

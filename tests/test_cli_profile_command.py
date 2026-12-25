@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -79,14 +80,19 @@ def _project(tmp_path: Path) -> tuple[Path, Path]:
     return project, cfg_path
 
 
+def _strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", text)
+
+
 def test_profile_cli_help() -> None:
     top = runner.invoke(app, ["profile", "--help"])
     assert top.exit_code == 0
-    assert "config" in top.output
+    assert "config" in _strip_ansi(top.output)
     sub = runner.invoke(app, ["profile", "config", "--help"])
     assert sub.exit_code == 0
+    output = _strip_ansi(sub.output)
     for option in ("--layer", "--year", "--table", "--depth", "--columns", "--out", "--json"):
-        assert option in sub.output
+        assert option in output
 
 
 def test_profile_cli_clean_json_default_latest_year_and_timings(tmp_path: Path) -> None:

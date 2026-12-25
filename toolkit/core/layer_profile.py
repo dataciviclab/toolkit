@@ -13,6 +13,7 @@ import duckdb
 from lab_connectors.duckdb import gcs_connect, safe_connect
 from lab_connectors.gcs.paths import public_url
 
+from toolkit.core.publication import assert_published_file
 from toolkit.core.sql_utils import q_ident, sql_literal, sql_path
 
 PROFILE_SCHEMA_VERSION = 1
@@ -61,6 +62,8 @@ def profile_relation(con: duckdb.DuckDBPyConnection, relation_name: str) -> dict
 def profile_parquet_files(files: list[Path]) -> dict[str, Any]:
     if not files:
         raise ValueError("Cannot profile empty parquet file list")
+    for path in files:
+        assert_published_file(path)
 
     with safe_connect() as con:
         if len(files) == 1:
@@ -1071,6 +1074,7 @@ def profile_parquet(
                 source=source,
             )
     parquet_path = Path(path)
+    assert_published_file(path)
     with safe_connect() as con:
         return _profile_parquet_on(
             con,

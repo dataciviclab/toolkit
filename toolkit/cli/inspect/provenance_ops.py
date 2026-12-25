@@ -30,6 +30,7 @@ from lab_connectors.http import HttpClient
 from toolkit.core.config import load_config
 from toolkit.core.io import read_json_or_none
 from toolkit.core.paths import layer_year_dir
+from toolkit.core.publication import verify_publication
 from toolkit.domain.provenance import (
     Chain,
     build_chain,
@@ -51,6 +52,7 @@ class Sidecars:
     run: dict[str, Any] | None
     where: str
     dataset_level: bool = False
+    publication: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -81,7 +83,14 @@ def _local_sidecars(cfg, slug: str, year: int, layer: str) -> Sidecars:
     run_id = (metadata or {}).get("run_id")
     if run_id and not dataset_level:
         run = _read_json_file(root / "data" / "_runs" / slug / str(year) / f"{run_id}.json")
-    return Sidecars(metadata=metadata, run=run, where=str(meta_path), dataset_level=dataset_level)
+    publication = verify_publication(meta_path.parent).to_dict() if meta_path.is_file() else None
+    return Sidecars(
+        metadata=metadata,
+        run=run,
+        where=str(meta_path),
+        dataset_level=dataset_level,
+        publication=publication,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -267,6 +276,21 @@ def provenance(
                 metadata=found[1].metadata,
                 pipeline_run=found[1].run,
             )
+
+        publication_errors: list[str] = []
+        for side in (here, parent_sides):
+            if side is None or not side.publication:
+                continue
+            if side.publication.get("status") == "incoherent":
+                publication_errors.extend(
+                    str(item) for item in side.publication.get("errors") or []
+                )
+        if publication_errors:
+            typer.echo(
+                "pubblicazione incoerente: " + "; ".join(publication_errors),
+                err=True,
+            )
+            raise typer.Exit(code=1)
 
         chain = build_chain(
             slug=slug,

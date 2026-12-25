@@ -174,10 +174,12 @@ def test_upstream_clean_output_change_marks_mart_stale(tmp_path: Path) -> None:
     write_parquet(clean_path, "CREATE TABLE t AS SELECT 1 AS id, 999 AS value")
     layers = _states(cfg_path)
     assert layers["raw"]["state"] == "present"
-    assert layers["clean"]["state"] == "present"
+    # C: il parquet clean non corrisponde più al metadata pubblicato (hash/bytes)
+    assert layers["clean"]["state"] == "incoherent"
+    assert layers["clean"]["publication"]["status"] == "incoherent"
     assert layers["mart"]["state"] == "stale"
-    assert "upstream input" in layers["mart"]["state_reason"]
-    assert layers["mart"]["freshness"]["upstream"]["status"] == "mismatch"
+    assert "upstream clean" in layers["mart"]["state_reason"]
+    assert layers["mart"]["freshness"]["upstream"]["status"] == "not_verified"
 
 
 def test_upstream_raw_output_change_marks_clean_and_mart_stale(tmp_path: Path) -> None:
@@ -186,9 +188,11 @@ def test_upstream_raw_output_change_marks_clean_and_mart_stale(tmp_path: Path) -
     raw_path = project / "out" / "data" / "raw" / "demo" / "2022" / "input.csv"
     raw_path.write_text("id,value\n1,50\n2,60\n", encoding="utf-8")
     layers = _states(cfg_path)
-    assert layers["raw"]["state"] == "present"
+    # C: il file raw modificato non corrisponde più al metadata pubblicato
+    assert layers["raw"]["state"] == "incoherent"
+    assert layers["raw"]["publication"]["status"] == "incoherent"
     assert layers["clean"]["state"] == "stale"
-    assert "upstream input" in layers["clean"]["state_reason"]
+    assert "upstream raw" in layers["clean"]["state_reason"]
     assert layers["mart"]["state"] == "stale"
     assert "upstream clean" in layers["mart"]["state_reason"]
 

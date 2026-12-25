@@ -18,12 +18,13 @@ from toolkit.core.paths import (
     layer_dataset_dir,
     layer_year_dir,
 )
+from toolkit.core.publication import verify_publication
 from toolkit.core.run_records import get_run_dir, latest_run
 from toolkit.core.support import resolve_support_payloads
 from toolkit.profile.raw import load_raw_profile_status
 
 
-def _raw_output_paths(root: Path, dataset: str, year: int) -> dict[str, str | None]:
+def _raw_output_paths(root: Path, dataset: str, year: int) -> dict[str, Any]:
     raw_dir = layer_year_dir(root, "raw", dataset, year)
     return {
         "dir": str(raw_dir),
@@ -36,7 +37,7 @@ def _clean_output_path(root: Path, dataset: str, year: int) -> Path:
     return layer_year_dir(root, "clean", dataset, year) / f"{dataset}_{year}_clean.parquet"
 
 
-def _clean_paths(root: Path, dataset: str, year: int) -> dict[str, str | None]:
+def _clean_paths(root: Path, dataset: str, year: int) -> dict[str, Any]:
     clean_dir = layer_year_dir(root, "clean", dataset, year)
     return {
         "dir": str(clean_dir),
@@ -100,6 +101,33 @@ def _mart_paths(
     }
 
 
+def _combine_publication(checks: list[dict[str, Any]]) -> dict[str, Any]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    checked = 0
+    statuses: list[str] = []
+    for check in checks:
+        statuses.append(str(check.get("status") or ""))
+        errors.extend(str(item) for item in check.get("errors") or [])
+        warnings.extend(str(item) for item in check.get("warnings") or [])
+        checked += int(check.get("checked") or 0)
+    if "incoherent" in statuses:
+        status = "incoherent"
+    elif "valid" in statuses:
+        status = "valid"
+    elif "legacy" in statuses:
+        status = "legacy"
+    else:
+        status = "missing_metadata"
+    return {
+        "status": status,
+        "errors": errors,
+        "warnings": warnings,
+        "checked": checked,
+        "outputs": [],
+    }
+
+
 def payload_for_year(cfg, year: int) -> dict[str, Any]:
     """Costruisce il payload diagnostico per un dataset/year."""
     root = Path(cfg.root)
@@ -130,15 +158,31 @@ def payload_for_year(cfg, year: int) -> dict[str, Any]:
     except FileNotFoundError:
         latest_payload = None
 
+    raw_paths = _raw_output_paths(root, cfg.dataset, year)
+    raw_paths["publication"] = verify_publication(Path(raw_paths["dir"])).to_dict()
+    clean_paths = _clean_paths(root, cfg.dataset, year)
+    clean_paths["publication"] = verify_publication(Path(clean_paths["dir"])).to_dict()
+    mart_paths = _mart_paths(root, cfg.dataset, year, mart_tables)
+    mart_checks = [verify_publication(Path(mart_paths["dir"])).to_dict()]
+    flat_expected = any(
+        bool(t.get("years")) if isinstance(t, dict) else bool(getattr(t, "years", None))
+        for t in mart_tables
+    )
+    if flat_expected:
+        mart_checks.append(
+            verify_publication(layer_dataset_dir(root, "mart", cfg.dataset)).to_dict()
+        )
+    mart_paths["publication"] = _combine_publication(mart_checks)
+
     return {
         "dataset": cfg.dataset,
         "year": year,
         "config_path": str(cfg.base_dir / "dataset.yml"),
         "root": str(root),
         "paths": {
-            "raw": _raw_output_paths(root, cfg.dataset, year),
-            "clean": _clean_paths(root, cfg.dataset, year),
-            "mart": _mart_paths(root, cfg.dataset, year, mart_tables),
+            "raw": raw_paths,
+            "clean": clean_paths,
+            "mart": mart_paths,
             "support": resolve_support_payloads(
                 ensure_dict(cfg.support), require_exists=False, root=Path(root)
             ),

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from lab_connectors.duckdb import gcs_connect
+from toolkit.core.publication import assert_published_file
 from toolkit.core.sql_utils import sql_literal
 
 
@@ -78,6 +79,7 @@ def parquet_schema(path: Path) -> list[dict[str, str]]:
     """
     if not _is_s3_path(path) and not path.exists():
         return []
+    assert_published_file(path)
     try:
         with _parquet_connect(path) as con:
             rows = con.execute(f"DESCRIBE SELECT * FROM {_rel(path)}").fetchall()
@@ -96,6 +98,7 @@ def parquet_row_count(path: Path) -> int | None:
     """
     if not _is_s3_path(path) and not path.exists():
         return None
+    assert_published_file(path)
     try:
         with _parquet_connect(path) as con:
             result = con.execute(f"SELECT COUNT(*) FROM {_rel(path)}").fetchone()
@@ -120,6 +123,7 @@ def parquet_row_counts(paths: list[Path]) -> list[int | None]:
             if not _is_s3_path(path) and not path.exists():
                 counts.append(None)
                 continue
+            assert_published_file(path)
             try:
                 result = con.execute(f"SELECT COUNT(*) FROM {_rel(path)}").fetchone()
                 counts.append(int(result[0]) if result else None)
@@ -173,6 +177,7 @@ def parquet_preview(
             "sql": None,
         }
 
+    assert_published_file(path)
     try:
         with _parquet_connect(path) as con:
             if sql is not None:

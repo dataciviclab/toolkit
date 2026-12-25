@@ -67,6 +67,25 @@ def resolve_read_overrides(clean_cfg: dict[str, Any]) -> tuple[str, dict[str, An
     return normalized_source, relation_overrides
 
 
+def clean_cfg_with_year_read_override(
+    clean_cfg: dict[str, Any] | None,
+    year: int,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Applica ``clean.read_by_year[year]`` a ``clean.read``.
+
+    Regola unica condivisa tra CLEAN e profiling RAW: l'override dell'anno si
+    somma a ``clean.read`` (vince sulle chiavi omonime) senza mutare l'input.
+    Restituisce ``(clean_cfg_effettivo, override_applicato)``.
+    """
+    effective = clean_cfg or {}
+    override = (effective.get("read_by_year") or {}).get(str(year))
+    if not isinstance(override, dict) or not override:
+        return effective, None
+    merged = dict(effective.get("read") or {})
+    merged.update(override)
+    return {**effective, "read": merged}, dict(override)
+
+
 def load_suggested_read(raw_year_dir: Path) -> dict[str, Any] | None:
     # 1. raw_profile.json (ricco, da DuckDB profiling) — priorità massima
     raw_profile_path = raw_year_dir / RAW_PROFILE_DIR / RAW_PROFILE

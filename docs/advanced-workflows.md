@@ -174,7 +174,7 @@ toolkit profile config -c anzianita --layer mart --table mart_sintesi
 toolkit profile config -c pnrr_progetti --layer raw --json
 ```
 
-- Layer: `raw` (stessa pipeline di lettura del CLEAN: `clean.read`, `read_mode`), `clean` (parquet dell'anno), `mart` (tabella annuale o flat multi-anno; `--table` necessario se più tabelle).
+- Layer: `raw` (stessa pipeline di lettura del CLEAN: `clean.read` effettivo per anno, `read_by_year` incluso, e `read_mode`), `clean` (parquet dell'anno), `mart` (tabella annuale o flat multi-anno; `--table` necessario se più tabelle).
 - Output: contratto JSON versionato `table_profile` (`profile_schema_version: 1`) con struttura, ruoli colonna, null/stringhe vuote, cardinalità, statistiche numeriche, top-N, chiavi/duplicati, `notes`; `--json` per automazioni, output leggibile di default.
 - Standard/deep: `--depth standard` (default) è economico; `--depth deep` calcola mediana/quantili solo su `--deep-columns` (o `--columns`) e duplicati di riga solo con `--include-duplicates` entro `duplicate_row_limit`.
 - Unicità: `cardinality.unique` è espresso solo quando la cardinalità è verificata esatta (`mode: exact`); con `APPROX_COUNT_DISTINCT` resta `null` con motivo `approx_distinct`. Le chiavi configurate (`duplicates.keys[].unique`) sono sempre verificate esattamente (`mode: exact`).

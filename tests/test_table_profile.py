@@ -475,3 +475,38 @@ def test_invalid_options_and_unknown_columns(tmp_path: Path) -> None:
             path,
             options=ProfileOptions(depth="deep", deep_columns=("missing",)),
         )
+
+
+def test_profile_parquet_gcs_uri_keeps_remote_source_and_uses_https(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    import toolkit.core.layer_profile as layer_profile
+    from lab_connectors.gcs.paths import public_url
+
+    assert (
+        public_url("gs://bucket/dir/remote.parquet")
+        == "https://storage.googleapis.com/bucket/dir/remote.parquet"
+    )
+
+    local = _parquet(
+        tmp_path / "remote.parquet",
+        "CREATE TABLE t AS SELECT 1 AS id",
+    )
+    captured: dict[str, str] = {}
+
+    @contextmanager
+    def fake_gcs_connect(ref: str):
+        captured["ref"] = ref
+        with safe_connect() as con:
+            yield con
+
+    monkeypatch.setattr(layer_profile, "gcs_connect", fake_gcs_connect)
+    monkeypatch.setattr(layer_profile, "public_url", lambda _uri: str(local))
+
+    result = profile_parquet("gs://bucket/dir/remote.parquet")
+    data = result.to_dict()
+    assert captured["ref"] == str(local)
+    assert data["source"] == {"kind": "parquet", "path": "gs://bucket/dir/remote.parquet"}
+    assert data["structure"]["row_count"] == 1

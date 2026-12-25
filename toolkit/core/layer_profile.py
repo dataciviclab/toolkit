@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 import duckdb
-from lab_connectors.duckdb import safe_connect
+from lab_connectors.duckdb import gcs_connect, safe_connect
+from lab_connectors.gcs.paths import public_url
 
-from toolkit.core.sql_utils import q_ident, sql_path
+from toolkit.core.sql_utils import q_ident, sql_literal, sql_path
 
 PROFILE_SCHEMA_VERSION = 1
 
@@ -992,6 +993,36 @@ def profile_table(
     )
 
 
+def _profile_parquet_on(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    path_expr: str,
+    source_path: str,
+    options: ProfileOptions | None,
+    columns: Sequence[ColumnSpec] | None,
+    layer: str,
+    dataset: str | None,
+    year: int | None,
+    table: str | None,
+    source: dict[str, Any] | None,
+) -> TableProfile:
+    con.execute(f"CREATE OR REPLACE TEMP VIEW __profile_source AS SELECT * FROM {path_expr}")
+    source_payload = (
+        dict(source) if source is not None else {"kind": "parquet", "path": source_path}
+    )
+    return profile_table(
+        con,
+        "__profile_source",
+        columns=columns,
+        options=options,
+        layer=layer,
+        dataset=dataset,
+        year=year,
+        table=table,
+        source=source_payload,
+    )
+
+
 def profile_parquet(
     path: str | Path,
     *,
@@ -1003,24 +1034,53 @@ def profile_parquet(
     table: str | None = None,
     source: dict[str, Any] | None = None,
 ) -> TableProfile:
-    """Profila un file Parquet locale o GCS senza materializzarlo."""
+    """Profila un file Parquet locale o remoto (``gs://``/``s3://``/``https://``).
+
+    Gli URI GCS/S3 vengono convertiti nell'URL pubblico HTTPS
+    ``https://storage.googleapis.com/...`` e letti via ``gcs_connect``, senza
+    passare il path da ``Path`` (che ne distruggerebbe lo schema).
+    """
+    raw_path = str(path)
+    if raw_path.startswith(("gs://", "s3://")):
+        read_url = public_url(raw_path)
+        with gcs_connect(read_url) as con:
+            return _profile_parquet_on(
+                con,
+                path_expr=f"read_parquet('{sql_literal(read_url)}')",
+                source_path=raw_path,
+                options=options,
+                columns=columns,
+                layer=layer,
+                dataset=dataset,
+                year=year,
+                table=table,
+                source=source,
+            )
+    if raw_path.startswith(("https://", "http://")):
+        with gcs_connect(raw_path) as con:
+            return _profile_parquet_on(
+                con,
+                path_expr=f"read_parquet('{sql_literal(raw_path)}')",
+                source_path=raw_path,
+                options=options,
+                columns=columns,
+                layer=layer,
+                dataset=dataset,
+                year=year,
+                table=table,
+                source=source,
+            )
     parquet_path = Path(path)
     with safe_connect() as con:
-        con.execute(
-            "CREATE OR REPLACE TEMP VIEW __profile_source AS "
-            f"SELECT * FROM read_parquet('{sql_path(parquet_path)}')"
-        )
-        source_payload = (
-            dict(source) if source is not None else {"kind": "parquet", "path": str(parquet_path)}
-        )
-        return profile_table(
+        return _profile_parquet_on(
             con,
-            "__profile_source",
-            columns=columns,
+            path_expr=f"read_parquet('{sql_path(parquet_path)}')",
+            source_path=str(parquet_path),
             options=options,
+            columns=columns,
             layer=layer,
             dataset=dataset,
             year=year,
             table=table,
-            source=source_payload,
+            source=source,
         )

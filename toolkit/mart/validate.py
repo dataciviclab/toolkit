@@ -265,13 +265,36 @@ def run_mart_validation(
     multi_year_rules = {
         name: rule for name, rule in spec.table_rules.items() if name in multi_year_names
     }
-    result = validate_mart(
-        mart_dir,
-        required_tables=spec.required_tables,
-        root=cfg.root,
-        table_rules=per_year_rules,
-        declared_tables=per_year_declared,
-    )
+    if per_year_declared or per_year_required or per_year_rules:
+        result = validate_mart(
+            mart_dir,
+            required_tables=spec.required_tables,
+            root=cfg.root,
+            table_rules=per_year_rules,
+            declared_tables=per_year_declared,
+        )
+    else:
+        # Config con sole tabelle multi-year (o nessuna tabella annuale):
+        # il dir per-anno non è un output atteso e non va validato come mancante.
+        result = ValidationResult(
+            ok=True,
+            errors=[],
+            warnings=[],
+            summary={
+                "dir": (
+                    to_root_relative(mart_dir, Path(cfg.root))
+                    if cfg.root is not None
+                    else str(mart_dir)
+                ),
+                "tables": [],
+                "required_tables": [],
+                "declared_tables": [],
+                "row_counts": {},
+                "orphan_table_rules": [],
+                "table_rules": {},
+                "per_table": {},
+            },
+        )
 
     flat_result: ValidationResult | None = None
     if multi_year_names and validate_flat_multi_year:

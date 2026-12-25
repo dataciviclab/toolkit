@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from tests.helpers import write_parquet, write_text
 from toolkit.cli.app import app
 
 runner = CliRunner()
@@ -96,3 +99,64 @@ def test_run_layer_validation_unknown_raises():
 
     with pytest.raises(ValueError, match="Unknown layer"):
         _run_layer_validation("unknown", None, 2024, None)
+
+
+@pytest.mark.contract
+def test_validate_mart_all_flat_does_not_require_year_dir(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    write_text(project / "sql" / "clean.sql", "select 1 as x")
+    write_text(project / "sql" / "mart_flat.sql", "select 1 as k, 10 as v")
+    write_text(
+        project / "dataset.yml",
+        """
+        root: "out"
+        dataset:
+          name: demo
+          years: [2022]
+        raw:
+          sources:
+            - type: local_file
+              args:
+                path: "unused.csv"
+        clean:
+          sql: "sql/clean.sql"
+        mart:
+          tables:
+            - name: mart_flat
+              sql: "sql/mart_flat.sql"
+              years: [2022]
+          validate:
+            table_rules:
+              mart_flat:
+                primary_key: [k]
+        """,
+    )
+    flat_dir = project / "out" / "data" / "mart" / "demo"
+    flat_dir.mkdir(parents=True)
+    write_parquet(
+        flat_dir / "mart_flat.parquet",
+        "CREATE TABLE t AS SELECT 1 AS k, 10 AS v",
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "validate",
+            "-c",
+            str(project / "dataset.yml"),
+            "-y",
+            "2022",
+            "--layer",
+            "mart",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["status"] == "passed"
+    mart = payload["results"]["2022"]["mart"]
+    assert mart["passed"] is True
+    assert mart["errors"] == []
+    assert mart["summary"]["tables"] == ["mart_flat"]
+    assert mart["summary"]["row_counts"]["mart_flat"] == 1

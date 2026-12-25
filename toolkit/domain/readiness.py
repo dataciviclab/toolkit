@@ -192,6 +192,7 @@ def _effective_layer_state(
     metadata: dict[str, Any] | None,
     current_operational_hash: str | None,
     upstream_problem: str | None = None,
+    config_problem: str | None = None,
 ) -> tuple[str, str | None]:
     """Stato effettivo = esito esecuzione ∩ output presenti su disco.
 
@@ -214,6 +215,8 @@ def _effective_layer_state(
     if output_state == "partial":
         return "partial", "output atteso parziale"
 
+    if config_problem:
+        return "stale", config_problem
     meta_hash = metadata.get("operational_config_hash")
     if meta_hash and current_operational_hash and meta_hash != current_operational_hash:
         return "stale", "operational_config_hash diverso dalla configurazione operativa corrente"
@@ -331,6 +334,125 @@ def _config_freshness(
     return {"status": "verified", "reason": None}
 
 
+def _mart_expected_layouts(mart_cfg: Any) -> tuple[bool, bool]:
+    """Restituisce ``(annuale, flat)`` in base alle tabelle MART dichiarate."""
+    has_per_year = False
+    has_flat = False
+    for table in getattr(mart_cfg, "tables", None) or []:
+        if isinstance(table, dict):
+            name = table.get("name")
+            years = table.get("years")
+        else:
+            name = getattr(table, "name", None)
+            years = getattr(table, "years", None)
+        if not name:
+            continue
+        if years:
+            has_flat = True
+        else:
+            has_per_year = True
+    return has_per_year, has_flat
+
+
+def _combine_config_freshness(
+    items: list[tuple[str, dict[str, Any], str | None]],
+) -> tuple[dict[str, Any], str | None]:
+    """Combina la freshness di configurazione delle famiglie MART presenti."""
+    if not items:
+        return {"status": "not_applicable", "reason": None}, None
+    evaluated: list[tuple[str, dict[str, Any]]] = [
+        (label, _config_freshness(metadata, current_hash, applicable=True))
+        for label, metadata, current_hash in items
+    ]
+    multi = len(evaluated) > 1
+
+    def _label(label: str, reason: Any) -> str | None:
+        if reason is None:
+            return None
+        return f"{label}: {reason}" if multi else str(reason)
+
+    statuses = [str(fr.get("status") or "") for _label_name, fr in evaluated]
+    if "mismatch" in statuses:
+        status = "mismatch"
+    elif "not_available" in statuses:
+        status = "not_available"
+    elif "legacy_unverified" in statuses:
+        status = "legacy_unverified"
+    else:
+        status = "verified"
+
+    reasons: list[str] = []
+    mismatch_reasons: list[str] = []
+    for label, fr in evaluated:
+        if fr.get("status") == "verified":
+            continue
+        reason = _label(label, fr.get("reason"))
+        if reason:
+            reasons.append(reason)
+            if fr.get("status") == "mismatch":
+                mismatch_reasons.append(reason)
+    if status == "verified":
+        return {"status": "verified", "reason": None}, None
+    problem = "; ".join(mismatch_reasons) if mismatch_reasons else None
+    return {"status": status, "reason": "; ".join(reasons) or None}, problem
+
+
+def _combine_mart_upstream_checks(
+    items: list[tuple[str, dict[str, Any], dict[str, Path]]],
+) -> tuple[dict[str, Any], str | None]:
+    """Combina i check degli input upstream delle famiglie MART presenti."""
+    if not items:
+        return (
+            {"status": "not_applicable", "reason": None, "checked": 0, "unchecked": 0},
+            None,
+        )
+    evaluated: list[tuple[str, dict[str, Any]]] = [
+        (label, _input_hash_check(metadata, files_by_name))
+        for label, metadata, files_by_name in items
+    ]
+    multi = len(evaluated) > 1
+
+    def _label(label: str, reason: Any) -> str | None:
+        if reason is None:
+            return None
+        return f"{label}: {reason}" if multi else str(reason)
+
+    checked = sum(int(fr.get("checked") or 0) for _label_name, fr in evaluated)
+    unchecked = sum(int(fr.get("unchecked") or 0) for _label_name, fr in evaluated)
+    statuses = [str(fr.get("status") or "") for _label_name, fr in evaluated]
+    if "mismatch" in statuses:
+        status = "mismatch"
+    elif checked == 0:
+        status = "not_verified"
+    elif unchecked > 0 or any(item != "verified" for item in statuses):
+        status = "partial"
+    else:
+        status = "verified"
+
+    reasons: list[str] = []
+    mismatch_reasons: list[str] = []
+    for label, fr in evaluated:
+        if fr.get("status") == "verified":
+            continue
+        reason = _label(label, fr.get("reason"))
+        if reason:
+            reasons.append(reason)
+            if fr.get("status") == "mismatch":
+                mismatch_reasons.append(reason)
+    if status == "verified":
+        return {"status": "verified", "reason": None, "checked": checked, "unchecked": 0}, None
+    problem = "; ".join(mismatch_reasons) if mismatch_reasons else None
+    return (
+        {
+            "status": status,
+            "reason": "; ".join(reasons) or None,
+            "checked": checked,
+            "unchecked": unchecked,
+        },
+        problem,
+    )
+
+
 def _raw_output_state(
     raw_dir: Path,
     primary_output_path: str | None,
@@ -434,12 +556,19 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     flat_mart_metadata = (
         read_json_or_none(layer_dataset_dir(cfg.root, "mart", cfg.dataset) / METADATA) or {}
     )
-    mart_metadata = per_year_mart_metadata or flat_mart_metadata
-    mart_operational_hash = (
-        mart_operational_hash_year
-        if per_year_mart_metadata or not flat_mart_metadata
-        else mart_operational_hash_flat
-    )
+    per_year_mart_expected, flat_mart_expected = _mart_expected_layouts(cfg.mart)
+    mart_families: list[tuple[str, dict[str, Any], str | None]] = []
+    if mart_applicable:
+        if per_year_mart_expected or (not per_year_mart_expected and not flat_mart_expected):
+            mart_families.append(("per_year", per_year_mart_metadata, mart_operational_hash_year))
+        if flat_mart_expected:
+            mart_families.append(("flat", flat_mart_metadata, mart_operational_hash_flat))
+    if per_year_mart_expected:
+        mart_metadata = per_year_mart_metadata
+    elif flat_mart_expected:
+        mart_metadata = flat_mart_metadata
+    else:
+        mart_metadata = per_year_mart_metadata or flat_mart_metadata
 
     warnings: list[str] = []
     if raw_applicable and primary_output_file and not _exists(primary_output_path):
@@ -550,18 +679,13 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             "unchecked": 0,
         }
     else:
-        mart_upstream_check = _input_hash_check(
-            mart_metadata,
-            _clean_files_by_name(Path(cfg.root), cfg.dataset) if clean_applicable else {},
+        clean_files = _clean_files_by_name(Path(cfg.root), cfg.dataset) if clean_applicable else {}
+        mart_upstream_check, mart_upstream_problem = _combine_mart_upstream_checks(
+            [(label, metadata, clean_files) for label, metadata, _hash in mart_families]
         )
-        if mart_upstream_check.get("status") == "mismatch":
-            reason = mart_upstream_check.get("reason")
-            if isinstance(reason, str):
-                mart_upstream_problem = reason
+    mart_config_freshness, mart_config_problem = _combine_config_freshness(mart_families)
     mart_freshness = {
-        "config": _config_freshness(
-            mart_metadata, mart_operational_hash, applicable=mart_applicable
-        ),
+        "config": mart_config_freshness,
         "upstream": mart_upstream_check,
     }
     mart_state, mart_state_reason = _effective_layer_state(
@@ -569,8 +693,9 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
         output_state=mart_output_state,
         execution=layer_run_statuses.get("mart"),
         metadata=mart_metadata,
-        current_operational_hash=mart_operational_hash,
+        current_operational_hash=None,
         upstream_problem=mart_upstream_problem,
+        config_problem=mart_config_problem,
     )
 
     return {

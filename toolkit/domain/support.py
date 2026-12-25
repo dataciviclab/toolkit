@@ -558,7 +558,7 @@ def resolve_and_run_support(
                                 publication="NOT_PUBLISHED",
                                 error=str(exc),
                             )
-                        support_pipeline.finish(status="FAILED", error=str(exc))
+                        finalize_pipeline_on_error(support_pipeline, exc)
                         logger.error("Support run failed: %s year=%s — %s", entry.name, sy, exc)
                         return "failed"
 

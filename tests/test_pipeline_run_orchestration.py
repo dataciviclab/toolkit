@@ -417,3 +417,32 @@ def test_interrupt_su_support_finalizza_entrambi_i_padri(tmp_path: Path, monkeyp
         assert records[0]["status"] == "ABORTED"
         assert records[0]["failure_kind"] is None
         assert "KeyboardInterrupt" in records[0]["error"]
+
+
+def test_errore_finalizzazione_non_maschera_eccezione_originale(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import toolkit.core.pipeline_run as pr
+
+    class Boom(Exception):
+        pass
+
+    config_path, root = _write_dataset(tmp_path)
+    original = Boom("original")
+    monkeypatch.setattr(
+        "toolkit.domain.preflight.run_config_check",
+        lambda *a, **k: (_ for _ in ()).throw(original),
+    )
+    real_write = pr.write_run_record
+
+    def flaky_write(run_dir, run_id, payload):
+        if payload.get("status") != "RUNNING":
+            raise OSError("disk full")
+        return real_write(run_dir, run_id, payload)
+
+    monkeypatch.setattr(pr, "write_run_record", flaky_write)
+    with pytest.raises(Boom) as caught:
+        _run_pipeline(str(config_path), dry_run=False)
+    assert caught.value is original
+    records = list_pipeline_runs(root, "demo")
+    assert records[0]["status"] == "RUNNING"

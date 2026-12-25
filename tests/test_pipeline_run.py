@@ -333,3 +333,86 @@ def test_finish_non_puo_degradare_a_success(tmp_path: Path) -> None:
     data = ctx.finish(status="SUCCESS")
     assert data["status"] == "FAILED"
     assert data["failure_kind"] == "blocking"
+
+
+def test_finish_idempotente_non_modifica_record_concluso(tmp_path: Path) -> None:
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    first = ctx.finish(status="FAILED", error="primo")
+    before = ctx.path.read_text(encoding="utf-8")
+    second = ctx.finish(status="SUCCESS")
+    assert second["status"] == "FAILED"
+    assert second["failure_kind"] == "blocking"
+    assert second["finished_at"] == first["finished_at"]
+    assert second["error"] == "primo"
+    assert ctx.path.read_text(encoding="utf-8") == before
+
+
+def test_finish_con_save_fallito_resta_running_e_ritentabile(tmp_path: Path, monkeypatch) -> None:
+    import toolkit.core.pipeline_run as pr
+
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    real_write = pr.write_run_record
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pr, "write_run_record", fail_write)
+    with pytest.raises(OSError, match="disk full"):
+        ctx.finish(status="FAILED", error="x")
+    assert ctx.status == "RUNNING"
+    assert ctx.finished_at is None
+    assert ctx.error is None
+    disk = read_pipeline_run(tmp_path, "demo", ctx.pipeline_run_id)
+    assert disk["status"] == "RUNNING"
+
+    monkeypatch.setattr(pr, "write_run_record", real_write)
+    data = ctx.finish(status="FAILED", error="x")
+    assert data["status"] == "FAILED"
+    assert read_pipeline_run(tmp_path, "demo", ctx.pipeline_run_id)["status"] == "FAILED"
+
+
+def test_finalize_pipeline_on_error_noop_su_record_concluso(tmp_path: Path) -> None:
+    from toolkit.core.pipeline_run import finalize_pipeline_on_error
+
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    ctx.finish(status="SUCCESS")
+    before = ctx.path.read_text(encoding="utf-8")
+    finalize_pipeline_on_error(ctx, RuntimeError("tardi"))
+    assert ctx.path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    ("legacy_status", "expected_failure_kind"),
+    [("FAILED", "blocking"), ("SUCCESS_WITH_WARNINGS", "non_blocking"), ("SUCCESS", None)],
+)
+def test_reader_compatibile_con_record_legacy_senza_failure_kind(
+    tmp_path: Path, legacy_status: str, expected_failure_kind: str | None
+) -> None:
+    from toolkit.core.pipeline_run import get_pipeline_run_dir
+    from toolkit.core.run_records import write_run_record
+
+    pipeline_dir = get_pipeline_run_dir(tmp_path, "demo")
+    legacy = {
+        "record_type": "pipeline_run",
+        "record_schema_version": 1,
+        "pipeline_run_id": "legacy1",
+        "dataset": "demo",
+        "toolkit_version": "1.53.0",
+        "started_at": "2026-01-01T00:00:00+00:00",
+        "finished_at": "2026-01-01T00:00:01+00:00",
+        "duration_seconds": 1.0,
+        "status": legacy_status,
+        "error": None,
+        "smoke": False,
+        "steps": ["all"],
+        "children": [],
+        "stages": [],
+        "validations": {},
+    }
+    write_run_record(pipeline_dir, "legacy1", legacy)
+
+    record = read_pipeline_run(tmp_path, "demo", "legacy1")
+    assert record["failure_kind"] == expected_failure_kind
+    assert validate_pipeline_run_record(record) == []
+    listed = list_pipeline_runs(tmp_path, "demo")
+    assert listed[0]["failure_kind"] == expected_failure_kind

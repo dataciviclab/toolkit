@@ -18,6 +18,7 @@ from toolkit.core.logging import bind_logger, get_logger
 from toolkit.core.paths import RAW_PROFILE, layer_dataset_dir, layer_year_dir
 from toolkit.core.pipeline_run import (
     PipelineRunContext,
+    finalize_pipeline_on_error,
     record_year_run_in_pipeline,
 )
 from toolkit.core.run_context import RunContext
@@ -337,7 +338,7 @@ def run_year(
     sample_mode = sample_rows is not None or sample_bytes is not None
 
     validations: dict[str, dict[str, Any]] = {}
-    _run_error: Exception | None = None
+    _run_error: BaseException | None = None
     source_id = cfg.source_id
 
     validators = {
@@ -466,9 +467,18 @@ def run_year(
             run_has_validation_warnings = run_has_validation_warnings or result["has_warnings"]
         elif "mart" in layers_to_run and cfg.has_multi_year_mart:
             skip_mart_validation(cfg, year, context, validations)
-    except Exception as exc:
+    except BaseException as exc:
         _run_error = exc
         validations.update(context.validations)
+        message = str(exc).strip() or type(exc).__name__
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            context.abort_run(message)
+        elif context.status == "RUNNING":
+            context.fail_run(message)
+        try:
+            exc.context = context  # type: ignore[attr-defined]
+        except Exception:
+            pass
 
     context.complete_run(success_with_warnings=run_has_validation_warnings)
     if _run_error is not None:
@@ -655,7 +665,20 @@ def execute_step_with_pipeline(
             pipeline.mark_dry_run()
         else:
             pipeline.finish()
-    except Exception as exc:
-        if pipeline.status == "RUNNING":
-            pipeline.finish(status="FAILED", error=str(exc))
+    except BaseException as exc:
+        failed_ctx = getattr(exc, "context", None)
+        if failed_ctx is not None and pipeline.status == "RUNNING":
+            failed_year = getattr(failed_ctx, "year", None)
+            if isinstance(failed_year, int):
+                try:
+                    record_year_run_in_pipeline(
+                        pipeline,
+                        root=cfg.root,
+                        year=failed_year,
+                        run_context=failed_ctx,
+                        dry_run=dry_run,
+                    )
+                except Exception:
+                    pass
+        finalize_pipeline_on_error(pipeline, exc)
         raise

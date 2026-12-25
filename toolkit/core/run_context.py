@@ -222,13 +222,19 @@ class RunContext:
 
     def complete_run(self, *, success_with_warnings: bool = False) -> None:
         self.finished_at = _now_iso()
-        if self.status != "FAILED":
+        if self.status == "RUNNING":
             self.status = "SUCCESS_WITH_WARNINGS" if success_with_warnings else "SUCCESS"
         self.save()
 
     def fail_run(self, error_msg: str) -> None:
         self.finished_at = _now_iso()
         self.status = "FAILED"
+        self.error = error_msg
+        self.save()
+
+    def abort_run(self, error_msg: str) -> None:
+        self.finished_at = _now_iso()
+        self.status = "ABORTED"
         self.error = error_msg
         self.save()
 

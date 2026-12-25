@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -286,3 +287,133 @@ def test_support_dataset_gets_own_pipeline_run(tmp_path: Path) -> None:
     assert support_record["status"] == "SUCCESS"
     assert [c["year"] for c in support_record["children"]] == [2024]
     assert {s["name"] for s in support_record["stages"]} == {"raw", "clean", "mart"}
+
+
+def test_eccezione_inattesa_finalizza_padre_failed(tmp_path: Path, monkeypatch) -> None:
+    config_path, root = _write_dataset(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom config check")
+
+    monkeypatch.setattr("toolkit.domain.preflight.run_config_check", _boom)
+    with pytest.raises(RuntimeError, match="boom config check"):
+        _run_pipeline(str(config_path), dry_run=False)
+
+    record = list_pipeline_runs(root, "demo")[0]
+    assert validate_pipeline_run_record(record) == []
+    assert record["status"] == "FAILED"
+    assert record["failure_kind"] == "blocking"
+    assert "boom config check" in record["error"]
+    assert record["finished_at"] is not None
+
+
+def test_eccezione_dopo_i_layer_finalizza_padre_failed(tmp_path: Path, monkeypatch) -> None:
+    config_path, root = _write_dataset(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom readiness")
+
+    monkeypatch.setattr("toolkit.domain.readiness.review_readiness", _boom)
+    with pytest.raises(RuntimeError, match="boom readiness"):
+        _run_pipeline(str(config_path), dry_run=False)
+
+    record = list_pipeline_runs(root, "demo")[0]
+    assert validate_pipeline_run_record(record) == []
+    assert record["status"] == "FAILED"
+    assert record["failure_kind"] == "blocking"
+    assert "boom readiness" in record["error"]
+    assert len(record["children"]) == 1
+
+
+def test_keyboard_interrupt_finalizza_padre_aborted(tmp_path: Path, monkeypatch) -> None:
+    config_path, root = _write_dataset(tmp_path)
+
+    def _interrupt(*args, **kwargs):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(cmd_run, "run_year", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _run_pipeline(str(config_path), dry_run=False)
+
+    record = list_pipeline_runs(root, "demo")[0]
+    assert validate_pipeline_run_record(record) == []
+    assert record["status"] == "ABORTED"
+    assert record["failure_kind"] is None
+    assert record["error"] == "KeyboardInterrupt"
+    assert record["finished_at"] is not None
+
+
+def test_keyboard_interrupt_nel_layer_aborta_child_e_padre(tmp_path: Path, monkeypatch) -> None:
+    config_path, root = _write_dataset(tmp_path)
+
+    def _interrupt(*args, **kwargs):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(cmd_run, "run_raw", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _run_pipeline(str(config_path), dry_run=False)
+
+    record = list_pipeline_runs(root, "demo")[0]
+    assert validate_pipeline_run_record(record) == []
+    assert record["status"] == "ABORTED"
+    assert record["children"][0]["status"] == "ABORTED"
+    year_record = json.loads((root / record["children"][0]["path"]).read_text())
+    assert year_record["status"] == "ABORTED"
+
+
+def test_batch_finalizza_padre_su_eccezione(tmp_path: Path, monkeypatch) -> None:
+    import typer
+
+    from toolkit.cli.cmd_run import _run_batch
+
+    config_path, root = _write_dataset(tmp_path)
+    batch_file = tmp_path / "configs.txt"
+    batch_file.write_text(str(config_path) + "\n", encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom batch")
+
+    monkeypatch.setattr("toolkit.domain.preflight.run_config_check", _boom)
+    with pytest.raises(typer.Exit):
+        _run_batch(str(batch_file))
+
+    record = list_pipeline_runs(root, "demo")[0]
+    assert validate_pipeline_run_record(record) == []
+    assert record["status"] == "FAILED"
+    assert record["failure_kind"] == "blocking"
+    assert "boom batch" in record["error"]
+
+
+def test_interrupt_su_support_finalizza_entrambi_i_padri(tmp_path: Path, monkeypatch) -> None:
+    candidate_dir = tmp_path / "candidate"
+    support_dir = tmp_path / "support_ds"
+    candidate_config, candidate_root = _write_dataset(candidate_dir, name="candidate")
+    support_config, support_root = _write_dataset(support_dir, name="support_ds")
+    config = yaml.safe_load(candidate_config.read_text(encoding="utf-8"))
+    config["support"] = [
+        {
+            "name": "sup",
+            "type": "dataset",
+            "config": str(support_config),
+            "years": [2024],
+        }
+    ]
+    candidate_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+
+    def _interrupt(*args, **kwargs):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(cmd_run, "run_year", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _run_pipeline(str(candidate_config), dry_run=False)
+
+    for root, dataset in (
+        (candidate_root, "candidate"),
+        (support_root, "support_ds"),
+    ):
+        records = list_pipeline_runs(root, dataset)
+        assert len(records) == 1
+        assert validate_pipeline_run_record(records[0]) == []
+        assert records[0]["status"] == "ABORTED"
+        assert records[0]["failure_kind"] is None
+        assert "KeyboardInterrupt" in records[0]["error"]

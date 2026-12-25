@@ -24,6 +24,7 @@ PIPELINE_RUN_REQUIRED_FIELDS = frozenset(
         "finished_at",
         "duration_seconds",
         "status",
+        "failure_kind",
         "error",
         "smoke",
         "steps",
@@ -35,11 +36,14 @@ PIPELINE_RUN_REQUIRED_FIELDS = frozenset(
 PIPELINE_RUN_STATUSES = frozenset(
     {"RUNNING", "SUCCESS", "SUCCESS_WITH_WARNINGS", "DRY_RUN", "FAILED", "ABORTED"}
 )
+FAILURE_KINDS = frozenset({"blocking", "non_blocking"})
 STAGE_EXECUTION_STATES = frozenset({"SUCCESS", "FAILED", "SKIPPED", "NOT_RUN"})
 STAGE_VALIDATION_STATES = frozenset({"PASSED", "FAILED", "NOT_RUN"})
 STAGE_PUBLICATION_STATES = frozenset({"PUBLISHED", "NOT_PUBLISHED"})
 CHILD_RUN_REQUIRED_FIELDS = frozenset({"kind", "year", "run_id", "path", "status"})
-STAGE_REQUIRED_FIELDS = frozenset({"name", "execution", "validation", "publication"})
+STAGE_REQUIRED_FIELDS = frozenset(
+    {"name", "execution", "validation", "publication", "failure_kind"}
+)
 
 CONFIG_REPORT_REQUIRED_FIELDS = frozenset({"ok", "errors", "warnings", "slug", "schema_version"})
 ISSUE_REQUIRED_FIELDS = frozenset({"code", "message", "field"})
@@ -74,6 +78,15 @@ def validate_pipeline_run_record(record: Mapping[str, Any]) -> list[str]:
     status = record.get("status")
     if status not in PIPELINE_RUN_STATUSES:
         errors.append(f"status non valido: {status!r}")
+    failure_kind = record.get("failure_kind")
+    if failure_kind is not None and failure_kind not in FAILURE_KINDS:
+        errors.append(f"failure_kind non valido: {failure_kind!r}")
+    if status == "FAILED" and failure_kind != "blocking":
+        errors.append("status FAILED richiede failure_kind='blocking'")
+    if status == "SUCCESS_WITH_WARNINGS" and failure_kind != "non_blocking":
+        errors.append("SUCCESS_WITH_WARNINGS richiede failure_kind='non_blocking'")
+    if status in {"SUCCESS", "DRY_RUN", "ABORTED", "RUNNING"} and failure_kind is not None:
+        errors.append(f"status {status} richiede failure_kind=null")
     if status == "RUNNING" and record.get("finished_at") is not None:
         errors.append("finished_at deve essere null con status RUNNING")
     if status != "RUNNING" and not _non_empty_str(record.get("finished_at")):
@@ -128,6 +141,9 @@ def validate_pipeline_run_record(record: Mapping[str, Any]) -> list[str]:
             ):
                 if stage.get(key) not in allowed:
                     errors.append(f"stages[{index}].{key} non valido: {stage.get(key)!r}")
+            stage_failure_kind = stage.get("failure_kind")
+            if stage_failure_kind is not None and stage_failure_kind not in FAILURE_KINDS:
+                errors.append(f"stages[{index}].failure_kind non valido: {stage_failure_kind!r}")
 
     return errors
 

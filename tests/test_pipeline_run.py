@@ -223,3 +223,113 @@ def test_orfano_pipeline_chiuso_aborted(tmp_path: Path) -> None:
     payload = json.loads(orphan.read_text(encoding="utf-8"))
     assert payload["status"] == "ABORTED"
     assert payload["finished_at"]
+
+
+@pytest.mark.parametrize(
+    ("stage_kwargs", "expected", "expected_failure_kind"),
+    [
+        (
+            {
+                "execution": "SUCCESS",
+                "validation": "PASSED",
+                "publication": "PUBLISHED",
+            },
+            "SUCCESS",
+            None,
+        ),
+        (
+            {
+                "execution": "SUCCESS",
+                "validation": "FAILED",
+                "publication": "NOT_PUBLISHED",
+            },
+            "FAILED",
+            "blocking",
+        ),
+        (
+            {
+                "execution": "SUCCESS",
+                "validation": "PASSED",
+                "publication": "NOT_PUBLISHED",
+            },
+            "FAILED",
+            "blocking",
+        ),
+        (
+            {
+                "execution": "FAILED",
+                "validation": "NOT_RUN",
+                "publication": "NOT_PUBLISHED",
+            },
+            "FAILED",
+            "blocking",
+        ),
+        (
+            {
+                "execution": "SUCCESS",
+                "validation": "PASSED",
+                "publication": "PUBLISHED",
+                "failure_kind": "non_blocking",
+                "error": "warning non bloccante",
+            },
+            "SUCCESS_WITH_WARNINGS",
+            "non_blocking",
+        ),
+    ],
+)
+def test_aggregazione_stage_esplicita(
+    tmp_path: Path, stage_kwargs: dict, expected: str, expected_failure_kind: str | None
+) -> None:
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    ctx.record_stage("stage_x", **stage_kwargs)
+    data = ctx.finish()
+    assert data["status"] == expected
+    assert data["failure_kind"] == expected_failure_kind
+    stage = data["stages"][0]
+    assert stage["failure_kind"] == expected_failure_kind
+    assert validate_pipeline_run_record(data) == []
+
+
+def test_non_blocking_incoerente_con_stage_fallito(tmp_path: Path) -> None:
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    with pytest.raises(ValueError, match="failure_kind non_blocking incoerente"):
+        ctx.record_stage(
+            "x",
+            execution="SUCCESS",
+            validation="PASSED",
+            publication="NOT_PUBLISHED",
+            failure_kind="non_blocking",
+        )
+
+
+def test_precedenza_failed_aborted_warning_success(tmp_path: Path) -> None:
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    ctx.add_child(year=2024, run_id="a", status="ABORTED")
+    ctx.add_child(year=2025, run_id="b", status="FAILED")
+    assert ctx.finish()["status"] == "FAILED"
+
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    ctx.add_child(year=2024, run_id="a", status="ABORTED")
+    ctx.add_child(year=2025, run_id="b", status="SUCCESS_WITH_WARNINGS")
+    data = ctx.finish()
+    assert data["status"] == "ABORTED"
+    assert data["failure_kind"] is None
+
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    ctx.add_child(year=2024, run_id="a", status="SUCCESS_WITH_WARNINGS")
+    data = ctx.finish()
+    assert data["status"] == "SUCCESS_WITH_WARNINGS"
+    assert data["failure_kind"] == "non_blocking"
+
+
+def test_finish_non_puo_degradare_a_success(tmp_path: Path) -> None:
+    ctx = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    ctx.record_stage(
+        "clean",
+        execution="SUCCESS",
+        validation="PASSED",
+        publication="NOT_PUBLISHED",
+    )
+    data = ctx.finish(status="SUCCESS")
+    assert data["status"] == "FAILED"
+    assert data["failure_kind"] == "blocking"

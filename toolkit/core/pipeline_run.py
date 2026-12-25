@@ -33,6 +33,13 @@ PIPELINE_RUN_STATUSES = frozenset(
 STAGE_EXECUTION_STATES = frozenset({"SUCCESS", "FAILED", "SKIPPED", "NOT_RUN"})
 STAGE_VALIDATION_STATES = frozenset({"PASSED", "FAILED", "NOT_RUN"})
 STAGE_PUBLICATION_STATES = frozenset({"PUBLISHED", "NOT_PUBLISHED"})
+FAILURE_KINDS = frozenset({"blocking", "non_blocking"})
+_STATUS_RANK = {
+    "SUCCESS": 0,
+    "SUCCESS_WITH_WARNINGS": 1,
+    "ABORTED": 2,
+    "FAILED": 3,
+}
 
 
 def get_pipeline_run_dir(root: str | Path, dataset: str) -> Path:
@@ -107,6 +114,7 @@ class PipelineRunContext:
             f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
         )
         self.status = "RUNNING"
+        self.failure_kind: str | None = None
         self.started_at = _now_iso()
         self.finished_at: str | None = None
         self.error: str | None = None
@@ -132,6 +140,7 @@ class PipelineRunContext:
             "finished_at": self.finished_at,
             "duration_seconds": _duration_seconds(self.started_at, self.finished_at),
             "status": self.status,
+            "failure_kind": self.failure_kind,
             "error": self.error,
             "smoke": self.smoke,
             "steps": list(self.steps),
@@ -184,6 +193,7 @@ class PipelineRunContext:
         execution: str = "SUCCESS",
         validation: str = "NOT_RUN",
         publication: str = "NOT_PUBLISHED",
+        failure_kind: str | None = None,
         error: str | None = None,
         validation_summary: Mapping[str, Any] | None = None,
     ) -> None:
@@ -198,11 +208,27 @@ class PipelineRunContext:
             raise ValueError(f"validation non valido: {validation!r}")
         if publication not in STAGE_PUBLICATION_STATES:
             raise ValueError(f"publication non valido: {publication!r}")
+        if failure_kind is not None and failure_kind not in FAILURE_KINDS:
+            raise ValueError(f"failure_kind non valido: {failure_kind!r}")
+
+        state_blocking = (
+            execution == "FAILED"
+            or validation == "FAILED"
+            or (execution == "SUCCESS" and publication == "NOT_PUBLISHED")
+        )
+        if state_blocking and failure_kind == "non_blocking":
+            raise ValueError(
+                "failure_kind non_blocking incoerente con stage fallito "
+                f"(execution={execution}, validation={validation}, publication={publication})"
+            )
+        effective_failure_kind = "blocking" if state_blocking else failure_kind
+
         entry: dict[str, Any] = {
             "name": str(name),
             "execution": execution,
             "validation": validation,
             "publication": publication,
+            "failure_kind": effective_failure_kind,
         }
         if year is not None:
             entry["year"] = year
@@ -222,19 +248,25 @@ class PipelineRunContext:
         self.validations[str(name)] = dict(summary)
         self.save()
 
+    @staticmethod
+    def _stage_has_blocking_failure(stage: Mapping[str, Any]) -> bool:
+        if stage.get("failure_kind") == "blocking":
+            return True
+        if stage.get("execution") == "FAILED" or stage.get("validation") == "FAILED":
+            return True
+        return stage.get("execution") == "SUCCESS" and stage.get("publication") == "NOT_PUBLISHED"
+
     def _aggregate_status(self) -> str:
-        if self.error:
+        # Precedenza esplicita: FAILED > ABORTED > SUCCESS_WITH_WARNINGS > SUCCESS.
+        child_failed = any(child.get("status") == "FAILED" for child in self.children)
+        stage_failed = any(self._stage_has_blocking_failure(stage) for stage in self.stages)
+        if child_failed or stage_failed:
             return "FAILED"
         if any(child.get("status") == "ABORTED" for child in self.children):
             return "ABORTED"
-        child_failed = any(child.get("status") == "FAILED" for child in self.children)
-        stage_failed = any(
-            stage.get("execution") == "FAILED" or stage.get("validation") == "FAILED"
-            for stage in self.stages
-        )
-        if child_failed or stage_failed:
-            return "FAILED"
-        if any(child.get("status") == "SUCCESS_WITH_WARNINGS" for child in self.children):
+        if any(child.get("status") == "SUCCESS_WITH_WARNINGS" for child in self.children) or any(
+            stage.get("failure_kind") == "non_blocking" for stage in self.stages
+        ):
             return "SUCCESS_WITH_WARNINGS"
         return "SUCCESS"
 
@@ -242,10 +274,29 @@ class PipelineRunContext:
         """Chiude il PipelineRun (status esplicito o aggregato dai figli/stage)."""
         if error is not None:
             self.error = error
-        final_status = status or self._aggregate_status()
-        if final_status == "RUNNING" or final_status not in PIPELINE_RUN_STATUSES:
-            raise ValueError(f"status finale non valido: {final_status!r}")
+        if status is not None and (status == "RUNNING" or status not in PIPELINE_RUN_STATUSES):
+            raise ValueError(f"status finale non valido: {status!r}")
+
+        computed = self._aggregate_status()
+        if status == "DRY_RUN":
+            final_status = "DRY_RUN"
+        elif status is None:
+            final_status = computed
+            if error is not None:
+                final_status = "FAILED"
+        else:
+            if _STATUS_RANK[status] >= _STATUS_RANK[computed]:
+                final_status = status
+            else:
+                final_status = computed
+
         self.status = final_status
+        if final_status == "FAILED":
+            self.failure_kind = "blocking"
+        elif final_status == "SUCCESS_WITH_WARNINGS":
+            self.failure_kind = "non_blocking"
+        else:
+            self.failure_kind = None
         self.finished_at = _now_iso()
         self.save()
         return self.to_dict()
@@ -255,6 +306,17 @@ class PipelineRunContext:
 
     def mark_dry_run(self) -> None:
         self.finish(status="DRY_RUN")
+
+
+def finalize_pipeline_on_error(pipeline: PipelineRunContext, exc: BaseException) -> None:
+    """Finalizza un padre ancora RUNNING dopo un'eccezione/interruzione."""
+    if pipeline.status != "RUNNING":
+        return
+    message = str(exc).strip() or type(exc).__name__
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        pipeline.finish(status="ABORTED", error=message)
+    else:
+        pipeline.finish(status="FAILED", error=message)
 
 
 def record_year_run_in_pipeline(

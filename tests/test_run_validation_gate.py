@@ -89,7 +89,7 @@ def test_run_stops_after_failed_validation_when_fail_on_error_true(
     assert record["validations"]["clean"]["passed"] is False
 
 
-def test_run_continues_after_failed_validation_when_fail_on_error_false(
+def test_run_skips_mart_after_clean_validation_failure_when_fail_on_error_false(
     tmp_path: Path, monkeypatch
 ) -> None:
     config_path = tmp_path / "dataset.yml"
@@ -108,7 +108,7 @@ def test_run_continues_after_failed_validation_when_fail_on_error_false(
 
     cmd_run.run(step="all", config=str(config_path))
 
-    assert calls["mart"] == 1
+    assert calls["mart"] == 0
 
     record = _read_run_record(tmp_path / "out")
     assert record["status"] == "SUCCESS_WITH_WARNINGS"

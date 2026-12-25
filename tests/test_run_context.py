@@ -213,8 +213,8 @@ def test_write_run_record_retries_on_permission_error(tmp_path: Path, monkeypatc
     assert stored["run_id"] == "retry_case"
 
 
-def test_run_orfano_chiuso_come_aborted(tmp_path):
-    """Un record RUNNING rimasto da un processo morto non deve restare appeso."""
+def test_run_running_vecchio_non_viene_chiuso_automaticamente(tmp_path):
+    """Un record RUNNING vecchio non viene chiuso senza evidenza sufficiente."""
     import json
     from datetime import datetime, timedelta, timezone
 
@@ -228,12 +228,14 @@ def test_run_orfano_chiuso_come_aborted(tmp_path):
         json.dumps({"status": "RUNNING", "started_at": started, "dataset": "ds", "year": 2026}),
         encoding="utf-8",
     )
+    before = orfano.read_bytes()
 
     RunContext("ds", 2026, root=str(tmp_path))
 
+    assert orfano.read_bytes() == before
     payload = json.loads(orfano.read_text(encoding="utf-8"))
-    assert payload["status"] == "ABORTED"
-    assert payload["finished_at"]
+    assert payload["status"] == "RUNNING"
+    assert payload.get("finished_at") is None
 
 
 def test_read_by_year_override():

@@ -539,24 +539,32 @@ def resolve_and_run_support(
                             sample_rows=sample_rows,
                             sample_bytes=sample_bytes,
                             smoke=smoke,
+                            pipeline_run_id=support_pipeline.pipeline_run_id,
                         )
                     except Exception as exc:
                         failed_ctx = getattr(exc, "context", None)
-                        if failed_ctx is not None:
-                            record_year_run_in_pipeline(
-                                support_pipeline,
-                                root=support_cfg.root,
-                                year=sy,
-                                run_context=failed_ctx,
-                            )
-                        else:
-                            support_pipeline.record_stage(
-                                "year_run",
-                                year=sy,
-                                execution="FAILED",
-                                validation="NOT_RUN",
-                                publication="NOT_PUBLISHED",
-                                error=str(exc),
+                        try:
+                            if failed_ctx is not None:
+                                record_year_run_in_pipeline(
+                                    support_pipeline,
+                                    root=support_cfg.root,
+                                    year=sy,
+                                    run_context=failed_ctx,
+                                )
+                            else:
+                                support_pipeline.record_stage(
+                                    "year_run",
+                                    year=sy,
+                                    execution="FAILED",
+                                    validation="NOT_RUN",
+                                    publication="NOT_PUBLISHED",
+                                    error=str(exc),
+                                )
+                        except Exception as persist_exc:
+                            logger.warning(
+                                "Persistenza esito support fallita (%s): %s",
+                                sy,
+                                persist_exc,
                             )
                         finalize_pipeline_on_error(support_pipeline, exc)
                         logger.error("Support run failed: %s year=%s — %s", entry.name, sy, exc)
@@ -594,8 +602,12 @@ def resolve_and_run_support(
                                 year=year,
                                 run_context=failed_ctx,
                             )
-                        except Exception:
-                            pass
+                        except Exception as persist_exc:
+                            logger.warning(
+                                "Persistenza esito support fallita (%s): %s",
+                                year,
+                                persist_exc,
+                            )
                 finalize_pipeline_on_error(support_pipeline, exc)
                 raise
         elif stype == "external":

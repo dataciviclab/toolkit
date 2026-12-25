@@ -187,11 +187,25 @@ def execute_layer(
         if not gate_ok:
             has_warnings = True
 
-        return {"ok": True, "validations": layer_validations, "has_warnings": has_warnings}
+        return {"ok": gate_ok, "validations": layer_validations, "has_warnings": has_warnings}
     except Exception as exc:
-        context.fail_layer(layer_name, str(exc))
+        try:
+            context.fail_layer(layer_name, str(exc))
+        except Exception as persist_exc:
+            base_logger.warning(
+                "Persistenza fail_layer fallita (%s): %s",
+                layer_name,
+                persist_exc,
+            )
         if fail_on_error:
-            context.fail_run(str(exc))
+            try:
+                context.fail_run(str(exc))
+            except Exception as persist_exc:
+                base_logger.warning(
+                    "Persistenza fail_run fallita (%s): %s",
+                    layer_name,
+                    persist_exc,
+                )
             if isinstance(exc, ValidationGateError):
                 exc.context = context
                 raise
@@ -271,6 +285,7 @@ def run_year(
     sample_rows: int | None = None,
     sample_bytes: int | None = None,
     smoke: bool = False,
+    pipeline_run_id: str | None = None,
     run_raw_fn=None,
     run_clean_fn=None,
     run_mart_fn=None,
@@ -293,7 +308,13 @@ def run_year(
     planned = validate_execution_plan(cfg, step)
     layers_to_run = layers_from_start(planned, start_from_layer)
 
-    context = RunContext(cfg.dataset, year, root=cfg.root, smoke=smoke)
+    context = RunContext(
+        cfg.dataset,
+        year,
+        root=cfg.root,
+        smoke=smoke,
+        pipeline_run_id=pipeline_run_id,
+    )
     base_logger = bind_logger(
         logger,
         dataset=cfg.dataset,
@@ -313,21 +334,45 @@ def run_year(
         if dry_run:
             context.mark_dry_run()
         else:
-            if probe_fn is None:
-                raise ValueError("probe_fn richiesto per step='probe'")
-            probe_fn(cfg, year, base_logger)
+            try:
+                if probe_fn is None:
+                    raise ValueError("probe_fn richiesto per step='probe'")
+                probe_fn(cfg, year, base_logger)
+            except BaseException as exc:
+                message = str(exc).strip() or type(exc).__name__
+                try:
+                    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                        context.abort_run(message)
+                    else:
+                        context.fail_run(message)
+                except Exception as persist_exc:
+                    base_logger.warning(
+                        "Persistenza stato finale probe fallita: %s",
+                        persist_exc,
+                    )
+                try:
+                    exc.context = context  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                raise
             context.complete_run()
         return context
 
     if dry_run:
-        context.mark_dry_run()
         if print_plan_fn is not None:
             print_plan_fn(cfg, year, layers_to_run, context, fail_on_error)
         try:
             validate_sql_dry_run(cfg, year=year, layers=layers_to_run, dry_run=dry_run)
         except Exception as exc:
-            context.fail_run(str(exc))
+            try:
+                context.fail_run(str(exc))
+            except Exception as persist_exc:
+                base_logger.warning(
+                    "Persistenza stato finale dry-run fallita: %s",
+                    persist_exc,
+                )
             raise
+        context.mark_dry_run()
         if any(layer in {"clean", "mart"} for layer in layers_to_run):
             echo("sql_validation: OK")
             echo("")
@@ -471,19 +516,25 @@ def run_year(
         _run_error = exc
         validations.update(context.validations)
         message = str(exc).strip() or type(exc).__name__
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-            context.abort_run(message)
-        elif context.status == "RUNNING":
-            context.fail_run(message)
+        try:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                context.abort_run(message)
+            elif context.status == "RUNNING":
+                context.fail_run(message)
+        except Exception as persist_exc:
+            base_logger.warning(
+                "Persistenza stato finale child fallita: %s",
+                persist_exc,
+            )
         try:
             exc.context = context  # type: ignore[attr-defined]
         except Exception:
             pass
 
-    context.complete_run(success_with_warnings=run_has_validation_warnings)
-    if _run_error is not None:
-        raise _run_error from None
-    return context
+    if _run_error is None:
+        context.complete_run(success_with_warnings=run_has_validation_warnings)
+        return context
+    raise _run_error from None
 
 
 def skip_mart_validation(cfg, year: int, context, validations: dict) -> None:
@@ -560,11 +611,32 @@ def maybe_run_multi_year_mart(
             source_id=cfg.source_id,
             smoke=sampling_active,
         )
-        if not (result or {}).get("validation_passed", True):
-            errors = (result or {}).get("validation_errors") or [
-                "multi-year mart validation failed"
-            ]
-            if pipeline_ctx is not None:
+    except ValidationGateError:
+        raise
+    except Exception as exc:
+        if pipeline_ctx is not None:
+            try:
+                pipeline_ctx.record_stage(
+                    "mart_multi_year",
+                    execution="FAILED",
+                    validation="NOT_RUN",
+                    publication="NOT_PUBLISHED",
+                    error=str(exc),
+                )
+            except Exception as persist_exc:
+                logger.warning(
+                    "Persistenza stage mart_multi_year fallita: %s",
+                    persist_exc,
+                )
+        if fail_on_error:
+            raise ValidationGateError(f"Multi-year MART failed: {exc}") from exc
+        logger.warning("Multi-year MART failed (non-fatal): %s", exc)
+        return
+
+    if not (result or {}).get("validation_passed", True):
+        errors = (result or {}).get("validation_errors") or ["multi-year mart validation failed"]
+        if pipeline_ctx is not None:
+            try:
                 pipeline_ctx.record_stage(
                     "mart_multi_year",
                     execution="SUCCESS",
@@ -572,30 +644,21 @@ def maybe_run_multi_year_mart(
                     publication="NOT_PUBLISHED",
                     error="; ".join(str(e) for e in errors),
                 )
-            if fail_on_error:
-                raise ValidationGateError(f"Multi-year MART validation failed: {errors}")
-            logger.warning("Multi-year MART validation failed (non-fatal): %s", errors)
-        elif pipeline_ctx is not None:
-            pipeline_ctx.record_stage(
-                "mart_multi_year",
-                execution="SUCCESS",
-                validation="PASSED",
-                publication="PUBLISHED",
-            )
-    except ValidationGateError:
-        raise
-    except Exception as exc:
-        if pipeline_ctx is not None:
-            pipeline_ctx.record_stage(
-                "mart_multi_year",
-                execution="FAILED",
-                validation="NOT_RUN",
-                publication="NOT_PUBLISHED",
-                error=str(exc),
-            )
+            except Exception as persist_exc:
+                logger.warning(
+                    "Persistenza stage mart_multi_year fallita: %s",
+                    persist_exc,
+                )
         if fail_on_error:
-            raise ValidationGateError(f"Multi-year MART failed: {exc}")
-        logger.warning("Multi-year MART failed (non-fatal): %s", exc)
+            raise ValidationGateError(f"Multi-year MART validation failed: {errors}")
+        logger.warning("Multi-year MART validation failed (non-fatal): %s", errors)
+    elif pipeline_ctx is not None:
+        pipeline_ctx.record_stage(
+            "mart_multi_year",
+            execution="SUCCESS",
+            validation="PASSED",
+            publication="PUBLISHED",
+        )
 
 
 def execute_step_with_pipeline(
@@ -626,25 +689,33 @@ def execute_step_with_pipeline(
                     sample_rows=sample_rows,
                     sample_bytes=sample_bytes,
                     smoke=smoke,
+                    pipeline_run_id=pipeline.pipeline_run_id,
                 )
             except Exception as exc:
                 failed_ctx = getattr(exc, "context", None)
-                if failed_ctx is not None:
-                    record_year_run_in_pipeline(
-                        pipeline,
-                        root=cfg.root,
-                        year=year,
-                        run_context=failed_ctx,
-                        dry_run=dry_run,
-                    )
-                else:
-                    pipeline.record_stage(
-                        "year_run",
-                        year=year,
-                        execution="FAILED",
-                        validation="NOT_RUN",
-                        publication="NOT_PUBLISHED",
-                        error=str(exc),
+                try:
+                    if failed_ctx is not None:
+                        record_year_run_in_pipeline(
+                            pipeline,
+                            root=cfg.root,
+                            year=year,
+                            run_context=failed_ctx,
+                            dry_run=dry_run,
+                        )
+                    else:
+                        pipeline.record_stage(
+                            "year_run",
+                            year=year,
+                            execution="FAILED",
+                            validation="NOT_RUN",
+                            publication="NOT_PUBLISHED",
+                            error=str(exc),
+                        )
+                except Exception as persist_exc:
+                    logger.warning(
+                        "Persistenza esito anno fallita (%s): %s",
+                        year,
+                        persist_exc,
                     )
                 raise
             record_year_run_in_pipeline(
@@ -678,7 +749,11 @@ def execute_step_with_pipeline(
                         run_context=failed_ctx,
                         dry_run=dry_run,
                     )
-                except Exception:
-                    pass
+                except Exception as persist_exc:
+                    logger.warning(
+                        "Persistenza esito anno fallita (%s): %s",
+                        failed_year,
+                        persist_exc,
+                    )
         finalize_pipeline_on_error(pipeline, exc)
         raise

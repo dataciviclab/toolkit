@@ -117,7 +117,7 @@ def clean_parquet_path(cfg: Any, year: int) -> Path | None:
         Path se il file esiste, altrimenti None.
     """
     try:
-        payload = payload_for_year(cfg, year)
+        payload = payload_for_year(cfg, year, include_publication=False)
         output = (payload.get("paths") or {}).get("clean", {}).get("output")
     except Exception:
         return None

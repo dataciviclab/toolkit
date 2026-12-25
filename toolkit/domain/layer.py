@@ -58,7 +58,7 @@ MAX_ROWS_HARD_CAP = 500
 
 
 def _resolve_clean_path(cfg: Any, year: int) -> Path:
-    paths = _payload_for_year(cfg, year)
+    paths = _payload_for_year(cfg, year, include_publication=False)
     parquet_str = paths["paths"]["clean"].get("output")
     if not parquet_str:
         raise FileNotFoundError("Nessun output clean configurato")
@@ -68,7 +68,7 @@ def _resolve_clean_path(cfg: Any, year: int) -> Path:
 def _resolve_mart_path(
     cfg: Any, year: int, mart_index: int = 0, mart_name: str | None = None
 ) -> Path:
-    paths = _payload_for_year(cfg, year)
+    paths = _payload_for_year(cfg, year, include_publication=False)
     outputs = paths["paths"]["mart"].get("outputs") or []
     if not outputs:
         raise FileNotFoundError("Nessun output mart configurato")
@@ -87,7 +87,7 @@ def _resolve_mart_path(
 
 
 def _resolve_raw_dir(cfg: Any, year: int) -> tuple[Path, dict[str, Any]]:
-    paths = _payload_for_year(cfg, year)
+    paths = _payload_for_year(cfg, year, include_publication=False)
     raw_dir = Path(paths["paths"]["raw"]["dir"])
     return raw_dir, paths
 
@@ -197,7 +197,7 @@ def raw_profile(config_path: str, year: int | None = None) -> dict[str, Any]:
     cfg = load_config(config_path)
     if year is None:
         year = max(cfg.years) if cfg.years else 0
-    paths = _payload_for_year(cfg, year)
+    paths = _payload_for_year(cfg, year, include_publication=False)
     raw_dir = Path(paths["paths"]["raw"]["dir"])
     profile_path = raw_dir / "_profile"
     raw_profile_json = profile_path / RAW_PROFILE
@@ -273,7 +273,7 @@ def clean_preview(
     cfg = load_config(config_path)
     if year is None:
         year = max(cfg.years) if cfg.years else 0
-    paths = _payload_for_year(cfg, year)
+    paths = _payload_for_year(cfg, year, include_publication=False)
 
     if layer == "clean":
         parquet_path = _resolve_clean_path(cfg, year)

@@ -15,6 +15,7 @@ from toolkit.cli import cmd_run
 from toolkit.cli.app import app
 from toolkit.core.publication import (
     PUBLICATION_MARKER,
+    REMOTE_UNVERIFIED_STATUS,
     PublicationIntegrityError,
     assert_published_file,
     discard_staging,
@@ -22,6 +23,7 @@ from toolkit.core.publication import (
     publish_staged,
     verify_publication,
 )
+from toolkit.domain.readiness import review_readiness
 from toolkit.domain.readiness import summary as readiness_summary
 from toolkit.domain.path_resolver import payload_for_year
 
@@ -422,3 +424,67 @@ def test_missing_output_and_staging_invisible_to_consumers(tmp_path: Path) -> No
     summary = readiness_summary(str(config_path), 2024)
     assert summary["layers"]["clean"]["state"] == "missing"
     assert summary["layers"]["clean"]["publication"]["status"] == "missing_metadata"
+
+
+def test_verification_is_deduplicated_and_profile_hashes_only_target(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path, _root = _write_project(tmp_path)
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+    cfg = cmd_run.load_config_with_report(str(config_path)).cfg
+    assert cfg is not None
+
+    import toolkit.core.publication as publication
+
+    publication.clear_publication_cache()
+    calls: list[str] = []
+    real_sha = publication.sha256_file
+
+    def _spy(path):
+        calls.append(Path(path).name)
+        return real_sha(path)
+
+    monkeypatch.setattr(publication, "sha256_file", _spy)
+
+    summary = readiness_summary(str(config_path), 2024)
+    assert summary["layers"]["clean"]["publication"]["status"] == "valid"
+    review = review_readiness(str(config_path), 2024)
+    assert review["check_count"] > 0
+    assert review["layers"]["clean"]["publication"]["status"] == "valid"
+    # payload_for_year verifica una volta per layer; summary/review riusano
+    # l'esito in-invocazione senza ri-hashare gli stessi file.
+    assert sorted(calls) == ["demo_2024_clean.parquet", "input.csv", "totale.parquet"]
+
+    from toolkit.domain.profiling import profile_layer_timed
+
+    publication.clear_publication_cache()
+    calls.clear()
+    profile_layer_timed(cfg, "clean", year=2024)
+    # il profilo di un layer verifica solo il file target, non raw/mart
+    assert calls == ["demo_2024_clean.parquet"]
+
+
+def test_verification_cache_invalidates_when_file_changes(tmp_path: Path) -> None:
+    import toolkit.core.publication as publication
+
+    config_path, root = _write_project(tmp_path)
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+    clean_dir = _layer_dir(root, "clean")
+    clean_file = clean_dir / "demo_2024_clean.parquet"
+
+    publication.clear_publication_cache()
+    assert verify_publication(clean_dir).status == "valid"
+    write_parquet(clean_file, "CREATE TABLE t AS SELECT 999 AS valore")
+    assert verify_publication(clean_dir).status == "incoherent"
+
+
+def test_remote_publications_are_explicitly_unverified() -> None:
+    for url in (
+        "gs://bucket/demo.parquet",
+        "s3://bucket/demo.parquet",
+        "https://storage.googleapis.com/bucket/demo.parquet",
+    ):
+        check = assert_published_file(url)
+        assert check.status == REMOTE_UNVERIFIED_STATUS
+        assert check.ok is True
+        assert any("solo locale" in warning for warning in check.warnings)

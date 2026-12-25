@@ -66,7 +66,7 @@ def run_state(
     """
     cfg = _cfg if _cfg is not None else load_config(config_path)
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
-    paths = _payload_for_year(cfg, _target_year)
+    paths = _payload_for_year(cfg, _target_year, include_publication=False)
 
     run_dir = Path(paths["paths"]["run_dir"])
     run_files = sorted(run_dir.glob("*.json")) if run_dir.exists() else []
@@ -496,6 +496,20 @@ def _publication_check(layer_dir: Path, *, applicable: bool = True) -> dict[str,
     return verify_publication(layer_dir).to_dict()
 
 
+def _publication_from_payload(
+    paths: dict[str, Any],
+    *,
+    applicable: bool,
+    layer_dir: Path,
+) -> dict[str, Any]:
+    if not applicable:
+        return _not_applicable_publication()
+    publication = paths.get("publication")
+    if isinstance(publication, dict):
+        return publication
+    return _publication_check(layer_dir)
+
+
 def _combine_publication_checks(
     checks: list[dict[str, Any]],
 ) -> dict[str, Any]:
@@ -630,19 +644,15 @@ def summary(
     else:
         mart_metadata = per_year_mart_metadata or flat_mart_metadata
 
-    raw_publication = _publication_check(raw_dir, applicable=raw_applicable)
-    clean_publication = _publication_check(clean_dir, applicable=clean_applicable)
-    if mart_applicable:
-        mart_publication_checks: list[dict[str, Any]] = []
-        if per_year_mart_expected or (not per_year_mart_expected and not flat_mart_expected):
-            mart_publication_checks.append(_publication_check(mart_dir))
-        if flat_mart_expected:
-            mart_publication_checks.append(
-                _publication_check(layer_dataset_dir(cfg.root, "mart", cfg.dataset))
-            )
-        mart_publication = _combine_publication_checks(mart_publication_checks)
-    else:
-        mart_publication = _not_applicable_publication()
+    raw_publication = _publication_from_payload(
+        raw_paths, applicable=raw_applicable, layer_dir=raw_dir
+    )
+    clean_publication = _publication_from_payload(
+        clean_paths, applicable=clean_applicable, layer_dir=clean_dir
+    )
+    mart_publication = _publication_from_payload(
+        mart_paths, applicable=mart_applicable, layer_dir=mart_dir
+    )
 
     warnings: list[str] = []
     if raw_applicable and primary_output_file and not _exists(primary_output_path):

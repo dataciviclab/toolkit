@@ -38,6 +38,9 @@ STAGING_ROOT_DIRNAME = ".staging"
 PUBLICATION_SCHEMA_VERSION = 1
 PUBLICATION_MARKER = "publication_schema_version"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_VERIFICATION_CACHE: dict[tuple[object, ...], tuple["PublicationCheck", frozenset[str]]] = {}
+_VERIFICATION_CACHE_MAX = 4096
+REMOTE_UNVERIFIED_STATUS = "remote_unverified"
 
 
 class PublicationIntegrityError(RuntimeError):
@@ -61,7 +64,7 @@ class StagedLayer:
 class PublicationCheck:
     """Esito della verifica di una pubblicazione."""
 
-    status: str  # valid | legacy | incoherent | missing_metadata
+    status: str  # valid | legacy | remote_unverified | incoherent | missing_metadata
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     checked: int = 0
@@ -281,6 +284,105 @@ def _entry_error(entry: Any, *, strict: bool) -> tuple[dict[str, Any] | None, st
     return {"file": name, "sha256": sha, "bytes": size}, None
 
 
+def clear_publication_cache() -> None:
+    """Svuota la cache in-invocazione delle verifiche (test/diagnostica)."""
+    _VERIFICATION_CACHE.clear()
+
+
+def _stat_signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _verification_cache_key(
+    directory: Path,
+    metadata_path: Path,
+    raw_outputs: list[Any],
+) -> tuple[object, ...]:
+    entries: list[tuple[str, tuple[int, int, int] | None]] = []
+    for entry in raw_outputs:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("file")
+        if not isinstance(name, str):
+            continue
+        entries.append((name, _stat_signature(directory / name)))
+    return (
+        str(directory.resolve()),
+        _stat_signature(metadata_path),
+        tuple(entries),
+    )
+
+
+def _verify_strict_outputs(
+    directory: Path,
+    raw_outputs: list[Any],
+) -> tuple[PublicationCheck, frozenset[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    verified: list[dict[str, Any]] = []
+    checked = 0
+    declared_names = frozenset(
+        str(entry.get("file"))
+        for entry in raw_outputs
+        if isinstance(entry, dict) and isinstance(entry.get("file"), str)
+    )
+
+    for entry in raw_outputs:
+        normalized, entry_err = _entry_error(entry, strict=True)
+        if entry_err:
+            errors.append(entry_err)
+            continue
+        if normalized is None:
+            continue
+        verified.append(normalized)
+        path = directory / normalized["file"]
+        if not path.is_file():
+            errors.append(f"output mancante su disco: {normalized['file']}")
+            continue
+        try:
+            actual_size = path.stat().st_size
+        except OSError as exc:
+            errors.append(f"output non leggibile: {normalized['file']} ({exc})")
+            continue
+        if actual_size != normalized["bytes"]:
+            errors.append(
+                f"bytes diversi per {normalized['file']}: "
+                f"dichiarati {normalized['bytes']}, trovati {actual_size}"
+            )
+            continue
+        try:
+            actual_sha = sha256_file(path)
+        except OSError as exc:
+            errors.append(f"output non leggibile: {normalized['file']} ({exc})")
+            continue
+        checked += 1
+        if actual_sha != normalized["sha256"]:
+            errors.append(
+                f"sha256 diverso per {normalized['file']}: "
+                f"dichiarato {normalized['sha256'][:12]}…, trovato {actual_sha[:12]}…"
+            )
+
+    if errors:
+        check = PublicationCheck(
+            status="incoherent",
+            errors=tuple(errors),
+            warnings=tuple(warnings),
+            checked=checked,
+            outputs=tuple(verified),
+        )
+    else:
+        check = PublicationCheck(
+            status="valid",
+            checked=checked,
+            outputs=tuple(verified),
+        )
+    return check, declared_names
+
+
 def verify_publication(
     layer_dir: str | Path,
     *,
@@ -319,64 +421,29 @@ def verify_publication(
         message = "outputs[] mancante o vuoto in metadata.json"
         return PublicationCheck(status="incoherent", errors=(message,))
 
-    errors: list[str] = []
-    warnings: list[str] = []
-    verified: list[dict[str, Any]] = []
-    checked = 0
-    declared_names: set[str] = set()
-
-    for entry in raw_outputs:
-        normalized, entry_err = _entry_error(entry, strict=True)
-        if entry_err:
-            errors.append(entry_err)
-            continue
-        if normalized is None:
-            continue
-        declared_names.add(normalized["file"])
-        verified.append(normalized)
-        path = directory / normalized["file"]
-        if not path.is_file():
-            errors.append(f"output mancante su disco: {normalized['file']}")
-            continue
-        try:
-            actual_size = path.stat().st_size
-        except OSError as exc:
-            errors.append(f"output non leggibile: {normalized['file']} ({exc})")
-            continue
-        if actual_size != normalized["bytes"]:
-            errors.append(
-                f"bytes diversi per {normalized['file']}: "
-                f"dichiarati {normalized['bytes']}, trovati {actual_size}"
-            )
-            continue
-        try:
-            actual_sha = sha256_file(path)
-        except OSError as exc:
-            errors.append(f"output non leggibile: {normalized['file']} ({exc})")
-            continue
-        checked += 1
-        if actual_sha != normalized["sha256"]:
-            errors.append(
-                f"sha256 diverso per {normalized['file']}: "
-                f"dichiarato {normalized['sha256'][:12]}…, trovato {actual_sha[:12]}…"
-            )
+    cache_key = _verification_cache_key(directory, metadata_path, raw_outputs)
+    cached = _VERIFICATION_CACHE.get(cache_key)
+    if cached is None:
+        check, declared_names = _verify_strict_outputs(directory, raw_outputs)
+        if len(_VERIFICATION_CACHE) >= _VERIFICATION_CACHE_MAX:
+            _VERIFICATION_CACHE.clear()
+        _VERIFICATION_CACHE[cache_key] = (check, declared_names)
+    else:
+        check, declared_names = cached
 
     if target_file and target_file not in declared_names:
-        errors.append(f"output non dichiarato in metadata.json: {target_file}")
-
-    if errors:
+        message = f"output non dichiarato in metadata.json: {target_file}"
+        errors = list(check.errors)
+        if message not in errors:
+            errors.append(message)
         return PublicationCheck(
             status="incoherent",
             errors=tuple(errors),
-            warnings=tuple(warnings),
-            checked=checked,
-            outputs=tuple(verified),
+            warnings=check.warnings,
+            checked=check.checked,
+            outputs=check.outputs,
         )
-    return PublicationCheck(
-        status="valid",
-        checked=checked,
-        outputs=tuple(verified),
-    )
+    return check
 
 
 def assert_published_file(path: Path | str, *, layer_dir: Path | None = None) -> PublicationCheck:
@@ -389,7 +456,10 @@ def assert_published_file(path: Path | str, *, layer_dir: Path | None = None) ->
     """
     text = str(path)
     if text.startswith(("s3://", "http://", "https://", "gs://")):
-        return PublicationCheck(status="legacy")
+        return PublicationCheck(
+            status=REMOTE_UNVERIFIED_STATUS,
+            warnings=("file remoto: la verifica forte C (hash/bytes) è solo locale",),
+        )
     p = Path(path)
     directory = Path(layer_dir) if layer_dir is not None else p.parent
     metadata_path = directory / METADATA

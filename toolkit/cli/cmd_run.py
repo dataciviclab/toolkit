@@ -17,6 +17,7 @@ from toolkit.clean.run import run_clean
 from toolkit.clean.validate import run_clean_validation
 from toolkit.core.pipeline_run import (
     PipelineRunContext,
+    finalize_pipeline_on_error,
     record_year_run_in_pipeline,
 )
 from toolkit.runtime import (
@@ -506,103 +507,142 @@ def _run_pipeline(
     results["pipeline_run_id"] = pipeline.pipeline_run_id
     pipeline_error: str | None = None
 
-    # ── Config check (sempre, zero network I/O) ─────────────────────────
-    from toolkit.domain.preflight import run_config_check
+    try:
+        # ── Config check (sempre, zero network I/O) ─────────────────────────
+        from toolkit.domain.preflight import run_config_check
 
-    config_check = run_config_check(cfg, config)
-    results["config_check"] = config_check
-    if not config_check.get("ok", False):
-        errors_text = "; ".join(str(e) for e in config_check.get("errors", []))
-        pipeline.record_stage(
-            "config_check",
-            execution="SUCCESS",
-            validation="FAILED",
-            publication="NOT_PUBLISHED",
-            error=errors_text,
+        config_check = run_config_check(cfg, config)
+        results["config_check"] = config_check
+        if not config_check.get("ok", False):
+            errors_text = "; ".join(str(e) for e in config_check.get("errors", []))
+            pipeline.record_stage(
+                "config_check",
+                execution="SUCCESS",
+                validation="FAILED",
+                publication="NOT_PUBLISHED",
+                error=errors_text,
+            )
+            if dry_flag:
+                logger.warning("Config: %s (dry-run, continua)", errors_text)
+            else:
+                logger.error("Config validation failed — aborting")
+                results["status"] = "failed"
+                pipeline.finish(status="FAILED", error=errors_text)
+                return results
+        for warn in config_check.get("warnings", []):
+            logger.warning("Config: %s", warn)
+
+        # ── Source probe (solo in esecuzione reale, fa rete) ─────────────────
+        if not dry_flag:
+            from toolkit.domain.preflight import run_preflight as _run_preflight
+
+            preflight = _run_preflight(config, years_arg=years_arg)
+            results["preflight"] = {
+                "config_check": preflight["config_check"],
+                "sources": preflight["sources"],
+            }
+            if preflight["status"] != "passed":
+                logger.warning(
+                    "Pre-flight: %d source(s) unreachable (pipeline continua)",
+                    sum(1 for s in preflight["sources"] if not s["reachable"]),
+                )
+
+        # Process support datasets (ADR-005: ensure — skip se output presenti, materializza se manca)
+        from toolkit.domain.support import resolve_and_run_support
+
+        support_status = resolve_and_run_support(
+            cfg,
+            logger=logger,
+            dry_run=dry_flag,
+            smoke=smoke,
+            sample_rows=sample_rows_final,
+            sample_bytes=sample_bytes_final,
+            sample_mode=sample_mode,
+            refresh=refresh_support,
+            run_year_fn=run_year,
+            load_cfg_fn=load_cfg_and_logger,
         )
-        if dry_flag:
-            logger.warning("Config: %s (dry-run, continua)", errors_text)
-        else:
-            logger.error("Config validation failed — aborting")
+        if support_status == "failed":
             results["status"] = "failed"
-            pipeline.finish(status="FAILED", error=errors_text)
-            return results
-    for warn in config_check.get("warnings", []):
-        logger.warning("Config: %s", warn)
-
-    # ── Source probe (solo in esecuzione reale, fa rete) ─────────────────
-    if not dry_flag:
-        from toolkit.domain.preflight import run_preflight as _run_preflight
-
-        preflight = _run_preflight(config, years_arg=years_arg)
-        results["preflight"] = {
-            "config_check": preflight["config_check"],
-            "sources": preflight["sources"],
-        }
-        if preflight["status"] != "passed":
-            logger.warning(
-                "Pre-flight: %d source(s) unreachable (pipeline continua)",
-                sum(1 for s in preflight["sources"] if not s["reachable"]),
+            pipeline_error = pipeline_error or "support failed"
+            pipeline.record_stage(
+                "support",
+                execution="FAILED",
+                validation="NOT_RUN",
+                publication="NOT_PUBLISHED",
+                error="support failed",
             )
 
-    # Process support datasets (ADR-005: ensure — skip se output presenti, materializza se manca)
-    from toolkit.domain.support import resolve_and_run_support
+        # ── Candidate ────────────────────────────────────────────────────────
+        candidate_blocked = results["status"] == "failed" and not dry_flag
+        if not candidate_blocked:
+            is_mart_only = cfg.is_mart_only
+            run_step = "mart" if (is_mart_only and step == "all") else step
+            fail_on_error_flag = bool(cfg.validation.fail_on_error)
 
-    support_status = resolve_and_run_support(
-        cfg,
-        logger=logger,
-        dry_run=dry_flag,
-        smoke=smoke,
-        sample_rows=sample_rows_final,
-        sample_bytes=sample_bytes_final,
-        sample_mode=sample_mode,
-        refresh=refresh_support,
-        run_year_fn=run_year,
-        load_cfg_fn=load_cfg_and_logger,
-    )
-    if support_status == "failed":
-        results["status"] = "failed"
-        pipeline_error = pipeline_error or "support failed"
-        pipeline.record_stage(
-            "support",
-            execution="FAILED",
-            validation="NOT_RUN",
-            publication="NOT_PUBLISHED",
-            error="support failed",
-        )
-
-    # ── Candidate ────────────────────────────────────────────────────────
-    candidate_blocked = results["status"] == "failed" and not dry_flag
-    if not candidate_blocked:
-        is_mart_only = cfg.is_mart_only
-        run_step = "mart" if (is_mart_only and step == "all") else step
-        fail_on_error_flag = bool(cfg.validation.fail_on_error)
-
-        for year in selected_years:
-            results["steps"][str(year)] = {"run": "running", "validate": "running"}
-            ctx = None
-            try:
-                logger.info("Run %s — year=%s", run_step, year)
-                ctx = run_year(
-                    cfg,
-                    year,
-                    step=run_step,
-                    dry_run=dry_flag,
-                    logger=logger,
-                    sample_rows=sample_rows_final,
-                    sample_bytes=sample_bytes_final,
-                    smoke=smoke,
-                )
-            except ValidationGateError as exc:
-                logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
-                failed_ctx = getattr(exc, "context", None)
-                failed_validations: dict[str, Any] = {}
-                if failed_ctx is not None:
-                    record_year_run_in_pipeline(
-                        pipeline, root=cfg.root, year=year, run_context=failed_ctx, dry_run=dry_flag
+            for year in selected_years:
+                results["steps"][str(year)] = {"run": "running", "validate": "running"}
+                ctx = None
+                try:
+                    logger.info("Run %s — year=%s", run_step, year)
+                    ctx = run_year(
+                        cfg,
+                        year,
+                        step=run_step,
+                        dry_run=dry_flag,
+                        logger=logger,
+                        sample_rows=sample_rows_final,
+                        sample_bytes=sample_bytes_final,
+                        smoke=smoke,
                     )
-                    failed_validations = getattr(failed_ctx, "validations", {}) or {}
-                else:
+                except ValidationGateError as exc:
+                    logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
+                    failed_ctx = getattr(exc, "context", None)
+                    failed_validations: dict[str, Any] = {}
+                    if failed_ctx is not None:
+                        record_year_run_in_pipeline(
+                            pipeline,
+                            root=cfg.root,
+                            year=year,
+                            run_context=failed_ctx,
+                            dry_run=dry_flag,
+                        )
+                        failed_validations = getattr(failed_ctx, "validations", {}) or {}
+                    else:
+                        pipeline.record_stage(
+                            "year_run",
+                            year=year,
+                            execution="FAILED",
+                            validation="NOT_RUN",
+                            publication="NOT_PUBLISHED",
+                            error=str(exc),
+                        )
+                    results["steps"][str(year)] = {
+                        "run": "failed",
+                        "validate": "failed",
+                        "error": str(exc),
+                        "validations": failed_validations,
+                    }
+                    results["status"] = "failed"
+                    pipeline_error = pipeline_error or str(exc)
+                    break
+                except RunContextError as exc:
+                    logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
+                    ctx = exc.context
+                    record_year_run_in_pipeline(
+                        pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_flag
+                    )
+                    results["steps"][str(year)] = {
+                        "run": "failed",
+                        "validate": "failed",
+                        "error": str(exc),
+                        "validations": ctx.validations,
+                    }
+                    results["status"] = "failed"
+                    pipeline_error = pipeline_error or str(exc)
+                    break
+                except Exception as exc:
+                    logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
                     pipeline.record_stage(
                         "year_run",
                         year=year,
@@ -611,126 +651,110 @@ def _run_pipeline(
                         publication="NOT_PUBLISHED",
                         error=str(exc),
                     )
-                results["steps"][str(year)] = {
-                    "run": "failed",
-                    "validate": "failed",
-                    "error": str(exc),
-                    "validations": failed_validations,
-                }
-                results["status"] = "failed"
-                pipeline_error = pipeline_error or str(exc)
-                break
-            except RunContextError as exc:
-                logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
-                ctx = exc.context
+                    results["steps"][str(year)] = {
+                        "run": "failed",
+                        "validate": "failed",
+                        "error": str(exc),
+                        "validations": {},
+                    }
+                    results["status"] = "failed"
+                    pipeline_error = pipeline_error or str(exc)
+                    break
+
                 record_year_run_in_pipeline(
                     pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_flag
                 )
-                results["steps"][str(year)] = {
-                    "run": "failed",
-                    "validate": "failed",
-                    "error": str(exc),
-                    "validations": ctx.validations,
-                }
-                results["status"] = "failed"
-                pipeline_error = pipeline_error or str(exc)
-                break
-            except Exception as exc:
-                logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
-                pipeline.record_stage(
-                    "year_run",
-                    year=year,
-                    execution="FAILED",
-                    validation="NOT_RUN",
-                    publication="NOT_PUBLISHED",
-                    error=str(exc),
-                )
-                results["steps"][str(year)] = {
-                    "run": "failed",
-                    "validate": "failed",
-                    "error": str(exc),
-                    "validations": {},
-                }
-                results["status"] = "failed"
-                pipeline_error = pipeline_error or str(exc)
-                break
 
-            record_year_run_in_pipeline(
-                pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_flag
-            )
+                if not dry_flag:
+                    required_layers: tuple[str, ...]
+                    if run_step == "raw":
+                        required_layers = ("raw",)
+                    elif run_step == "clean":
+                        required_layers = ("clean",)
+                    elif run_step == "mart":
+                        required_layers = ("mart",)
+                    elif is_mart_only:
+                        required_layers = ("mart",)
+                    elif cfg.raw_disabled:
+                        required_layers = ("clean", "mart")
+                    else:
+                        required_layers = ("raw", "clean", "mart")
+                    all_passed = all(
+                        ctx.validations.get(layer, {}).get("passed", False)
+                        for layer in required_layers
+                    )
+                    results["steps"][str(year)] = {
+                        "run": "ok",
+                        "validate": "passed" if all_passed else "failed",
+                        "validations": ctx.validations,
+                    }
+                    if not all_passed and fail_on_error_flag:
+                        results["status"] = "failed"
+                        pipeline_error = pipeline_error or f"year {year} validation failed"
 
+            if (
+                results["status"] == "passed"
+                and not dry_flag
+                and step in ("all", "mart")
+                and cfg.has_multi_year_mart
+            ):
+                try:
+                    _maybe_run_multi_year_mart(
+                        cfg,
+                        selected_years,
+                        dry_run=False,
+                        logger=logger,
+                        sampling_active=sample_mode,
+                        pipeline_ctx=pipeline,
+                    )
+                    results["multi_year_mart"] = "ok"
+                except Exception as exc:
+                    results["multi_year_mart"] = f"failed: {exc}"
+                    pipeline_error = pipeline_error or str(exc)
+                    if fail_on_error_flag:
+                        results["status"] = "failed"
+
+            # Readiness calcolata DOPO il mart multi-year: le tabelle con
+            # mart.tables[].years vengono scritte solo a fine loop, quindi una
+            # review per-anno dentro il loop le vedrebbe mancanti (issue #550).
             if not dry_flag:
-                required_layers: tuple[str, ...]
-                if run_step == "raw":
-                    required_layers = ("raw",)
-                elif run_step == "clean":
-                    required_layers = ("clean",)
-                elif run_step == "mart":
-                    required_layers = ("mart",)
-                elif is_mart_only:
-                    required_layers = ("mart",)
-                elif cfg.raw_disabled:
-                    required_layers = ("clean", "mart")
-                else:
-                    required_layers = ("raw", "clean", "mart")
-                all_passed = all(
-                    ctx.validations.get(layer, {}).get("passed", False) for layer in required_layers
-                )
-                results["steps"][str(year)] = {
-                    "run": "ok",
-                    "validate": "passed" if all_passed else "failed",
-                    "validations": ctx.validations,
-                }
-                if not all_passed and fail_on_error_flag:
-                    results["status"] = "failed"
-                    pipeline_error = pipeline_error or f"year {year} validation failed"
+                from toolkit.domain.readiness import review_readiness as _review_readiness
 
-        if (
-            results["status"] == "passed"
-            and not dry_flag
-            and step in ("all", "mart")
-            and cfg.has_multi_year_mart
-        ):
-            try:
-                _maybe_run_multi_year_mart(
-                    cfg,
-                    selected_years,
-                    dry_run=False,
-                    logger=logger,
-                    sampling_active=sample_mode,
-                    pipeline_ctx=pipeline,
-                )
-                results["multi_year_mart"] = "ok"
-            except Exception as exc:
-                results["multi_year_mart"] = f"failed: {exc}"
-                pipeline_error = pipeline_error or str(exc)
-                if fail_on_error_flag:
-                    results["status"] = "failed"
+                for year in selected_years:
+                    step_result = results["steps"].get(str(year))
+                    if not step_result or step_result.get("run") != "ok":
+                        continue
+                    readiness = _review_readiness(str(cfg.base_dir / "dataset.yml"), year or None)
+                    step_result["readiness"] = readiness.get("readiness")
+                    step_result["checks"] = readiness.get("check_count", 0)
+                    step_result["checks_ok"] = readiness.get("ok_count", 0)
+                    step_result["checks_fail"] = readiness.get("fail_count", 0)
+                    step_result["layers"] = readiness.get("layers", {})
 
-        # Readiness calcolata DOPO il mart multi-year: le tabelle con
-        # mart.tables[].years vengono scritte solo a fine loop, quindi una
-        # review per-anno dentro il loop le vedrebbe mancanti (issue #550).
-        if not dry_flag:
-            from toolkit.domain.readiness import review_readiness as _review_readiness
-
-            for year in selected_years:
-                step_result = results["steps"].get(str(year))
-                if not step_result or step_result.get("run") != "ok":
-                    continue
-                readiness = _review_readiness(str(cfg.base_dir / "dataset.yml"), year or None)
-                step_result["readiness"] = readiness.get("readiness")
-                step_result["checks"] = readiness.get("check_count", 0)
-                step_result["checks_ok"] = readiness.get("ok_count", 0)
-                step_result["checks_fail"] = readiness.get("fail_count", 0)
-                step_result["layers"] = readiness.get("layers", {})
-
-    if dry_flag:
-        pipeline.mark_dry_run()
-    elif results["status"] != "passed":
-        pipeline.finish(status="FAILED", error=pipeline_error)
-    else:
-        pipeline.finish(error=pipeline_error)
-    return results
+        if dry_flag:
+            pipeline.mark_dry_run()
+        elif results["status"] != "passed":
+            pipeline.finish(status="FAILED", error=pipeline_error)
+        else:
+            pipeline.finish(error=pipeline_error)
+        return results
+    except BaseException as exc:
+        failed_ctx = getattr(exc, "context", None)
+        if failed_ctx is not None and pipeline.status == "RUNNING":
+            failed_year = getattr(failed_ctx, "year", None)
+            if isinstance(failed_year, int):
+                try:
+                    record_year_run_in_pipeline(
+                        pipeline,
+                        root=cfg.root,
+                        year=failed_year,
+                        run_context=failed_ctx,
+                        dry_run=dry_flag,
+                    )
+                except Exception:
+                    pass
+        finalize_pipeline_on_error(pipeline, exc)
+        raise
 
 
 def _execute_pipeline(

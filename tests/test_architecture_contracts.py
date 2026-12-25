@@ -27,6 +27,7 @@ def _pipeline_run(**overrides):
         "finished_at": "2026-12-25T00:00:01+00:00",
         "duration_seconds": 1.0,
         "status": "SUCCESS",
+        "failure_kind": None,
         "error": None,
         "smoke": False,
         "steps": ["all"],
@@ -46,12 +47,18 @@ def _pipeline_run(**overrides):
                 "execution": "SUCCESS",
                 "validation": "PASSED",
                 "publication": "PUBLISHED",
+                "failure_kind": None,
                 "error": None,
             }
         ],
         "validations": {"raw": {"passed": True}},
     }
     record.update(overrides)
+    if "failure_kind" not in overrides:
+        record["failure_kind"] = {
+            "FAILED": "blocking",
+            "SUCCESS_WITH_WARNINGS": "non_blocking",
+        }.get(record["status"])
     return record
 
 
@@ -104,6 +111,22 @@ class TestPipelineRunSchema:
             "status non valido" in e
             for e in validate_pipeline_run_record(_pipeline_run(status="OK"))
         )
+
+    @pytest.mark.parametrize(
+        ("status", "failure_kind", "expected_ok"),
+        [
+            ("FAILED", "blocking", True),
+            ("FAILED", None, False),
+            ("SUCCESS_WITH_WARNINGS", "non_blocking", True),
+            ("SUCCESS_WITH_WARNINGS", "blocking", False),
+            ("SUCCESS", None, True),
+            ("SUCCESS", "non_blocking", False),
+        ],
+    )
+    def test_failure_kind_coerente_con_status(self, status, failure_kind, expected_ok):
+        record = _pipeline_run(status=status, failure_kind=failure_kind)
+        errors = validate_pipeline_run_record(record)
+        assert (errors == []) is expected_ok
 
     def test_stage_tre_fatti_distinti_e_enum(self):
         record = _pipeline_run()

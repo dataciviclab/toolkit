@@ -199,7 +199,7 @@ def test_legacy_list_runs_ignora_pipeline(tmp_path: Path) -> None:
     assert len(list_pipeline_runs(tmp_path, "demo")) == 1
 
 
-def test_orfano_pipeline_chiuso_aborted(tmp_path: Path) -> None:
+def test_pipeline_running_vecchio_non_viene_chiuso_automaticamente(tmp_path: Path) -> None:
     pipeline_dir = get_pipeline_run_dir(tmp_path, "demo")
     pipeline_dir.mkdir(parents=True)
     old_started = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
@@ -217,12 +217,14 @@ def test_orfano_pipeline_chiuso_aborted(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
+    before = orphan.read_bytes()
 
     PipelineRunContext("demo", root=tmp_path, steps=["all"])
 
+    assert orphan.read_bytes() == before
     payload = json.loads(orphan.read_text(encoding="utf-8"))
-    assert payload["status"] == "ABORTED"
-    assert payload["finished_at"]
+    assert payload["status"] == "RUNNING"
+    assert payload.get("finished_at") is None
 
 
 @pytest.mark.parametrize(

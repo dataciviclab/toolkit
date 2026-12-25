@@ -127,6 +127,7 @@ def run_year(
     sample_rows: int | None = None,
     sample_bytes: int | None = None,
     smoke: bool = False,
+    pipeline_run_id: str | None = None,
 ):
     """Wrapper CLI del runtime Core che inietta layer, validator e callback."""
     return _runtime_run_year(
@@ -139,6 +140,7 @@ def run_year(
         sample_rows=sample_rows,
         sample_bytes=sample_bytes,
         smoke=smoke,
+        pipeline_run_id=pipeline_run_id,
         run_raw_fn=run_raw,
         run_clean_fn=run_clean,
         run_mart_fn=run_mart,
@@ -364,10 +366,9 @@ def _make_step_cmd(step: str):
             errors_text = _config_errors_text(config_check)
             _log_config_warnings(logger, config_check)
             logger.error("Config validation failed — aborting: %s", errors_text)
-            if params.root is not None:
-                dataset_label = params.dataset_name or config_check.get("slug") or "?"
+            if params.root is not None and params.dataset_name:
                 pipeline = PipelineRunContext(
-                    dataset_label, root=params.root, steps=[_step], smoke=smoke
+                    params.dataset_name, root=params.root, steps=[_step], smoke=smoke
                 )
                 pipeline.record_stage(
                     "config_check",
@@ -399,14 +400,20 @@ def _make_step_cmd(step: str):
                 )
             except Exception as exc:
                 logger.error("Support external cache failed: %s", exc)
-                pipeline.record_stage(
-                    "support_external",
-                    execution="FAILED",
-                    validation="NOT_RUN",
-                    publication="NOT_PUBLISHED",
-                    error=str(exc),
-                )
-                pipeline.finish(status="FAILED", error=str(exc))
+                try:
+                    pipeline.record_stage(
+                        "support_external",
+                        execution="FAILED",
+                        validation="NOT_RUN",
+                        publication="NOT_PUBLISHED",
+                        error=str(exc),
+                    )
+                    pipeline.finish(status="FAILED", error=str(exc))
+                except Exception as persist_exc:
+                    logger.warning(
+                        "Persistenza esito support_external fallita: %s",
+                        persist_exc,
+                    )
                 raise typer.Exit(code=1) from exc
 
         _execute_step_with_pipeline(
@@ -595,11 +602,13 @@ def _run_pipeline(
     if cfg is not None:
         selected_years = iter_selected_years(cfg, year_arg=None, years_arg=years_arg)
         dataset_name = cfg.dataset
+        record_dataset = dataset_name
         root = cfg.root
     else:
         selected_years = []
         report_preview = params.config_report or {}
-        dataset_name = params.dataset_name or report_preview.get("slug") or "?"
+        record_dataset = params.dataset_name
+        dataset_name = record_dataset or report_preview.get("slug") or "?"
         root = params.root
 
     results: dict[str, Any] = {
@@ -610,8 +619,8 @@ def _run_pipeline(
         "status": "passed",
     }
     pipeline: PipelineRunContext | None = None
-    if root is not None:
-        pipeline = PipelineRunContext(dataset_name, root=root, steps=[step], smoke=smoke)
+    if root is not None and record_dataset:
+        pipeline = PipelineRunContext(record_dataset, root=root, steps=[step], smoke=smoke)
         results["pipeline_run_id"] = pipeline.pipeline_run_id
     pipeline_error: str | None = None
 
@@ -704,29 +713,44 @@ def _run_pipeline(
                         sample_rows=sample_rows_final,
                         sample_bytes=sample_bytes_final,
                         smoke=smoke,
+                        pipeline_run_id=pipeline.pipeline_run_id,
                     )
                 except ValidationGateError as exc:
                     logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
                     failed_ctx = getattr(exc, "context", None)
                     failed_validations: dict[str, Any] = {}
                     if failed_ctx is not None:
-                        record_year_run_in_pipeline(
-                            pipeline,
-                            root=cfg.root,
-                            year=year,
-                            run_context=failed_ctx,
-                            dry_run=dry_flag,
-                        )
+                        try:
+                            record_year_run_in_pipeline(
+                                pipeline,
+                                root=cfg.root,
+                                year=year,
+                                run_context=failed_ctx,
+                                dry_run=dry_flag,
+                            )
+                        except Exception as persist_exc:
+                            logger.warning(
+                                "Persistenza esito anno fallita (%s): %s",
+                                year,
+                                persist_exc,
+                            )
                         failed_validations = getattr(failed_ctx, "validations", {}) or {}
                     else:
-                        pipeline.record_stage(
-                            "year_run",
-                            year=year,
-                            execution="FAILED",
-                            validation="NOT_RUN",
-                            publication="NOT_PUBLISHED",
-                            error=str(exc),
-                        )
+                        try:
+                            pipeline.record_stage(
+                                "year_run",
+                                year=year,
+                                execution="FAILED",
+                                validation="NOT_RUN",
+                                publication="NOT_PUBLISHED",
+                                error=str(exc),
+                            )
+                        except Exception as persist_exc:
+                            logger.warning(
+                                "Persistenza esito anno fallita (%s): %s",
+                                year,
+                                persist_exc,
+                            )
                     results["steps"][str(year)] = {
                         "run": "failed",
                         "validate": "failed",
@@ -739,9 +763,16 @@ def _run_pipeline(
                 except RunContextError as exc:
                     logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
                     ctx = exc.context
-                    record_year_run_in_pipeline(
-                        pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_flag
-                    )
+                    try:
+                        record_year_run_in_pipeline(
+                            pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_flag
+                        )
+                    except Exception as persist_exc:
+                        logger.warning(
+                            "Persistenza esito anno fallita (%s): %s",
+                            year,
+                            persist_exc,
+                        )
                     results["steps"][str(year)] = {
                         "run": "failed",
                         "validate": "failed",
@@ -753,14 +784,21 @@ def _run_pipeline(
                     break
                 except Exception as exc:
                     logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
-                    pipeline.record_stage(
-                        "year_run",
-                        year=year,
-                        execution="FAILED",
-                        validation="NOT_RUN",
-                        publication="NOT_PUBLISHED",
-                        error=str(exc),
-                    )
+                    try:
+                        pipeline.record_stage(
+                            "year_run",
+                            year=year,
+                            execution="FAILED",
+                            validation="NOT_RUN",
+                            publication="NOT_PUBLISHED",
+                            error=str(exc),
+                        )
+                    except Exception as persist_exc:
+                        logger.warning(
+                            "Persistenza esito anno fallita (%s): %s",
+                            year,
+                            persist_exc,
+                        )
                     results["steps"][str(year)] = {
                         "run": "failed",
                         "validate": "failed",
@@ -817,7 +855,21 @@ def _run_pipeline(
                         sampling_active=sample_mode,
                         pipeline_ctx=pipeline,
                     )
-                    results["multi_year_mart"] = "ok"
+                    multi_stage = next(
+                        (
+                            stage
+                            for stage in reversed(pipeline.stages)
+                            if stage.get("name") == "mart_multi_year" and stage.get("year") is None
+                        ),
+                        None,
+                    )
+                    if multi_stage and multi_stage.get("validation") == "FAILED":
+                        results["multi_year_mart"] = "failed"
+                        pipeline_error = pipeline_error or str(
+                            multi_stage.get("error") or "multi-year mart validation failed"
+                        )
+                    else:
+                        results["multi_year_mart"] = "ok"
                 except Exception as exc:
                     results["multi_year_mart"] = f"failed: {exc}"
                     pipeline_error = pipeline_error or str(exc)
@@ -848,7 +900,11 @@ def _run_pipeline(
         elif results["status"] != "passed":
             pipeline.finish(status="FAILED", error=pipeline_error)
         else:
-            pipeline.finish(error=pipeline_error)
+            final_record = pipeline.finish(error=pipeline_error)
+            if final_record.get("status") in {"FAILED", "ABORTED"}:
+                results["status"] = "failed"
+                if pipeline_error:
+                    results.setdefault("error", pipeline_error)
         return results
     except BaseException as exc:
         if pipeline is not None:
@@ -864,8 +920,12 @@ def _run_pipeline(
                             run_context=failed_ctx,
                             dry_run=dry_flag,
                         )
-                    except Exception:
-                        pass
+                    except Exception as persist_exc:
+                        logger.warning(
+                            "Persistenza esito anno fallita (%s): %s",
+                            failed_year,
+                            persist_exc,
+                        )
             finalize_pipeline_on_error(pipeline, exc)
         raise
 

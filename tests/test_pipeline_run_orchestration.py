@@ -82,9 +82,12 @@ def test_run_records_pipeline_children_and_layer_stages(tmp_path: Path) -> None:
     assert {c["year"] for c in record["children"]} == {2024, 2025}
     assert all(c["kind"] == "year_run" for c in record["children"])
     assert all(c["status"] == "SUCCESS" for c in record["children"])
-    # i child path puntano ai run annuali reali
+    # i child path puntano ai run annuali reali e linkano il padre
     for child in record["children"]:
-        assert (root / child["path"]).is_file()
+        child_path = root / child["path"]
+        assert child_path.is_file()
+        child_record = json.loads(child_path.read_text(encoding="utf-8"))
+        assert child_record["pipeline_run_id"] == record["pipeline_run_id"]
 
     assert {s["name"] for s in record["stages"]} == {"raw", "clean", "mart"}
     assert {s["year"] for s in record["stages"]} == {2024, 2025}
@@ -162,6 +165,8 @@ def test_multi_year_validation_failure_fail_on_error_false_parent_failed(
 
     record = _assert_valid_pipeline(root, results["pipeline_run_id"])
     assert record["status"] == "FAILED"
+    assert results["status"] == "failed"
+    assert results["multi_year_mart"] == "failed"
     multi = [s for s in record["stages"] if s["name"] == "mart_multi_year"]
     assert multi and multi[0]["validation"] == "FAILED"
 
@@ -179,12 +184,15 @@ def test_clean_validation_failure_fail_on_error_false_parent_failed(
 
     record = _assert_valid_pipeline(root, results["pipeline_run_id"])
     assert record["status"] == "FAILED"
+    assert results["status"] == "failed"
     assert record["children"][0]["status"] == "SUCCESS_WITH_WARNINGS"
     clean_stages = [s for s in record["stages"] if s["name"] == "clean"]
     assert len(clean_stages) == 1
     assert clean_stages[0]["execution"] == "SUCCESS"
     assert clean_stages[0]["validation"] == "FAILED"
     assert clean_stages[0]["publication"] == "NOT_PUBLISHED"
+    assert not [s for s in record["stages"] if s["name"] == "mart"]
+    assert not list((root / "data" / "mart" / "demo" / "2024").glob("*.parquet"))
 
 
 def test_clean_execution_failure_parent_failed_with_failed_child(tmp_path: Path) -> None:
@@ -221,6 +229,19 @@ def test_config_check_failure_writes_failed_pipeline_record(tmp_path: Path) -> N
     assert config_stage and config_stage[0]["validation"] == "FAILED"
 
 
+def test_config_invalida_senza_dataset_name_non_crea_partizione_fantasma(tmp_path: Path) -> None:
+    config_path, root = _write_dataset(tmp_path)
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    del config["dataset"]["name"]
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+
+    results = _run_pipeline(str(config_path), dry_run=False)
+
+    assert results["status"] == "failed"
+    assert "pipeline_run_id" not in results
+    assert not (root / "data" / "_runs").exists()
+
+
 def test_step_commands_record_pipeline_runs(tmp_path: Path) -> None:
     config_path, root = _write_dataset(tmp_path)
     runner = CliRunner()
@@ -238,6 +259,8 @@ def test_step_commands_record_pipeline_runs(tmp_path: Path) -> None:
         assert len(record["children"]) == 1
         assert record["children"][0]["status"] == "SUCCESS"
         assert {s["name"] for s in record["stages"]} == {step}
+        child_record = json.loads((root / record["children"][0]["path"]).read_text())
+        assert child_record["pipeline_run_id"] == record["pipeline_run_id"]
 
 
 def test_python_run_wrapper_records_pipeline(tmp_path: Path) -> None:
@@ -253,6 +276,8 @@ def test_python_run_wrapper_records_pipeline(tmp_path: Path) -> None:
     assert record["steps"] == ["all"]
     assert [c["year"] for c in record["children"]] == [2024]
     assert {s["name"] for s in record["stages"]} == {"raw", "clean", "mart"}
+    child_record = json.loads((root / record["children"][0]["path"]).read_text())
+    assert child_record["pipeline_run_id"] == record["pipeline_run_id"]
 
 
 def test_support_dataset_gets_own_pipeline_run(tmp_path: Path) -> None:
@@ -287,6 +312,8 @@ def test_support_dataset_gets_own_pipeline_run(tmp_path: Path) -> None:
     assert support_record["status"] == "SUCCESS"
     assert [c["year"] for c in support_record["children"]] == [2024]
     assert {s["name"] for s in support_record["stages"]} == {"raw", "clean", "mart"}
+    support_child = json.loads((support_root / support_record["children"][0]["path"]).read_text())
+    assert support_child["pipeline_run_id"] == support_record["pipeline_run_id"]
 
 
 def test_eccezione_inattesa_finalizza_padre_failed(tmp_path: Path, monkeypatch) -> None:

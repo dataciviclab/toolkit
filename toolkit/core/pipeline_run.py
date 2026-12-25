@@ -12,6 +12,7 @@ questa directory.
 
 from __future__ import annotations
 
+import copy
 import logging
 import uuid
 from collections.abc import Mapping
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.paths import to_root_relative
-from toolkit.core.run_context import _close_orphan_runs, _duration_seconds, _now_iso
+from toolkit.core.run_context import _duration_seconds, _now_iso
 from toolkit.core.run_records import read_run_record, write_run_record
 from toolkit.version import __version__
 
@@ -139,7 +140,6 @@ class PipelineRunContext:
         self.stages: list[dict[str, Any]] = []
         self.validations: dict[str, Any] = {}
         self._dir = get_pipeline_run_dir(self.root, self.dataset)
-        _close_orphan_runs(self._dir)
         self._path = self.save()
 
     @property
@@ -179,13 +179,19 @@ class PipelineRunContext:
         path: str | None = None,
         kind: str = "year_run",
     ) -> None:
-        """Aggiunge/aggiorna un figlio annuale (idempotente su year+run_id)."""
+        """Aggiunge/aggiorna un figlio annuale (idempotente su year+run_id).
+
+        Se il padre è già terminale l'operazione è un no-op documentato.
+        """
         if isinstance(year, bool) or not isinstance(year, int):
             raise ValueError("year deve essere un intero")
         if not str(run_id).strip():
             raise ValueError("run_id deve essere non vuoto")
         if status not in PIPELINE_RUN_STATUSES:
             raise ValueError(f"status figlio non valido: {status!r}")
+        if self.status != "RUNNING":
+            return
+        before = copy.deepcopy(self.children)
         child_path = path or f"data/_runs/{self.dataset}/{year}/{run_id}.json"
         entry = {
             "kind": kind,
@@ -200,7 +206,11 @@ class PipelineRunContext:
                 break
         else:
             self.children.append(entry)
-        self.save()
+        try:
+            self.save()
+        except Exception:
+            self.children = before
+            raise
 
     def record_stage(
         self,
@@ -214,7 +224,10 @@ class PipelineRunContext:
         error: str | None = None,
         validation_summary: Mapping[str, Any] | None = None,
     ) -> None:
-        """Registra/aggiorna uno stage con i tre fatti distinti."""
+        """Registra/aggiorna uno stage con i tre fatti distinti.
+
+        Se il padre è già terminale l'operazione è un no-op documentato.
+        """
         if not str(name).strip():
             raise ValueError("name dello stage deve essere non vuoto")
         if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
@@ -227,6 +240,8 @@ class PipelineRunContext:
             raise ValueError(f"publication non valido: {publication!r}")
         if failure_kind is not None and failure_kind not in FAILURE_KINDS:
             raise ValueError(f"failure_kind non valido: {failure_kind!r}")
+        if self.status != "RUNNING":
+            return
 
         state_blocking = (
             execution == "FAILED"
@@ -240,6 +255,7 @@ class PipelineRunContext:
             )
         effective_failure_kind = "blocking" if state_blocking else failure_kind
 
+        before = copy.deepcopy(self.stages)
         entry: dict[str, Any] = {
             "name": str(name),
             "execution": execution,
@@ -259,11 +275,23 @@ class PipelineRunContext:
                 break
         else:
             self.stages.append(entry)
-        self.save()
+        try:
+            self.save()
+        except Exception:
+            self.stages = before
+            raise
 
     def set_validation(self, name: str, summary: Mapping[str, Any]) -> None:
+        """Salva una validazione; no-op documentato se il padre è terminale."""
+        if self.status != "RUNNING":
+            return
+        before = copy.deepcopy(self.validations)
         self.validations[str(name)] = dict(summary)
-        self.save()
+        try:
+            self.save()
+        except Exception:
+            self.validations = before
+            raise
 
     @staticmethod
     def _stage_has_blocking_failure(stage: Mapping[str, Any]) -> bool:
@@ -301,7 +329,12 @@ class PipelineRunContext:
 
         computed = self._aggregate_status()
         if status == "DRY_RUN":
-            final_status = "DRY_RUN"
+            if error is not None or computed == "FAILED":
+                final_status = "FAILED"
+            elif computed == "ABORTED":
+                final_status = "ABORTED"
+            else:
+                final_status = "DRY_RUN"
         elif status is None:
             final_status = "FAILED" if error is not None else computed
         else:

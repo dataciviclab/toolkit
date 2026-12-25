@@ -1263,7 +1263,7 @@ def load_config_with_report(
             report=report,
             data=data,
             config_path=resolved,
-            dataset_name=dataset_name or report.get("slug") or "?",
+            dataset_name=dataset_name,
             root=root,
         )
 

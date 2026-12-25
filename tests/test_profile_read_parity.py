@@ -283,7 +283,7 @@ def test_inspect_profile_passes_read_mode(tmp_path: Path):
                     "dataset:",
                     '  name: "ds"',
                     "  years: [2024]",
-                    "raw: {}",
+                    "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}",
                     "clean:",
                     '  sql: "sql/clean.sql"',
                     f"  read_mode: {read_mode}",

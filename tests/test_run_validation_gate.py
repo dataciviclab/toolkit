@@ -22,7 +22,7 @@ def _write_config(path: Path, *, fail_on_error: bool) -> None:
                 "dataset:",
                 '  name: "test_dataset"',
                 "  years: [2022]",
-                "raw: {}",
+                "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}",
                 "clean:",
                 '  sql: "sql/clean.sql"',
                 "mart:",
@@ -204,7 +204,7 @@ def _write_config_with_min_rows(path: Path, *, min_rows: int) -> None:
                 "dataset:",
                 '  name: "test_dataset"',
                 "  years: [2022]",
-                "raw: {}",
+                "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}",
                 "clean:",
                 '  sql: "sql/clean.sql"',
                 "  validate:",
@@ -375,7 +375,8 @@ def test_execute_pipeline_validates_via_context_not_direct_calls(
 
     # Mock config check per evitare che fallisca su config minimale
     monkeypatch.setattr(
-        "toolkit.domain.preflight.run_config_check",
+        cmd_run,
+        "_config_check_for_run",
         lambda *args, **kwargs: {
             "ok": True,
             "errors": [],
@@ -447,7 +448,7 @@ def test_readiness_computed_after_multi_year_mart(tmp_path: Path, monkeypatch) -
                 "dataset:",
                 '  name: "test_dataset"',
                 "  years: [2022, 2023]",
-                "raw: {}",
+                "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}",
                 "clean:",
                 '  sql: "sql/clean.sql"',
                 "mart:",
@@ -475,7 +476,8 @@ def test_readiness_computed_after_multi_year_mart(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr(cmd_run, "run_year", _fake_run_year)
     monkeypatch.setattr(cmd_run, "_maybe_run_multi_year_mart", _fake_multi_year)
     monkeypatch.setattr(
-        "toolkit.domain.preflight.run_config_check",
+        cmd_run,
+        "_config_check_for_run",
         lambda *args, **kwargs: {"ok": True, "errors": [], "warnings": [], "slug": "test"},
     )
     monkeypatch.setattr(

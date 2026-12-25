@@ -75,6 +75,7 @@ def _probe(tmp_path: Path, table: str) -> tuple[Path, Path]:
     support.write_text(
         f'root: "{root.as_posix()}"\n'
         'dataset:\n  name: "src"\n  years: [2022, 2023, 2024]\n'
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "mart:\n  tables:\n"
         f'    - name: "{table}"\n      sql: "sql/m.sql"\n'
         + ("      years: [2022, 2023, 2024]\n" if flat else ""),

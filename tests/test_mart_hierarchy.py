@@ -283,10 +283,12 @@ def test_source_id_propagated(tmp_path: Path) -> None:
     """source_id from dataset.yml reaches ToolkitConfig."""
     yml = tmp_path / "d.yml"
     yml.write_text(
-        "dataset:\n  name: t\n  years: [2024]\n  source_id: src1\nraw: {}\nclean: {}\nmart: {}\n"
+        "dataset:\n  name: t\n  years: [2024]\n  source_id: src1\nraw: {sources: [{type: local_file, args: {path: unused.csv}}]}\nclean: {}\nmart: {}\n"
     )
     assert load_config(yml).source_id == "src1"
 
     yml2 = tmp_path / "d2.yml"
-    yml2.write_text("dataset:\n  name: t\n  years: [2024]\nraw: {}\nclean: {}\nmart: {}\n")
+    yml2.write_text(
+        "dataset:\n  name: t\n  years: [2024]\nraw: {sources: [{type: local_file, args: {path: unused.csv}}]}\nclean: {}\nmart: {}\n"
+    )
     assert load_config(yml2).source_id is None

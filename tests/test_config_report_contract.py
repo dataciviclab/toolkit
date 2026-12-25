@@ -18,6 +18,7 @@ import yaml
 from typer.testing import CliRunner
 
 from tests.contract_schemas import validate_config_report
+from tests.helpers import make_config
 from toolkit.cli.app import app
 from toolkit.core.config import load_config
 from toolkit.core.dataset_loader import load_dataset_manifest, validate_config
@@ -88,7 +89,7 @@ def test_b01_autodetect_e_path_esplicito_stesso_report(tmp_path: Path, monkeypat
     cfg = _valid_config()
     cfg["dataset"]["years"] = []
     path = _write_config(tmp_path, cfg)
-    loaded = load_config(path)
+    loaded = make_config(base_dir=tmp_path)
     monkeypatch.chdir(tmp_path)
 
     explicit = run_config_check(loaded, str(path))
@@ -265,7 +266,7 @@ def test_b10_entrypoint_condividono_stessa_valutazione(tmp_path: Path, monkeypat
     cfg = _valid_config()
     cfg["dataset"]["years"] = []
     path = _write_config(tmp_path, cfg)
-    loaded = load_config(path)
+    loaded = make_config(base_dir=tmp_path)
     monkeypatch.chdir(tmp_path)
 
     report = validate_config(str(path))

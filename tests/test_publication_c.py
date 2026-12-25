@@ -382,6 +382,18 @@ def test_consumers_detect_tampered_publication_and_legacy_stays_readable(
     assert assert_published_file(clean_file).status == "legacy"
     assert clean_preview(str(config_path), layer="clean", year=2024)["column_count"] == 1
 
+    # Anche un metadata pre-C con sha/bytes vecchi o non corrispondenti resta
+    # legacy leggibile: la verifica stretta vale solo per publication_schema_version.
+    legacy["outputs"] = [
+        {"file": clean_file.name, "sha256": "0" * 64, "bytes": 1},
+    ]
+    (clean_dir / "metadata.json").write_text(json.dumps(legacy), encoding="utf-8")
+    legacy_summary = readiness_summary(str(config_path), 2024)
+    assert legacy_summary["layers"]["clean"]["state"] == "present"
+    assert legacy_summary["layers"]["clean"]["publication"]["status"] == "legacy"
+    assert assert_published_file(clean_file).status == "legacy"
+    assert clean_preview(str(config_path), layer="clean", year=2024)["column_count"] == 1
+
 
 def test_missing_output_and_staging_invisible_to_consumers(tmp_path: Path) -> None:
     config_path, root = _write_project(tmp_path)

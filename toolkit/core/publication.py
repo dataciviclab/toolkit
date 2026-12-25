@@ -303,32 +303,34 @@ def verify_publication(
 
     marker = payload.get(PUBLICATION_MARKER)
     strict = isinstance(marker, int) and not isinstance(marker, bool) and marker >= 1
+    if not strict:
+        # Pubblicazioni pre-C: qualunque forma di outputs[] (anche con sha
+        # vecchi o parziali) resta leggibile come legacy/unverified. La verifica
+        # stretta vale solo per i metadata che dichiarano publication_schema_version.
+        return PublicationCheck(
+            status="legacy",
+            warnings=(
+                "metadata legacy senza publication_schema_version: verifica hash non disponibile",
+            ),
+        )
+
     raw_outputs = payload.get("outputs")
     if not isinstance(raw_outputs, list) or not raw_outputs:
         message = "outputs[] mancante o vuoto in metadata.json"
-        if strict:
-            return PublicationCheck(status="incoherent", errors=(message,))
-        return PublicationCheck(
-            status="legacy",
-            warnings=(message + " (metadata legacy: verifica non disponibile)",),
-        )
+        return PublicationCheck(status="incoherent", errors=(message,))
 
     errors: list[str] = []
     warnings: list[str] = []
     verified: list[dict[str, Any]] = []
     checked = 0
-    incomplete_legacy = False
     declared_names: set[str] = set()
 
     for entry in raw_outputs:
-        normalized, entry_err = _entry_error(entry, strict=strict)
+        normalized, entry_err = _entry_error(entry, strict=True)
         if entry_err:
             errors.append(entry_err)
             continue
         if normalized is None:
-            incomplete_legacy = True
-            if isinstance(entry, dict) and isinstance(entry.get("file"), str):
-                declared_names.add(str(entry["file"]))
             continue
         declared_names.add(normalized["file"])
         verified.append(normalized)
@@ -359,15 +361,8 @@ def verify_publication(
                 f"dichiarato {normalized['sha256'][:12]}…, trovato {actual_sha[:12]}…"
             )
 
-    if target_file:
-        if target_file not in declared_names:
-            if strict:
-                errors.append(f"output non dichiarato in metadata.json: {target_file}")
-            else:
-                incomplete_legacy = True
-        elif strict and not any(entry["file"] == target_file for entry in verified):
-            # already reported as entry error above
-            pass
+    if target_file and target_file not in declared_names:
+        errors.append(f"output non dichiarato in metadata.json: {target_file}")
 
     if errors:
         return PublicationCheck(
@@ -377,17 +372,8 @@ def verify_publication(
             checked=checked,
             outputs=tuple(verified),
         )
-    if strict:
-        return PublicationCheck(
-            status="valid",
-            checked=checked,
-            outputs=tuple(verified),
-        )
-    if incomplete_legacy:
-        warnings.append("metadata legacy: outputs senza sha256/bytes (verifica non disponibile)")
     return PublicationCheck(
-        status="legacy",
-        warnings=tuple(warnings),
+        status="valid",
         checked=checked,
         outputs=tuple(verified),
     )

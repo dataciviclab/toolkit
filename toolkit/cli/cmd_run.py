@@ -18,8 +18,11 @@ from toolkit.domain.sql_validation import validate_sql_dry_run
 from toolkit.clean.run import run_clean
 from toolkit.clean.validate import run_clean_validation
 from toolkit.core.logging import bind_logger, get_logger
-from toolkit.core.pipeline_run import PipelineRunContext
-from toolkit.core.paths import RAW_PROFILE, layer_dataset_dir, layer_year_dir, to_root_relative
+from toolkit.core.pipeline_run import (
+    PipelineRunContext,
+    record_year_run_in_pipeline,
+)
+from toolkit.core.paths import RAW_PROFILE, layer_dataset_dir, layer_year_dir
 from toolkit.scout.pool import ProbePool, probe_fmt
 from toolkit.core.run_context import RunContext
 from toolkit.domain.common import iter_selected_years
@@ -614,6 +617,77 @@ def _maybe_run_multi_year_mart(
         logger.warning("Multi-year MART failed (non-fatal): %s", exc)
 
 
+def _execute_step_with_pipeline(
+    cfg,
+    logger,
+    selected_years: list[int],
+    *,
+    step: str,
+    dry_run: bool,
+    sample_rows: int | None,
+    sample_bytes: int | None,
+    smoke: bool,
+    pipeline: PipelineRunContext,
+    sampling_active: bool = False,
+) -> None:
+    """Esegue run_year (+ multi-year MART) registrando il PipelineRun padre."""
+    try:
+        for year in selected_years:
+            try:
+                ctx = run_year(
+                    cfg,
+                    year,
+                    step=step,
+                    dry_run=dry_run,
+                    logger=logger,
+                    sample_rows=sample_rows,
+                    sample_bytes=sample_bytes,
+                    smoke=smoke,
+                )
+            except Exception as exc:
+                failed_ctx = getattr(exc, "context", None)
+                if failed_ctx is not None:
+                    record_year_run_in_pipeline(
+                        pipeline,
+                        root=cfg.root,
+                        year=year,
+                        run_context=failed_ctx,
+                        dry_run=dry_run,
+                    )
+                else:
+                    pipeline.record_stage(
+                        "year_run",
+                        year=year,
+                        execution="FAILED",
+                        validation="NOT_RUN",
+                        publication="NOT_PUBLISHED",
+                        error=str(exc),
+                    )
+                raise
+            record_year_run_in_pipeline(
+                pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_run
+            )
+
+        if step in ("all", "mart"):
+            _maybe_run_multi_year_mart(
+                cfg,
+                selected_years,
+                dry_run=dry_run,
+                logger=logger,
+                sampling_active=sampling_active,
+                pipeline_ctx=pipeline,
+            )
+
+        if dry_run:
+            pipeline.mark_dry_run()
+        else:
+            pipeline.finish()
+    except Exception as exc:
+        if pipeline.status == "RUNNING":
+            pipeline.finish(status="FAILED", error=str(exc))
+        raise
+
+
 # ---- run step wrappers for subcommand registration ----
 
 
@@ -630,21 +704,18 @@ def run(
     dry_flag = dry_run if isinstance(dry_run, bool) else False
     years_arg = years if isinstance(years, str) else None
     selected_years = iter_selected_years(cfg, years_arg=years_arg)
-
-    for year in selected_years:
-        run_year(
-            cfg,
-            year,
-            step=step,
-            dry_run=dry_flag,
-            logger=logger,
-            sample_rows=sample_rows,
-            sample_bytes=sample_bytes,
-        )
-
-    # Multi-year mart: run once per dataset after per-year processing
-    if step in ("all", "mart"):
-        _maybe_run_multi_year_mart(cfg, selected_years, dry_run=dry_flag, logger=logger)
+    pipeline = PipelineRunContext(cfg.dataset, root=cfg.root, steps=[step], smoke=False)
+    _execute_step_with_pipeline(
+        cfg,
+        logger,
+        selected_years,
+        step=step,
+        dry_run=dry_flag,
+        sample_rows=sample_rows,
+        sample_bytes=sample_bytes,
+        smoke=False,
+        pipeline=pipeline,
+    )
 
 
 _STEP_DOCSTRINGS: dict[str, str] = {
@@ -716,6 +787,7 @@ def _make_step_cmd(step: str):
         years_arg = years if isinstance(years, str) else None
         year_arg = year if isinstance(year, int) else None
         selected_years = iter_selected_years(cfg, year_arg=year_arg, years_arg=years_arg)
+        pipeline = PipelineRunContext(cfg.dataset, root=cfg.root, steps=[_step], smoke=smoke)
 
         # Cache degli external anche nei comandi di step: `run clean`/`run mart`
         # chiamano run_year direttamente e non passano da resolve_and_run_support.
@@ -731,29 +803,28 @@ def _make_step_cmd(step: str):
                 )
             except Exception as exc:
                 logger.error("Support external cache failed: %s", exc)
+                pipeline.record_stage(
+                    "support_external",
+                    execution="FAILED",
+                    validation="NOT_RUN",
+                    publication="NOT_PUBLISHED",
+                    error=str(exc),
+                )
+                pipeline.finish(status="FAILED", error=str(exc))
                 raise typer.Exit(code=1) from exc
 
-        for year in selected_years:
-            run_year(
-                cfg,
-                year,
-                step=_step,
-                dry_run=params.dry_run,
-                logger=logger,
-                sample_rows=params.sample_rows,
-                sample_bytes=params.sample_bytes,
-                smoke=smoke,
-            )
-
-        # Multi-year mart: run once per dataset after per-year processing
-        if _step in ("all", "mart"):
-            _maybe_run_multi_year_mart(
-                cfg,
-                selected_years,
-                dry_run=params.dry_run,
-                logger=logger,
-                sampling_active=params.sampling_active,
-            )
+        _execute_step_with_pipeline(
+            cfg,
+            logger,
+            selected_years,
+            step=_step,
+            dry_run=params.dry_run,
+            sample_rows=params.sample_rows,
+            sample_bytes=params.sample_bytes,
+            smoke=smoke,
+            pipeline=pipeline,
+            sampling_active=params.sampling_active,
+        )
 
     cmd.__name__ = f"run_{_step}_cmd"
     cmd.__doc__ = _STEP_DOCSTRINGS.get(_step, f"Esegue lo step {_step} della pipeline.")
@@ -866,79 +937,6 @@ def _run_batch(
 # ---------------------------------------------------------------------------
 # Pipeline completa — condivisa tra `toolkit run` (default) e `run full`
 # ---------------------------------------------------------------------------
-
-
-def _record_year_run_in_pipeline(
-    pipeline: PipelineRunContext,
-    cfg,
-    year: int,
-    ctx: Any,
-    *,
-    dry_flag: bool,
-) -> None:
-    """Registra nel PipelineRun il child annuale e i tre fatti dei layer."""
-    run_id = getattr(ctx, "run_id", None)
-    if not run_id:
-        return
-    ctx_path = getattr(ctx, "path", None)
-    rel_path: str | None = None
-    if ctx_path is not None:
-        try:
-            rel_path = to_root_relative(Path(ctx_path), Path(cfg.root))
-        except ValueError:
-            rel_path = None
-    status = getattr(ctx, "status", "SUCCESS")
-    if status not in {
-        "RUNNING",
-        "SUCCESS",
-        "SUCCESS_WITH_WARNINGS",
-        "DRY_RUN",
-        "FAILED",
-        "ABORTED",
-    }:
-        status = "SUCCESS"
-    pipeline.add_child(year=year, run_id=str(run_id), status=status, path=rel_path)
-    if dry_flag:
-        return
-    validations = getattr(ctx, "validations", None) or {}
-    layers = getattr(ctx, "layers", None) or {}
-    pipeline.set_validation(str(year), validations)
-    for layer_name in ("raw", "clean", "mart"):
-        layer_info = layers.get(layer_name) or {}
-        val = validations.get(layer_name) or {}
-        layer_status = layer_info.get("status")
-        if layer_status is None and not val:
-            continue
-        if layer_status == "FAILED":
-            execution = "FAILED"
-        elif layer_status == "SUCCESS":
-            execution = "SUCCESS"
-        else:
-            execution = "NOT_RUN"
-        passed = val.get("passed")
-        if passed is True:
-            validation = "PASSED"
-        elif passed is False:
-            validation = "FAILED"
-        else:
-            validation = "NOT_RUN"
-        publication = (
-            "PUBLISHED" if execution == "SUCCESS" and validation == "PASSED" else "NOT_PUBLISHED"
-        )
-        error: str | None = None
-        if execution == "FAILED":
-            error = getattr(ctx, "error", None)
-        elif validation == "FAILED":
-            errors = val.get("errors") or []
-            error = str(errors[0]) if errors else None
-        pipeline.record_stage(
-            layer_name,
-            year=year,
-            execution=execution,
-            validation=validation,
-            publication=publication,
-            error=error,
-        )
 
 
 def _run_pipeline(
@@ -1090,7 +1088,9 @@ def _run_pipeline(
                 failed_ctx = getattr(exc, "context", None)
                 failed_validations: dict[str, Any] = {}
                 if failed_ctx is not None:
-                    _record_year_run_in_pipeline(pipeline, cfg, year, failed_ctx, dry_flag=dry_flag)
+                    record_year_run_in_pipeline(
+                        pipeline, root=cfg.root, year=year, run_context=failed_ctx, dry_run=dry_flag
+                    )
                     failed_validations = getattr(failed_ctx, "validations", {}) or {}
                 else:
                     pipeline.record_stage(
@@ -1113,7 +1113,9 @@ def _run_pipeline(
             except RunContextError as exc:
                 logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
                 ctx = exc.context
-                _record_year_run_in_pipeline(pipeline, cfg, year, ctx, dry_flag=dry_flag)
+                record_year_run_in_pipeline(
+                    pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_flag
+                )
                 results["steps"][str(year)] = {
                     "run": "failed",
                     "validate": "failed",
@@ -1143,7 +1145,9 @@ def _run_pipeline(
                 pipeline_error = pipeline_error or str(exc)
                 break
 
-            _record_year_run_in_pipeline(pipeline, cfg, year, ctx, dry_flag=dry_flag)
+            record_year_run_in_pipeline(
+                pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_flag
+            )
 
             if not dry_flag:
                 required_layers: tuple[str, ...]

@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 import yaml
+from typer.testing import CliRunner
 
 from tests.contract_schemas import validate_pipeline_run_record
+from toolkit.cli.app import app
 from toolkit.cli.cmd_run import _run_pipeline
-from toolkit.core.pipeline_run import read_pipeline_run, list_pipeline_runs
+from toolkit.cli import cmd_run
+from toolkit.core.pipeline_run import list_pipeline_runs, read_pipeline_run
 
 pytestmark = [pytest.mark.contract, pytest.mark.core]
 
@@ -17,6 +20,7 @@ pytestmark = [pytest.mark.contract, pytest.mark.core]
 def _write_dataset(
     tmp_path: Path,
     *,
+    name: str = "demo",
     years: list[int] | None = None,
     fail_on_error: bool = True,
     clean_sql: str = "SELECT CAST(valore AS INTEGER) AS valore FROM raw_input",
@@ -34,7 +38,7 @@ def _write_dataset(
     tables = mart_tables or [{"name": "totale", "sql": "sql/mart.sql"}]
     config: dict = {
         "root": str(tmp_path / "out"),
-        "dataset": {"name": "demo", "years": years},
+        "dataset": {"name": name, "years": years},
         "raw": {
             "sources": [
                 {
@@ -57,8 +61,8 @@ def _write_dataset(
     return config_path, tmp_path / "out"
 
 
-def _assert_valid_pipeline(root: Path, pipeline_id: str) -> dict:
-    record = read_pipeline_run(root, "demo", pipeline_id)
+def _assert_valid_pipeline(root: Path, pipeline_id: str, dataset: str = "demo") -> dict:
+    record = read_pipeline_run(root, dataset, pipeline_id)
     assert validate_pipeline_run_record(record) == []
     return record
 
@@ -214,3 +218,71 @@ def test_config_check_failure_writes_failed_pipeline_record(tmp_path: Path) -> N
     assert record["children"] == []
     config_stage = [s for s in record["stages"] if s["name"] == "config_check"]
     assert config_stage and config_stage[0]["validation"] == "FAILED"
+
+
+def test_step_commands_record_pipeline_runs(tmp_path: Path) -> None:
+    config_path, root = _write_dataset(tmp_path)
+    runner = CliRunner()
+    for step in ("raw", "clean", "mart"):
+        result = runner.invoke(app, ["run", step, "--config", str(config_path), "--year", "2024"])
+        assert result.exit_code == 0, result.output
+
+    records = list_pipeline_runs(root, "demo")
+    assert len(records) == 3
+    by_step = {r["steps"][0]: r for r in records}
+    assert set(by_step) == {"raw", "clean", "mart"}
+    for step, record in by_step.items():
+        assert validate_pipeline_run_record(record) == []
+        assert record["status"] == "SUCCESS"
+        assert len(record["children"]) == 1
+        assert record["children"][0]["status"] == "SUCCESS"
+        assert {s["name"] for s in record["stages"]} == {step}
+
+
+def test_python_run_wrapper_records_pipeline(tmp_path: Path) -> None:
+    config_path, root = _write_dataset(tmp_path)
+
+    cmd_run.run(step="all", config=str(config_path))
+
+    records = list_pipeline_runs(root, "demo")
+    assert len(records) == 1
+    record = records[0]
+    assert validate_pipeline_run_record(record) == []
+    assert record["status"] == "SUCCESS"
+    assert record["steps"] == ["all"]
+    assert [c["year"] for c in record["children"]] == [2024]
+    assert {s["name"] for s in record["stages"]} == {"raw", "clean", "mart"}
+
+
+def test_support_dataset_gets_own_pipeline_run(tmp_path: Path) -> None:
+    candidate_dir = tmp_path / "candidate"
+    support_dir = tmp_path / "support_ds"
+    candidate_config, candidate_root = _write_dataset(candidate_dir, name="candidate")
+    support_config, support_root = _write_dataset(support_dir, name="support_ds")
+
+    config = yaml.safe_load(candidate_config.read_text(encoding="utf-8"))
+    config["support"] = [
+        {
+            "name": "sup",
+            "type": "dataset",
+            "config": str(support_config),
+            "years": [2024],
+        }
+    ]
+    candidate_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+
+    results = _run_pipeline(str(candidate_config), dry_run=False)
+
+    assert results["status"] == "passed"
+    candidate_records = list_pipeline_runs(candidate_root, "candidate")
+    assert len(candidate_records) == 1
+    assert validate_pipeline_run_record(candidate_records[0]) == []
+    assert candidate_records[0]["status"] == "SUCCESS"
+
+    support_records = list_pipeline_runs(support_root, "support_ds")
+    assert len(support_records) == 1
+    support_record = support_records[0]
+    assert validate_pipeline_run_record(support_record) == []
+    assert support_record["status"] == "SUCCESS"
+    assert [c["year"] for c in support_record["children"]] == [2024]
+    assert {s["name"] for s in support_record["stages"]} == {"raw", "clean", "mart"}

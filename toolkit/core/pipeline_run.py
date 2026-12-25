@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from toolkit.core.paths import to_root_relative
 from toolkit.core.run_context import _close_orphan_runs, _duration_seconds, _now_iso
 from toolkit.core.run_records import read_run_record, write_run_record
 from toolkit.version import __version__
@@ -254,3 +255,69 @@ class PipelineRunContext:
 
     def mark_dry_run(self) -> None:
         self.finish(status="DRY_RUN")
+
+
+def record_year_run_in_pipeline(
+    pipeline: PipelineRunContext,
+    *,
+    root: str | Path,
+    year: int,
+    run_context: Any,
+    dry_run: bool = False,
+) -> None:
+    """Registra nel PipelineRun un child annuale e i tre fatti dei layer."""
+    run_id = getattr(run_context, "run_id", None)
+    if not run_id:
+        return
+    ctx_path = getattr(run_context, "path", None)
+    rel_path: str | None = None
+    if ctx_path is not None:
+        try:
+            rel_path = to_root_relative(Path(ctx_path), Path(root))
+        except ValueError:
+            rel_path = None
+    status = getattr(run_context, "status", "SUCCESS")
+    if status not in PIPELINE_RUN_STATUSES:
+        status = "SUCCESS"
+    pipeline.add_child(year=year, run_id=str(run_id), status=status, path=rel_path)
+    if dry_run:
+        return
+    validations = getattr(run_context, "validations", None) or {}
+    layers = getattr(run_context, "layers", None) or {}
+    pipeline.set_validation(str(year), validations)
+    for layer_name in ("raw", "clean", "mart"):
+        layer_info = layers.get(layer_name) or {}
+        val = validations.get(layer_name) or {}
+        layer_status = layer_info.get("status")
+        if (layer_status is None or layer_status == "PENDING") and not val:
+            continue
+        if layer_status == "FAILED":
+            execution = "FAILED"
+        elif layer_status == "SUCCESS":
+            execution = "SUCCESS"
+        else:
+            execution = "NOT_RUN"
+        passed = val.get("passed")
+        if passed is True:
+            validation = "PASSED"
+        elif passed is False:
+            validation = "FAILED"
+        else:
+            validation = "NOT_RUN"
+        publication = (
+            "PUBLISHED" if execution == "SUCCESS" and validation == "PASSED" else "NOT_PUBLISHED"
+        )
+        error: str | None = None
+        if execution == "FAILED":
+            error = getattr(run_context, "error", None)
+        elif validation == "FAILED":
+            errors = val.get("errors") or []
+            error = str(errors[0]) if errors else None
+        pipeline.record_stage(
+            layer_name,
+            year=year,
+            execution=execution,
+            validation=validation,
+            publication=publication,
+            error=error,
+        )

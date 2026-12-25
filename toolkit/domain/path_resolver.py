@@ -101,6 +101,16 @@ def _mart_paths(
     }
 
 
+def _not_applicable_publication() -> dict[str, Any]:
+    return {
+        "status": "not_applicable",
+        "errors": [],
+        "warnings": [],
+        "checked": 0,
+        "outputs": [],
+    }
+
+
 def _combine_publication(checks: list[dict[str, Any]]) -> dict[str, Any]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -128,8 +138,18 @@ def _combine_publication(checks: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def payload_for_year(cfg, year: int) -> dict[str, Any]:
-    """Costruisce il payload diagnostico per un dataset/year."""
+def payload_for_year(
+    cfg,
+    year: int,
+    *,
+    include_publication: bool = True,
+) -> dict[str, Any]:
+    """Costruisce il payload diagnostico per un dataset/year.
+
+    ``include_publication=False`` evita di verificare hash/bytes di tutti i
+    layer quando il chiamante deve solo risolvere path (poi il consumer mirato
+    verifica il solo file che legge).
+    """
     root = Path(cfg.root)
     run_dir = get_run_dir(root, cfg.dataset, year)
     mart_tables = cfg.mart.tables
@@ -159,20 +179,45 @@ def payload_for_year(cfg, year: int) -> dict[str, Any]:
         latest_payload = None
 
     raw_paths = _raw_output_paths(root, cfg.dataset, year)
-    raw_paths["publication"] = verify_publication(Path(raw_paths["dir"])).to_dict()
     clean_paths = _clean_paths(root, cfg.dataset, year)
-    clean_paths["publication"] = verify_publication(Path(clean_paths["dir"])).to_dict()
     mart_paths = _mart_paths(root, cfg.dataset, year, mart_tables)
-    mart_checks = [verify_publication(Path(mart_paths["dir"])).to_dict()]
-    flat_expected = any(
-        bool(t.get("years")) if isinstance(t, dict) else bool(getattr(t, "years", None))
-        for t in mart_tables
-    )
-    if flat_expected:
-        mart_checks.append(
-            verify_publication(layer_dataset_dir(root, "mart", cfg.dataset)).to_dict()
+    if include_publication:
+        raw_applicable = not (cfg.is_mart_only or cfg.raw_disabled)
+        clean_applicable = not cfg.is_mart_only
+        mart_applicable = bool(mart_tables)
+        raw_paths["publication"] = (
+            verify_publication(Path(raw_paths["dir"])).to_dict()
+            if raw_applicable
+            else _not_applicable_publication()
         )
-    mart_paths["publication"] = _combine_publication(mart_checks)
+        clean_paths["publication"] = (
+            verify_publication(Path(clean_paths["dir"])).to_dict()
+            if clean_applicable
+            else _not_applicable_publication()
+        )
+        if mart_applicable:
+            per_year_expected = any(
+                not bool(t.get("years"))
+                if isinstance(t, dict)
+                else not bool(getattr(t, "years", None))
+                for t in mart_tables
+                if (t.get("name") if isinstance(t, dict) else getattr(t, "name", None))
+            )
+            flat_expected = any(
+                bool(t.get("years")) if isinstance(t, dict) else bool(getattr(t, "years", None))
+                for t in mart_tables
+                if (t.get("name") if isinstance(t, dict) else getattr(t, "name", None))
+            )
+            mart_checks: list[dict[str, Any]] = []
+            if per_year_expected or (not per_year_expected and not flat_expected):
+                mart_checks.append(verify_publication(Path(mart_paths["dir"])).to_dict())
+            if flat_expected:
+                mart_checks.append(
+                    verify_publication(layer_dataset_dir(root, "mart", cfg.dataset)).to_dict()
+                )
+            mart_paths["publication"] = _combine_publication(mart_checks)
+        else:
+            mart_paths["publication"] = _not_applicable_publication()
 
     return {
         "dataset": cfg.dataset,

@@ -27,6 +27,7 @@ from toolkit.core.paths import (
     layer_year_dir,
     to_root_relative,
 )
+from toolkit.core.publication import verify_publication
 from toolkit.core.validation import (
     ValidationResult,
     build_validation_summary,
@@ -104,6 +105,7 @@ def validate_clean(
     ranges: dict[str, RangeRuleConfig | dict[str, float]] | None = None,
     max_null_pct: dict[str, float] | None = None,
     min_rows: int | None = None,
+    display_path: str | Path | None = None,
 ) -> ValidationResult:
     """
     Validate CLEAN parquet output with optional rule-based checks.
@@ -138,7 +140,8 @@ def validate_clean(
     warnings: list[str] = []
 
     p = Path(parquet_path)
-    path_value = to_root_relative(p, Path(root)) if root is not None else str(p)
+    reported_p = Path(display_path) if display_path is not None else p
+    path_value = to_root_relative(reported_p, Path(root)) if root is not None else str(reported_p)
     if not p.exists():
         return ValidationResult(
             ok=False,
@@ -208,11 +211,17 @@ def validate_promotion(
     root: str | Path | None = None,
     transition: TransitionConfig | None = None,
     logger=None,
+    logical_clean_dir: str | Path | None = None,
 ) -> ValidationResult:
     raw_path = Path(raw_dir)
     clean_path = Path(clean_dir)
+    reported_clean_path = Path(logical_clean_dir) if logical_clean_dir is not None else clean_path
     raw_value = to_root_relative(raw_path, Path(root)) if root is not None else str(raw_path)
-    clean_value = to_root_relative(clean_path, Path(root)) if root is not None else str(clean_path)
+    clean_value = (
+        to_root_relative(reported_clean_path, Path(root))
+        if root is not None
+        else str(reported_clean_path)
+    )
 
     errors: list[str] = []
     warnings: list[str] = []
@@ -316,9 +325,20 @@ def validate_promotion(
     )
 
 
-def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -> dict[str, Any]:
-    out_dir = layer_year_dir(cfg.root, "clean", cfg.dataset, year)
+def run_clean_validation(
+    cfg,
+    year: int,
+    logger,
+    *,
+    sample_mode: bool = False,
+    layer_dir: Path | None = None,
+    logical_dir: Path | None = None,
+) -> dict[str, Any]:
+    final_dir = layer_year_dir(cfg.root, "clean", cfg.dataset, year)
+    out_dir = Path(layer_dir) if layer_dir is not None else final_dir
+    reported_dir = Path(logical_dir) if logical_dir is not None else final_dir
     parquet = out_dir / f"{cfg.dataset}_{year}_clean.parquet"
+    display_parquet = reported_dir / f"{cfg.dataset}_{year}_clean.parquet"
 
     validate_rules = cfg.clean.validate.to_dict() if cfg.clean.validate else {}
     spec = CleanValidationSpec.from_dict(
@@ -401,6 +421,7 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
         ranges=spec.ranges,
         max_null_pct=spec.max_null_pct,
         min_rows=spec.min_rows,
+        display_path=display_parquet,
     )
 
     # column type sanity check (non bloccante, solo warning)
@@ -436,7 +457,7 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
             warnings=[],
             summary={
                 "raw_dir": None,
-                "clean_dir": str(out_dir),
+                "clean_dir": str(reported_dir),
                 "clean_row_count": result.summary.get("row_count"),
                 "skipped": "raw_disabled",
             },
@@ -448,8 +469,10 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
             root=cfg.root,
             transition=transition,
             logger=logger,
+            logical_clean_dir=reported_dir,
         )
-    merged_errors = result.errors + promotion_result.errors
+    publication = verify_publication(out_dir)
+    merged_errors = result.errors + promotion_result.errors + list(publication.errors)
     merged_warnings = result.warnings + promotion_result.warnings
 
     clean_cols = result.summary.get("columns") or []
@@ -635,6 +658,7 @@ def run_clean_validation(cfg, year: int, logger, *, sample_mode: bool = False) -
             **({"raw_probe_source": raw_probe_source} if raw_probe_source else {}),
         },
         "columns": clean_cols,
+        "publication": publication.to_dict(),
         **({"rules": rules} if rules else {}),
     }
     merged_sections = {**(result.sections or {}), **(promotion_result.sections or {})}

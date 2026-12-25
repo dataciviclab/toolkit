@@ -21,6 +21,7 @@ from toolkit.core.pipeline_run import (
     finalize_pipeline_on_error,
     record_year_run_in_pipeline,
 )
+from toolkit.core.publication import discard_staging, prepare_staging, publish_staged
 from toolkit.core.run_context import RunContext
 from toolkit.domain.sql_validation import validate_sql_dry_run
 from toolkit.mart.run import run_mart, run_mart_multi_year
@@ -54,11 +55,35 @@ def _validation_runner(
 ):
     if layer_name == "raw":
         fn = validate_raw_fn or run_raw_validation
-        return lambda cfg, year, logger: fn(cfg.root, cfg.dataset, year, logger)
-    if layer_name == "clean":
-        return validate_clean_fn or run_clean_validation
-    if layer_name == "mart":
-        return validate_mart_fn or run_mart_validation
+
+        def _raw(cfg, year, logger, *, sample_mode=False, layer_dir=None, logical_dir=None):
+            del sample_mode, logical_dir
+            kwargs: dict[str, Any] = {}
+            if layer_dir is not None:
+                kwargs["layer_dir"] = layer_dir
+            return fn(cfg.root, cfg.dataset, year, logger, **kwargs)
+
+        return _raw
+    if layer_name in ("clean", "mart"):
+        layer_validator: Callable[..., dict[str, Any]] = (
+            validate_clean_fn
+            if layer_name == "clean" and validate_clean_fn is not None
+            else validate_mart_fn
+            if layer_name == "mart" and validate_mart_fn is not None
+            else run_clean_validation
+            if layer_name == "clean"
+            else run_mart_validation
+        )
+
+        def _layer(cfg, year, logger, *, sample_mode=False, layer_dir=None, logical_dir=None):
+            kwargs: dict[str, Any] = {"sample_mode": sample_mode}
+            if layer_dir is not None:
+                kwargs["layer_dir"] = layer_dir
+            if logical_dir is not None:
+                kwargs["logical_dir"] = logical_dir
+            return layer_validator(cfg, year, logger, **kwargs)
+
+        return _layer
     raise ValueError(f"Unsupported validation layer: {layer_name}")
 
 
@@ -164,16 +189,38 @@ def execute_layer(
 
     layer_logger = bind_logger(base_logger, layer=layer_name)
     context.start_layer(layer_name)
+    staged = prepare_staging(cfg.root, layer_name, cfg.dataset, year)
     try:
-        metrics = layer_fn(*args, logger=layer_logger, **kwargs)
+        metrics = layer_fn(
+            *args,
+            logger=layer_logger,
+            stage_dir=staged.stage_dir,
+            publish=False,
+            **kwargs,
+        )
         context.complete_layer(layer_name)
         if isinstance(metrics, dict):
             context.set_layer_metrics(layer_name, **metrics)
 
         if validator is None:
-            summary = validate_layer(layer_name, cfg, year, layer_logger, sample_mode=sample_mode)
+            summary = validate_layer(
+                layer_name,
+                cfg,
+                year,
+                layer_logger,
+                sample_mode=sample_mode,
+                layer_dir=staged.stage_dir,
+                logical_dir=staged.final_dir,
+            )
         else:
-            summary = validator(cfg, year, layer_logger, sample_mode=sample_mode)
+            summary = validator(
+                cfg,
+                year,
+                layer_logger,
+                sample_mode=sample_mode,
+                layer_dir=staged.stage_dir,
+                logical_dir=staged.final_dir,
+            )
         context.set_validation(layer_name, summary)
         layer_validations[layer_name] = summary
 
@@ -184,11 +231,19 @@ def execute_layer(
             fail_on_error=fail_on_error,
             logger=layer_logger,
         )
-        if not gate_ok:
+        if gate_ok:
+            publish_staged(
+                staged,
+                cleanup_stale_parquet=(layer_name == "mart"),
+                logger=base_logger,
+            )
+        else:
+            discard_staging(staged)
             has_warnings = True
 
         return {"ok": gate_ok, "validations": layer_validations, "has_warnings": has_warnings}
     except Exception as exc:
+        discard_staging(staged)
         try:
             context.fail_layer(layer_name, str(exc))
         except Exception as persist_exc:
@@ -228,21 +283,27 @@ def validate_layer(
     logger,
     *,
     sample_mode: bool = False,
+    layer_dir=None,
+    logical_dir=None,
     validate_raw_fn: Callable[..., dict[str, Any]] | None = None,
     validate_clean_fn: Callable[..., dict[str, Any]] | None = None,
     validate_mart_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run validation on a completed layer. Returns validation summary dict."""
-    validation_kwargs = {}
-    if layer_name in ("clean", "mart"):
-        validation_kwargs["sample_mode"] = sample_mode
     runner = _validation_runner(
         layer_name,
         validate_raw_fn=validate_raw_fn,
         validate_clean_fn=validate_clean_fn,
         validate_mart_fn=validate_mart_fn,
     )
-    return runner(cfg, year, logger, **validation_kwargs)
+    return runner(
+        cfg,
+        year,
+        logger,
+        sample_mode=sample_mode,
+        layer_dir=layer_dir,
+        logical_dir=logical_dir,
+    )
 
 
 def apply_validation_gate(
@@ -407,10 +468,24 @@ def run_year(
         ),
     }
 
-    def _call_validator(layer_name, cfg_arg, year_arg, logger_arg, *, sample_mode_arg):
-        if layer_name == "raw":
-            return validators[layer_name](cfg_arg, year_arg, logger_arg)
-        return validators[layer_name](cfg_arg, year_arg, logger_arg, sample_mode=sample_mode_arg)
+    def _call_validator(
+        layer_name,
+        cfg_arg,
+        year_arg,
+        logger_arg,
+        *,
+        sample_mode_arg,
+        layer_dir=None,
+        logical_dir=None,
+    ):
+        return validators[layer_name](
+            cfg_arg,
+            year_arg,
+            logger_arg,
+            sample_mode=sample_mode_arg,
+            layer_dir=layer_dir,
+            logical_dir=logical_dir,
+        )
 
     try:
         if "raw" in layers_to_run:
@@ -434,8 +509,16 @@ def run_year(
                 sample_mode=sample_mode,
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,
-                validator=lambda c, y, lg, sample_mode=False: _call_validator(
-                    "raw", c, y, lg, sample_mode_arg=sample_mode
+                validator=lambda c, y, lg, sample_mode=False, layer_dir=None, logical_dir=None: (
+                    _call_validator(
+                        "raw",
+                        c,
+                        y,
+                        lg,
+                        sample_mode_arg=sample_mode,
+                        layer_dir=layer_dir,
+                        logical_dir=logical_dir,
+                    )
                 ),
             )
             validations.update(result["validations"])
@@ -473,8 +556,16 @@ def run_year(
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,
                 run_id=context.run_id,
-                validator=lambda c, y, lg, sample_mode=False: _call_validator(
-                    "clean", c, y, lg, sample_mode_arg=sample_mode
+                validator=lambda c, y, lg, sample_mode=False, layer_dir=None, logical_dir=None: (
+                    _call_validator(
+                        "clean",
+                        c,
+                        y,
+                        lg,
+                        sample_mode_arg=sample_mode,
+                        layer_dir=layer_dir,
+                        logical_dir=logical_dir,
+                    )
                 ),
             )
             validations.update(result["validations"])
@@ -504,8 +595,16 @@ def run_year(
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,
                 run_id=context.run_id,
-                validator=lambda c, y, lg, sample_mode=False: _call_validator(
-                    "mart", c, y, lg, sample_mode_arg=sample_mode
+                validator=lambda c, y, lg, sample_mode=False, layer_dir=None, logical_dir=None: (
+                    _call_validator(
+                        "mart",
+                        c,
+                        y,
+                        lg,
+                        sample_mode_arg=sample_mode,
+                        layer_dir=layer_dir,
+                        logical_dir=logical_dir,
+                    )
                 ),
             )
             validations.update(result["validations"])

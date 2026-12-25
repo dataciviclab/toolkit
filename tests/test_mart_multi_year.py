@@ -329,9 +329,10 @@ def test_mart_only_multi_year_validation_failure(project_example: Path) -> None:
     normalized = re.sub(r"\s+", " ", result.output)
     assert re.search(r"MART multi-year validation failed", normalized), normalized
 
-    # Il metadata registra l'esito della validazione fallita.
+    # C: su validazione fallita la staging viene scartata e nulla viene
+    # pubblicato (nessun parquet, nessun metadata) nella dir finale.
     mart_dir = project_example / "_smoke_out" / "data" / "mart" / "project_example"
-    metadata = json.loads((mart_dir / "metadata.json").read_text(encoding="utf-8"))
-    validation = metadata.get("validation") or {}
-    assert validation.get("passed") is False, "multi-year validation should have failed"
-    assert len(validation.get("errors") or []) > 0, "errors should be recorded"
+    assert not (mart_dir / "solo_multi_viol.parquet").exists()
+    assert not (mart_dir / "metadata.json").exists()
+    staging = project_example / "_smoke_out" / "data" / ".staging"
+    assert not staging.exists() or not any(staging.rglob("*"))

@@ -16,9 +16,16 @@ from toolkit.core.layer_profile import (
 from toolkit.core.metadata import (
     config_hash_for_year,
     file_record,
-    merge_layer_manifest,
     operational_config_hash,
     write_metadata,
+)
+from toolkit.core.publication import (
+    PUBLICATION_SCHEMA_VERSION,
+    StagedLayer,
+    discard_staging,
+    prepare_staging,
+    publish_staged,
+    staged_from_dir,
 )
 from toolkit.core.multi_year_source import bind_multi_year_view, collect_multi_year_files
 from toolkit.core.paths import (
@@ -85,6 +92,7 @@ def _validate_multi_year_tables(
     *,
     root: str | Path | None,
     multi_year_tables: list[dict[str, Any]],
+    reported_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Valida le tabelle multi-year prodotte a livello dataset (issue #445).
 
@@ -113,6 +121,7 @@ def _validate_multi_year_tables(
         root=root,
         table_rules=multi_year_rules,
         declared_tables=list(multi_year_names),
+        reported_dir=reported_dir,
     )
 
     return {
@@ -145,170 +154,159 @@ def run_mart_multi_year(
 ) -> dict[str, Any]:
     """Run multi-year MART tables (tables with explicit ``years`` in config).
 
-    Nota provenienza: il mart multi-anno è un'operazione a livello dataset,
-    fuori da un ``RunContext`` per anno — non ha un run record proprio, quindi
-    il suo ``metadata.json`` non porta ``run_id``.
-
-    Assorbe la funzionalita' dell'ex layer cross_year: ogni tabella
-    con ``years`` viene eseguita una volta aggregando i parquet di
-    tutti gli anni specificati.
-
-    Output: ``data/mart/{dataset}/{name}.parquet`` (dataset-level, no year subdir).
+    Scrive in staging, valida le tabelle multi-year sulla staging e pubblica
+    solo se la validazione passa (output+metadata, cleanup stale dopo il
+    commit). Su validazione fallita la pubblicazione precedente resta intatta.
     """
     mart_cfg = ensure_dict(mart_cfg)
     output_cfg = ensure_dict(output_cfg)
     support_cfg = ensure_dict(support_cfg)
     root_dir = resolve_root(root)
-    multi_year_dir = layer_dataset_dir(root, "mart", dataset)
-    multi_year_dir.mkdir(parents=True, exist_ok=True)
-
+    final_dir = layer_dataset_dir(root, "mart", dataset)
     tables = mart_cfg.get("tables") or []
     multi_year_tables = [t for t in tables if isinstance(t, dict) and t.get("years")]
     if not multi_year_tables:
         return {"output_rows": 0, "output_bytes": 0, "tables_count": 0, "col_count": None}
 
-    support_payloads = resolve_support_payloads(
-        support_cfg, require_exists=True, smoke=smoke, root=Path(root_dir)
-    )
-    base_ctx = build_runtime_template_ctx(
-        dataset=dataset,
-        year=dataset_years[0] if dataset_years else 0,
-        root=root_dir,
-        base_dir=base_dir,
-        support=flatten_support_template_ctx(support_payloads),
-    )
-    years_csv = ",".join(str(y) for y in dataset_years)
-    base_ctx["years"] = years_csv
-    base_ctx["years_csv"] = years_csv
-
-    run_dir = multi_year_dir / "_run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-
-    written: list[Path] = []
-    executed: list[dict[str, Any]] = []
-    total_rows = 0
-    input_files: set[Path] = set()
-
-    with safe_connect() as con:
-        for i, table in enumerate(multi_year_tables, start=1):
-            name = table.get("name")
-            sql_rel = table.get("sql")
-            if not name or not sql_rel:
-                raise ValueError("Each mart multi-year table entry must include: name, sql")
-
-            files = collect_multi_year_files(
-                root,
-                dataset,
-                years=table.get("years", []),
-                source_layer=table.get("source_layer", "clean"),
-                source_table=table.get("source_table"),
-            )
-            input_files.update(files)
-            bind_multi_year_view(con, files, source_layer=table.get("source_layer", "clean"))
-
-            sql_path = resolve_sql_path(sql_rel, base_dir=base_dir)
-            if not sql_path.exists():
-                raise FileNotFoundError(f"MART multi-year SQL file not found: {sql_path}")
-
-            sql = sql_path.read_text(encoding="utf-8")
-            sql = render_template(sql, base_ctx)
-
-            rendered_sql_path: Path | None = None
-            if run_dir is not None:
-                rendered_sql_path = run_dir / f"{i:02d}_{name}_rendered.sql"
-                rendered_sql_path.write_text(sql, encoding="utf-8")
-
-            con.execute(f"CREATE OR REPLACE TABLE {name} AS {sql}")
-            output_profile = profile_relation(con, name)
-            row_count = int(output_profile.get("row_count") or 0)
-            total_rows += row_count
-
-            out = multi_year_dir / f"{name}.parquet"
-            con.execute(f"COPY {name} TO '{out}' ({parquet_copy_options(table)});")
-
-            written.append(out)
-            executed.append(
-                {
-                    "name": name,
-                    "sql": serialize_metadata_path(sql_path, base_dir),
-                    "sql_rendered": serialize_metadata_path(rendered_sql_path, root_dir),
-                    "output": serialize_metadata_path(out, root_dir),
-                    "years": table.get("years", []),
-                    "source_layer": table.get("source_layer", "clean"),
-                    "source_table": table.get("source_table"),
-                    "source_inputs": [serialize_metadata_path(p, root_dir) for p in files],
-                }
-            )
-
-    # Validazione delle tabelle multi-year a livello dataset (issue #445):
-    # le table_rules/required_tables delle tabelle con years vengono
-    # applicate qui, dopo la produzione. Prima questa validazione non
-    # esisteva: le regole multi-year non venivano mai applicate.
-    _cleanup_stale_mart_outputs(
-        multi_year_dir,
-        {str(t.get("name")) for t in multi_year_tables if t.get("name")},
-        logger,
-    )
-    validation_result = _validate_multi_year_tables(
-        multi_year_dir,
-        mart_cfg,
-        root=root_dir,
-        multi_year_tables=multi_year_tables,
-    )
-
-    outputs = [file_record(p) for p in written]
-    metadata_payload: dict[str, Any] = {
-        "layer": "mart_multi_year",
-        "dataset": dataset,
-        "years": dataset_years,
-        "config_hash": config_hash_for_year(base_dir, dataset_years[0]) if dataset_years else None,
-        "operational_config_hash": operational_config_hash(
-            "mart",
-            dataset=dataset,
-            year=None,
-            base_dir=base_dir,
-            mart_cfg=mart_cfg,
-            support_cfg=support_cfg or [],
-        ),
-        "outputs": outputs,
-        # Gli input del mart multi-anno: ogni tabella legge N parquet clean
-        # (uno per anno). Senza questo elenco il sidecar a livello dataset non
-        # dice da dove viene, e la provenienza non può risalire al clean.
-        "inputs": [file_record(p) for p in sorted(input_files)],
-        "output_paths": [serialize_metadata_path(p, root_dir) for p in written],
-        "tables": executed,
-        "validation": validation_result,
-    }
-    if source_id:
-        metadata_payload["source_id"] = source_id
-    metadata_path = write_metadata(multi_year_dir, metadata_payload)
-    merge_layer_manifest(
-        multi_year_dir,
-        metadata_path=metadata_path.name,
-        outputs=outputs,
-    )
-    total_bytes = sum(p.stat().st_size for p in written if p.exists())
-    col_count = (
-        sum(
-            len(t.get("output_profile", {}).get("columns", []))
-            for t in executed
-            if "output_profile" in t
+    staged = prepare_staging(root, "mart", dataset, None)
+    multi_year_dir = staged.stage_dir
+    try:
+        support_payloads = resolve_support_payloads(
+            support_cfg, require_exists=True, smoke=smoke, root=Path(root_dir)
         )
-        or None
-    )
-    logger.info("MART multi-year -> %s (%d tables)", multi_year_dir, len(written))
-    if not validation_result["passed"]:
-        # La validazione delle tabelle multi-year è fallita: segnalare nel
-        # ritorno per far fallire il run (fail_on_error gestito dal chiamante).
-        logger.error("MART multi-year validation failed: %s", validation_result["errors"])
-    return {
-        "output_rows": total_rows,
-        "output_bytes": total_bytes,
-        "tables_count": len(written),
-        "col_count": col_count,
-        "validation_passed": validation_result["passed"],
-        "validation_errors": validation_result["errors"],
-    }
+        base_ctx = build_runtime_template_ctx(
+            dataset=dataset,
+            year=dataset_years[0] if dataset_years else 0,
+            root=root_dir,
+            base_dir=base_dir,
+            support=flatten_support_template_ctx(support_payloads),
+        )
+        years_csv = ",".join(str(y) for y in dataset_years)
+        base_ctx["years"] = years_csv
+        base_ctx["years_csv"] = years_csv
+
+        run_dir = multi_year_dir / "_run"
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        written: list[Path] = []
+        executed: list[dict[str, Any]] = []
+        total_rows = 0
+        input_files: set[Path] = set()
+
+        with safe_connect() as con:
+            for i, table in enumerate(multi_year_tables, start=1):
+                name = table.get("name")
+                sql_rel = table.get("sql")
+                if not name or not sql_rel:
+                    raise ValueError("Each mart multi-year table entry must include: name, sql")
+
+                files = collect_multi_year_files(
+                    root,
+                    dataset,
+                    years=table.get("years", []),
+                    source_layer=table.get("source_layer", "clean"),
+                    source_table=table.get("source_table"),
+                )
+                input_files.update(files)
+                bind_multi_year_view(con, files, source_layer=table.get("source_layer", "clean"))
+
+                sql_path = resolve_sql_path(sql_rel, base_dir=base_dir)
+                if not sql_path.exists():
+                    raise FileNotFoundError(f"MART multi-year SQL file not found: {sql_path}")
+
+                sql = sql_path.read_text(encoding="utf-8")
+                sql = render_template(sql, base_ctx)
+
+                rendered_sql_path: Path | None = None
+                if run_dir is not None:
+                    rendered_sql_path = run_dir / f"{i:02d}_{name}_rendered.sql"
+                    rendered_sql_path.write_text(sql, encoding="utf-8")
+
+                con.execute(f"CREATE OR REPLACE TABLE {name} AS {sql}")
+                output_profile = profile_relation(con, name)
+                row_count = int(output_profile.get("row_count") or 0)
+                total_rows += row_count
+
+                out = multi_year_dir / f"{name}.parquet"
+                con.execute(f"COPY {name} TO '{out}' ({parquet_copy_options(table)});")
+
+                written.append(out)
+                executed.append(
+                    {
+                        "name": name,
+                        "sql": serialize_metadata_path(sql_path, base_dir),
+                        "sql_rendered": serialize_metadata_path(
+                            final_dir / "_run" / f"{i:02d}_{name}_rendered.sql", root_dir
+                        ),
+                        "output": serialize_metadata_path(final_dir / f"{name}.parquet", root_dir),
+                        "years": table.get("years", []),
+                        "source_layer": table.get("source_layer", "clean"),
+                        "source_table": table.get("source_table"),
+                        "source_inputs": [serialize_metadata_path(p, root_dir) for p in files],
+                    }
+                )
+
+        validation_result = _validate_multi_year_tables(
+            multi_year_dir,
+            mart_cfg,
+            root=root_dir,
+            multi_year_tables=multi_year_tables,
+            reported_dir=final_dir,
+        )
+        if not validation_result["passed"]:
+            discard_staging(staged)
+            logger.error("MART multi-year validation failed: %s", validation_result["errors"])
+            return {
+                "output_rows": total_rows,
+                "output_bytes": 0,
+                "tables_count": len(written),
+                "col_count": None,
+                "validation_passed": False,
+                "validation_errors": validation_result["errors"],
+            }
+
+        outputs = [file_record(p) for p in written]
+        metadata_payload: dict[str, Any] = {
+            "layer": "mart_multi_year",
+            "dataset": dataset,
+            "years": dataset_years,
+            "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
+            "config_hash": (
+                config_hash_for_year(base_dir, dataset_years[0]) if dataset_years else None
+            ),
+            "operational_config_hash": operational_config_hash(
+                "mart",
+                dataset=dataset,
+                year=None,
+                base_dir=base_dir,
+                mart_cfg=mart_cfg,
+                support_cfg=support_cfg or [],
+            ),
+            "outputs": outputs,
+            "inputs": [file_record(p) for p in sorted(input_files)],
+            "output_paths": [
+                serialize_metadata_path(final_dir / p.name, root_dir) for p in written
+            ],
+            "tables": executed,
+            "validation": validation_result,
+        }
+        if source_id:
+            metadata_payload["source_id"] = source_id
+        write_metadata(multi_year_dir, metadata_payload)
+        total_bytes = sum(p.stat().st_size for p in written if p.exists())
+        publish_staged(staged, cleanup_stale_parquet=True, logger=logger)
+        logger.info("MART multi-year -> %s (%d tables)", final_dir, len(written))
+        return {
+            "output_rows": total_rows,
+            "output_bytes": total_bytes,
+            "tables_count": len(written),
+            "col_count": None,
+            "validation_passed": True,
+            "validation_errors": [],
+        }
+    except BaseException:
+        discard_staging(staged)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +454,7 @@ def _run_hierarchy_levels(
 # ---------------------------------------------------------------------------
 
 
-def run_mart(
+def _run_mart_impl(
     dataset: str,
     year: int,
     root: str | None,
@@ -470,6 +468,8 @@ def run_mart(
     source_id: str | None = None,
     smoke: bool = False,
     run_id: str | None = None,
+    work_dir: Path | None = None,
+    logical_dir: Path | None = None,
 ):
     mart_cfg = ensure_dict(mart_cfg)
     clean_cfg = ensure_dict(clean_cfg)
@@ -477,7 +477,8 @@ def run_mart(
     support_cfg = ensure_dict(support_cfg)
     root_dir = resolve_root(root)
     clean_dir = layer_year_dir(root, "clean", dataset, year)
-    mart_dir = layer_year_dir(root, "mart", dataset, year)
+    logical_mart_dir = logical_dir or layer_year_dir(root, "mart", dataset, year)
+    mart_dir = work_dir or logical_mart_dir
     mart_dir.mkdir(parents=True, exist_ok=True)
 
     clean_sql_configured = bool((clean_cfg or {}).get("sql"))
@@ -587,8 +588,15 @@ def run_mart(
                 {
                     "name": name,
                     "sql": serialize_metadata_path(sql_path, base_dir),
-                    "sql_rendered": serialize_metadata_path(rendered_sql_path, root_dir),
-                    "output": serialize_metadata_path(out, root_dir),
+                    "sql_rendered": serialize_metadata_path(
+                        logical_mart_dir / "_run" / rendered_sql_path.name
+                        if rendered_sql_path is not None
+                        else None,
+                        root_dir,
+                    ),
+                    "output": serialize_metadata_path(
+                        logical_mart_dir / f"{name}.parquet", root_dir
+                    ),
                 }
             )
 
@@ -608,13 +616,13 @@ def run_mart(
 
     declared_names = {str(t.get("name")) for t in single_year_tables if t.get("name")}
     declared_names.update(str(e["name"]) for e in executed if e.get("name"))
-    _cleanup_stale_mart_outputs(mart_dir, declared_names, logger)
 
     outputs = [file_record(p) for p in written]
     metadata_payload: dict[str, Any] = {
         "layer": "mart",
         "dataset": dataset,
         "year": year,
+        "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
         "config_hash": config_hash_for_year(base_dir, year),
         "operational_config_hash": operational_config_hash(
             "mart",
@@ -626,7 +634,9 @@ def run_mart(
         ),
         "inputs": [file_record(p) for p in clean_files],
         "outputs": outputs,
-        "output_paths": [serialize_metadata_path(p, root_dir) for p in written],
+        "output_paths": [
+            serialize_metadata_path(logical_mart_dir / p.name, root_dir) for p in written
+        ],
         "template_ctx": public_template_ctx(template_ctx),
         "tables": executed,
         "hierarchy_enabled": bool(mart_cfg.get("hierarchy")),
@@ -638,15 +648,7 @@ def run_mart(
         metadata_payload["source_id"] = source_id
     if run_id:
         metadata_payload["run_id"] = run_id
-    metadata_path = write_metadata(
-        mart_dir,
-        metadata_payload,
-    )
-    merge_layer_manifest(
-        mart_dir,
-        metadata_path=metadata_path.name,
-        outputs=outputs,
-    )
+    write_metadata(mart_dir, metadata_payload)
     total_bytes = sum(p.stat().st_size for p in written if p.exists())
     col_count = (
         sum(len(tp.get("columns", [])) for tp in table_profiles.values())
@@ -655,13 +657,64 @@ def run_mart(
     )
     logger.info(
         "MART -> %s (%d tables, %d rows)",
-        short_path(mart_dir, root),
+        short_path(logical_mart_dir, root),
         len(written),
         total_rows,
     )
-    return {
-        "output_rows": total_rows,
-        "output_bytes": total_bytes,
-        "tables_count": len(written),
-        "col_count": col_count,
-    }
+    return (
+        {
+            "output_rows": total_rows,
+            "output_bytes": total_bytes,
+            "tables_count": len(written),
+            "col_count": col_count,
+        },
+        declared_names,
+    )
+
+
+def run_mart(
+    dataset: str,
+    year: int,
+    root: str | None,
+    mart_cfg: dict,
+    logger,
+    *,
+    base_dir: Path | None = None,
+    clean_cfg: dict[str, Any] | None = None,
+    output_cfg: dict[str, Any] | None = None,
+    support_cfg: list[dict[str, Any]] | None = None,
+    source_id: str | None = None,
+    smoke: bool = False,
+    run_id: str | None = None,
+    stage_dir: Path | None = None,
+    publish: bool = True,
+):
+    own_staging = stage_dir is None
+    if stage_dir is None:
+        staged: StagedLayer = prepare_staging(root, "mart", dataset, year, stage_id=run_id)
+    else:
+        staged = staged_from_dir(root, "mart", dataset, year, Path(stage_dir))
+    try:
+        result, _declared = _run_mart_impl(
+            dataset,
+            year,
+            root,
+            mart_cfg,
+            logger,
+            base_dir=base_dir,
+            clean_cfg=clean_cfg,
+            output_cfg=output_cfg,
+            support_cfg=support_cfg,
+            source_id=source_id,
+            smoke=smoke,
+            run_id=run_id,
+            work_dir=staged.stage_dir,
+            logical_dir=staged.final_dir,
+        )
+    except BaseException:
+        if own_staging:
+            discard_staging(staged)
+        raise
+    if own_staging and publish:
+        publish_staged(staged, cleanup_stale_parquet=True, logger=logger)
+    return result

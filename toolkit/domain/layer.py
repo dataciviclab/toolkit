@@ -20,6 +20,7 @@ from toolkit.core.duckdb_shape import parquet_preview
 from toolkit.core.io import read_json_or_none, read_yaml
 from toolkit.core.paths import RAW_PROFILE, RAW_SUGGESTED_READ
 from toolkit.domain.inspect_utils import _read_parquet_preview
+from toolkit.core.publication import assert_published_file
 from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
 
 # ---------------------------------------------------------------------------
@@ -193,8 +194,6 @@ def _strip_sql_comments_and_strings(sql: str) -> str:
 
 def raw_profile(config_path: str, year: int | None = None) -> dict[str, Any]:
     """Legge il profilo raw (raw_profile.json o suggested_read.yml)."""
-    from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
-
     cfg = load_config(config_path)
     if year is None:
         year = max(cfg.years) if cfg.years else 0
@@ -271,8 +270,6 @@ def clean_preview(
     mart_name: str | None = None,
 ) -> dict[str, Any]:
     """Preview dati da un parquet clean o mart."""
-    from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
-
     cfg = load_config(config_path)
     if year is None:
         year = max(cfg.years) if cfg.years else 0
@@ -311,6 +308,7 @@ def raw_preview(config_path: str, year: int | None = None, limit: int = 20) -> d
     raw_file = raw_dir / primary_file
     if not raw_file.exists():
         raise FileNotFoundError(f"Raw file non trovato: {raw_file}")
+    assert_published_file(raw_file, layer_dir=raw_dir)
 
     suffix = raw_file.suffix.lower()
     if suffix in (".csv", ".tsv", ".txt"):
@@ -545,6 +543,7 @@ def _layer_sql_raw(
     raw_file = raw_dir / primary_file
     if not raw_file.exists():
         raise FileNotFoundError(f"Raw file non trovato: {raw_file}")
+    assert_published_file(raw_file, layer_dir=raw_dir)
 
     from toolkit.core.sql_utils import sql_literal as _sq
 

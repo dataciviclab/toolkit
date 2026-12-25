@@ -12,6 +12,7 @@ questa directory.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -22,6 +23,8 @@ from toolkit.core.paths import to_root_relative
 from toolkit.core.run_context import _close_orphan_runs, _duration_seconds, _now_iso
 from toolkit.core.run_records import read_run_record, write_run_record
 from toolkit.version import __version__
+
+logger = logging.getLogger(__name__)
 
 PIPELINE_RUNS_DIRNAME = "_pipeline"
 PIPELINE_RUN_RECORD_TYPE = "pipeline_run"
@@ -51,6 +54,19 @@ def pipeline_run_path(root: str | Path, dataset: str, pipeline_run_id: str) -> P
     return get_pipeline_run_dir(root, dataset) / f"{pipeline_run_id}.json"
 
 
+def _normalize_pipeline_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Compatibilità reader con record precedenti a ``failure_kind``."""
+    if "failure_kind" not in record:
+        status = record.get("status")
+        if status == "FAILED":
+            record["failure_kind"] = "blocking"
+        elif status == "SUCCESS_WITH_WARNINGS":
+            record["failure_kind"] = "non_blocking"
+        else:
+            record["failure_kind"] = None
+    return record
+
+
 def list_pipeline_runs(
     root: str | Path,
     dataset: str,
@@ -64,7 +80,7 @@ def list_pipeline_runs(
     records: list[dict[str, Any]] = []
     for path in sorted(pipeline_dir.glob("*.json")):
         try:
-            records.append(read_run_record(pipeline_dir, path.stem))
+            records.append(_normalize_pipeline_record(read_run_record(pipeline_dir, path.stem)))
         except Exception:
             continue
     records.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
@@ -76,11 +92,12 @@ def list_pipeline_runs(
 def read_pipeline_run(root: str | Path, dataset: str, pipeline_run_id: str) -> dict[str, Any]:
     pipeline_dir = get_pipeline_run_dir(root, dataset)
     try:
-        return read_run_record(pipeline_dir, pipeline_run_id)
+        record = read_run_record(pipeline_dir, pipeline_run_id)
     except FileNotFoundError as exc:
         raise FileNotFoundError(
             f"Pipeline run record not found: {pipeline_run_path(root, dataset, pipeline_run_id)}"
         ) from exc
+    return _normalize_pipeline_record(record)
 
 
 def latest_pipeline_run(root: str | Path, dataset: str) -> dict[str, Any]:
@@ -271,9 +288,14 @@ class PipelineRunContext:
         return "SUCCESS"
 
     def finish(self, *, status: str | None = None, error: str | None = None) -> dict[str, Any]:
-        """Chiude il PipelineRun (status esplicito o aggregato dai figli/stage)."""
-        if error is not None:
-            self.error = error
+        """Chiude il PipelineRun (status esplicito o aggregato dai figli/stage).
+
+        Idempotente: su un record già concluso non modifica nulla. Lo stato in
+        memoria viene aggiornato solo dopo il salvataggio riuscito; in caso di
+        errore di scrittura il contesto resta ``RUNNING`` e può essere ritentato.
+        """
+        if self.status != "RUNNING":
+            return self.to_dict()
         if status is not None and (status == "RUNNING" or status not in PIPELINE_RUN_STATUSES):
             raise ValueError(f"status finale non valido: {status!r}")
 
@@ -281,24 +303,34 @@ class PipelineRunContext:
         if status == "DRY_RUN":
             final_status = "DRY_RUN"
         elif status is None:
-            final_status = computed
-            if error is not None:
-                final_status = "FAILED"
+            final_status = "FAILED" if error is not None else computed
         else:
-            if _STATUS_RANK[status] >= _STATUS_RANK[computed]:
-                final_status = status
-            else:
-                final_status = computed
+            final_status = status if _STATUS_RANK[status] >= _STATUS_RANK[computed] else computed
 
-        self.status = final_status
         if final_status == "FAILED":
-            self.failure_kind = "blocking"
+            final_failure_kind = "blocking"
         elif final_status == "SUCCESS_WITH_WARNINGS":
-            self.failure_kind = "non_blocking"
+            final_failure_kind = "non_blocking"
         else:
-            self.failure_kind = None
+            final_failure_kind = None
+
+        snapshot = (self.status, self.failure_kind, self.finished_at, self.error, self._path)
+        self.status = final_status
+        self.failure_kind = final_failure_kind
         self.finished_at = _now_iso()
-        self.save()
+        if error is not None:
+            self.error = error
+        try:
+            self.save()
+        except Exception:
+            (
+                self.status,
+                self.failure_kind,
+                self.finished_at,
+                self.error,
+                self._path,
+            ) = snapshot
+            raise
         return self.to_dict()
 
     def abort(self, *, error: str | None = None) -> None:
@@ -309,14 +341,21 @@ class PipelineRunContext:
 
 
 def finalize_pipeline_on_error(pipeline: PipelineRunContext, exc: BaseException) -> None:
-    """Finalizza un padre ancora RUNNING dopo un'eccezione/interruzione."""
+    """Finalizza un padre ancora RUNNING senza mascherare l'eccezione originale."""
     if pipeline.status != "RUNNING":
         return
     message = str(exc).strip() or type(exc).__name__
-    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-        pipeline.finish(status="ABORTED", error=message)
-    else:
-        pipeline.finish(status="FAILED", error=message)
+    try:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            pipeline.finish(status="ABORTED", error=message)
+        else:
+            pipeline.finish(status="FAILED", error=message)
+    except Exception:
+        logger.warning(
+            "Finalizzazione PipelineRun fallita per %s: record lasciato RUNNING",
+            pipeline.pipeline_run_id,
+            exc_info=True,
+        )
 
 
 def record_year_run_in_pipeline(

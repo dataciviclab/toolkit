@@ -45,7 +45,9 @@ STAGE_REQUIRED_FIELDS = frozenset(
     {"name", "execution", "validation", "publication", "failure_kind"}
 )
 
-CONFIG_REPORT_REQUIRED_FIELDS = frozenset({"ok", "errors", "warnings", "slug", "schema_version"})
+CONFIG_REPORT_REQUIRED_FIELDS = frozenset(
+    {"ok", "errors", "warnings", "slug", "schema_version", "config_path"}
+)
 ISSUE_REQUIRED_FIELDS = frozenset({"code", "message", "field"})
 ISSUE_CODE_PREFIXES = ("parse.", "schema.", "semantic.", "plan.")
 
@@ -162,6 +164,8 @@ def validate_config_report(report: Mapping[str, Any]) -> list[str]:
         errors.append("schema_version deve essere un intero >= 1")
     if not _is_optional_str(report.get("slug")):
         errors.append("slug deve essere stringa o null")
+    if not _is_optional_str(report.get("config_path")):
+        errors.append("config_path deve essere stringa o null")
 
     for section in ("errors", "warnings"):
         items = report.get(section)

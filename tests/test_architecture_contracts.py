@@ -81,6 +81,7 @@ def _config_report(**overrides):
         ],
         "slug": "esempio",
         "schema_version": 1,
+        "config_path": "/tmp/dataset.yml",
     }
     report.update(overrides)
     return report

@@ -48,19 +48,16 @@ def _preview_client(client_cfg: Any):
 def run_config_check(cfg, config_path: str | Path | None) -> dict[str, Any]:
     """Config-only validation (zero network I/O).
 
-    Delega i controlli standard a ``validate_config`` (stessa logica,
-    stesso formato) invece di duplicare. Il parametro ``cfg`` e'
-    mantenuto per compatibilita' API (i chiamanti lo hanno gia' caricato).
-
-    Quando ``config_path`` e' ``None`` (auto-detect, config gia' caricato
-    in ``cfg``), salta la validazione su file e restituisce check OK.
-
-    Returns:
-        ``{"ok": bool, "errors": list[str], "warnings": list[str], "slug": str}``
+    Delega al validatore canonico ``validate_config``. Anche in auto-detect
+    (``config_path=None``) valida il config già caricato in ``cfg`` passando
+    dal suo path su disco: stesso report del path esplicito.
     """
-    if config_path is None:
-        return {"ok": True, "errors": [], "warnings": [], "slug": getattr(cfg.dataset, "name", "?")}
-    return validate_config(str(config_path))
+    if config_path is not None:
+        return validate_config(str(config_path))
+    base_dir = getattr(cfg, "base_dir", None)
+    if base_dir is not None:
+        return validate_config(str(Path(base_dir) / "dataset.yml"))
+    return validate_config(None)
 
 
 def run_preflight(
@@ -158,11 +155,7 @@ def run_preflight(
     }
 
     # ── 1. Config check ────────────────────────────────────────────────
-    config_check = (
-        validate_config(str(config))
-        if config is not None
-        else {"ok": True, "errors": [], "warnings": []}
-    )
+    config_check = run_config_check(cfg, config)
     results["config_check"] = config_check
     if not config_check.get("ok", False):
         results["status"] = "failed"

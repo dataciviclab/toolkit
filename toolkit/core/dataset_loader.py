@@ -86,104 +86,350 @@ def load_dataset_manifest(path: str | Path) -> dict[str, Any]:
     return result
 
 
-def validate_config(path: str | Path) -> dict[str, Any]:
-    """Validazione leggera di un file ``dataset.yml``.
+_TOP_KNOWN = {
+    "schema_version",
+    "root",
+    "dataset",
+    "raw",
+    "clean",
+    "mart",
+    "support",
+    "support_cache",
+    "duckdb",
+    "validation",
+    "output",
+    "registry",
+    "slug",
+}
+_CLEAN_KNOWN = {
+    "sql",
+    "read_mode",
+    "read_source",
+    "read",
+    "read_by_year",
+    "required_columns",
+    "validate",
+}
+_MART_KNOWN = {"tables", "required_tables", "hierarchy", "validate"}
 
-    Controlli:
-    - ``dataset`` section presente
-    - ``dataset.name`` presente
-    - ``dataset.years`` presente e non vuoto
-    - Almeno una ``raw.sources`` o sezione ``support``
-    - Opzionale: ``source_id`` se ci sono sources
 
-    Args:
-        path: Path al file ``dataset.yml`` o directory.
+def _issue(code: str, message: str, field: str | None = None) -> dict[str, Any]:
+    return {"code": code, "message": message, "field": field}
 
-    Returns:
-        Dict con ``ok`` (bool), ``errors`` (list),
-        ``warnings`` (list), ``slug`` (str).
-    """
-    from toolkit.core.dataset_loader import load_dataset_manifest
 
-    manifest = load_dataset_manifest(path)
-    if "error" in manifest:
-        return {
-            "ok": False,
-            "errors": [manifest["error"]],
-            "warnings": [],
-            "slug": manifest.get("slug", "?"),
-        }
-
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    slug = manifest["slug"]
-
-    if not manifest.get("dataset"):
-        errors.append("Sezione 'dataset' mancante")
-
-    name = manifest.get("name")
-    if not name:
-        errors.append("'dataset.name' mancante o vuoto")
-
-    years = manifest.get("years", [])
-    if not years:
-        errors.append("'dataset.years' mancante o vuoto")
-    elif not all(isinstance(y, int) for y in years):
-        errors.append("'dataset.years' deve essere una lista di interi")
-
-    sources = manifest.get("sources", [])
-    support = manifest.get("support", [])
-
-    if not sources and not support:
-        errors.append("Nessuna 'raw.sources' né sezione 'support' — niente da fetchare")
-
-    if sources and not manifest.get("source_id"):
-        warnings.append("'dataset.source_id' non impostato (utile per catalogazione)")
-
-    from toolkit.core.config import SCRIPT_PURPOSES
-
-    for i, src in enumerate(sources or []):
-        if not isinstance(src, dict) or src.get("type") != "script":
-            continue
-        purpose = src.get("purpose")
-        if "purpose" not in src or purpose is None:
-            warnings.append(
-                f"raw.sources[{i}].purpose mancante per type=script "
-                f"(dichiarare lo scopo tra: {', '.join(sorted(SCRIPT_PURPOSES))})"
-            )
-        elif not isinstance(purpose, str) or purpose not in SCRIPT_PURPOSES:
-            errors.append(
-                f"raw.sources[{i}].purpose non valido: {purpose!r}; "
-                f"valori ammessi: {', '.join(sorted(SCRIPT_PURPOSES))}"
-            )
-
-    if not manifest.get("tags"):
-        warnings.append(
-            "'dataset.tags' non impostato (standard candidate: lista kebab-case descrittiva)"
-        )
-    if not manifest.get("category"):
-        warnings.append(
-            "'dataset.category' non impostato (standard candidate: tema — vedi docs/candidate-standard.md)"
-        )
-
-    # Guardrail anti-duplicati: senza primary_key il clean non verifica che le
-    # dimensioni della fonte non collassino sulla stessa chiave. Warning una
-    # volta per dataset (il config check non gira per anno).
-    # Un compose mart-only non ha CLEAN: la chiave vive nei mart e il warning
-    # qui sarebbe un falso positivo.
-    if manifest.get("clean_sql") and not manifest.get("clean_primary_key"):
-        warnings.append(
-            "clean.validate.primary_key non dichiarato: nessun controllo "
-            "anti-duplicati sulla chiave naturale."
-        )
-
+def _config_report(
+    *,
+    slug: str,
+    errors: list[dict[str, Any]],
+    warnings: list[dict[str, Any]],
+    schema_version: int = 1,
+    config_path: str | None = None,
+) -> dict[str, Any]:
     return {
         "ok": len(errors) == 0,
         "errors": errors,
         "warnings": warnings,
         "slug": slug,
+        "schema_version": schema_version,
+        "config_path": config_path,
     }
+
+
+def _field_from_error_message(message: str, default: str) -> str:
+    import re
+
+    match = re.match(
+        r"^([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*(?:\[[0-9]+\])?(?:\.[A-Za-z0-9_]+)*)", message
+    )
+    return match.group(1) if match else default
+
+
+def _unknown_key_warnings(section: str, mapping: Any, known: set[str]) -> list[dict[str, Any]]:
+    if not isinstance(mapping, dict):
+        return []
+    warnings: list[dict[str, Any]] = []
+    for key in mapping:
+        if key in known:
+            continue
+        field = f"{section}.{key}" if section else str(key)
+        warnings.append(
+            _issue(
+                "schema.legacy_key_unknown",
+                f"Chiave legacy/non riconosciuta: {field}",
+                field,
+            )
+        )
+    return warnings
+
+
+def validate_config(path: str | Path | None) -> dict[str, Any]:
+    """Validatore canonico di ``dataset.yml`` con report strutturato.
+
+    Il YAML viene letto una sola volta. Restituisce un ``ConfigReport``::
+
+        {ok, errors, warnings, slug, schema_version, config_path}
+
+    dove ogni voce di ``errors``/``warnings`` è un Issue
+    ``{code, message, field}``. La validità strutturale/semantica del config è
+    distinta dalla validazione del piano operativo (fatta da preflight/run).
+    """
+    import yaml
+
+    from toolkit.core.config import (
+        SCRIPT_PURPOSES,
+        CleanConfig,
+        MartConfig,
+        RawConfig,
+    )
+    from toolkit.core.discovery import resolve_config_path
+
+    try:
+        cfg_path = resolve_config_path(hint=str(path) if path is not None else None)
+    except FileNotFoundError as exc:
+        if path is not None:
+            probe = Path(str(path))
+            if probe.is_dir():
+                probe = probe / "dataset.yml"
+            slug = probe.parent.name or probe.name
+            resolved_probe = (
+                str(probe.resolve()) if probe.suffix in (".yml", ".yaml") else str(probe)
+            )
+        else:
+            slug = "?"
+            resolved_probe = None
+        return _config_report(
+            slug=slug,
+            errors=[_issue("parse.config_not_found", str(exc), "config_path")],
+            warnings=[],
+            config_path=resolved_probe,
+        )
+
+    config_path = str(cfg_path)
+    slug = cfg_path.parent.name
+    try:
+        with cfg_path.open(encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+    except Exception as exc:
+        return _config_report(
+            slug=slug,
+            errors=[_issue("parse.yaml_parse_error", f"YAML parse error: {exc}", None)],
+            warnings=[],
+            config_path=config_path,
+        )
+
+    if not isinstance(data, dict):
+        return _config_report(
+            slug=slug,
+            errors=[_issue("parse.invalid_root", "dataset.yml must be a YAML mapping.", None)],
+            warnings=[],
+            config_path=config_path,
+        )
+
+    if isinstance(data.get("slug"), str) and data.get("slug"):
+        slug = data["slug"]
+
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+
+    declared_version = data.get("schema_version")
+    if declared_version is None:
+        schema_version = 1
+    elif isinstance(declared_version, bool) or not isinstance(declared_version, int):
+        schema_version = 1
+        errors.append(
+            _issue(
+                "schema.schema_version_invalid",
+                f"schema_version deve essere un intero (ricevuto: {declared_version!r})",
+                "schema_version",
+            )
+        )
+    elif declared_version != 1:
+        schema_version = declared_version if declared_version >= 1 else 1
+        errors.append(
+            _issue(
+                "schema.schema_version_unsupported",
+                f"schema_version non supportata: {declared_version} (supportata: 1)",
+                "schema_version",
+            )
+        )
+    else:
+        schema_version = 1
+
+    dataset_block = data.get("dataset")
+    if not isinstance(dataset_block, dict):
+        errors.append(_issue("schema.dataset_missing", "Sezione 'dataset' mancante", "dataset"))
+        ds: dict[str, Any] = {}
+    else:
+        ds = dataset_block
+
+    name = ds.get("name")
+    if not name:
+        errors.append(
+            _issue(
+                "schema.dataset_name_missing",
+                "'dataset.name' mancante o vuoto",
+                "dataset.name",
+            )
+        )
+
+    years = ds.get("years")
+    if years is None or years == []:
+        errors.append(
+            _issue(
+                "semantic.dataset_years_empty",
+                "'dataset.years' mancante o vuoto",
+                "dataset.years",
+            )
+        )
+    elif not isinstance(years, list) or not all(
+        isinstance(y, int) and not isinstance(y, bool) for y in years
+    ):
+        errors.append(
+            _issue(
+                "schema.dataset_years_invalid",
+                "'dataset.years' deve essere una lista di interi",
+                "dataset.years",
+            )
+        )
+
+    raw_data = data.get("raw")
+    if raw_data is not None and not isinstance(raw_data, dict):
+        errors.append(_issue("schema.raw_invalid", "raw deve essere una mappa", "raw"))
+        raw_data = {}
+    else:
+        raw_data = raw_data or {}
+    clean_data = data.get("clean")
+    if clean_data is not None and not isinstance(clean_data, dict):
+        errors.append(_issue("schema.clean_invalid", "clean deve essere una mappa", "clean"))
+        clean_data = {}
+    else:
+        clean_data = clean_data or {}
+    mart_data = data.get("mart")
+    if mart_data is not None and not isinstance(mart_data, dict):
+        errors.append(_issue("schema.mart_invalid", "mart deve essere una mappa", "mart"))
+        mart_data = {}
+    else:
+        mart_data = mart_data or {}
+
+    for section_name, validator, section_data in (
+        ("raw", RawConfig.from_dict, raw_data),
+        ("clean", CleanConfig.from_dict, clean_data),
+        ("mart", MartConfig.from_dict, mart_data),
+    ):
+        try:
+            validator(section_data)
+        except (ValueError, TypeError) as exc:
+            message = str(exc)
+            # Il controllo dedicato su purpose produce il messaggio legacy.
+            if section_name == "raw" and ".purpose must be one of" in message:
+                continue
+            errors.append(
+                _issue(
+                    "schema.invalid_value",
+                    message,
+                    _field_from_error_message(message, section_name),
+                )
+            )
+
+    raw_sources = raw_data.get("sources")
+    if not isinstance(raw_sources, list):
+        raw_sources = []
+
+    for index, source in enumerate(raw_sources):
+        if not isinstance(source, dict):
+            continue
+        stype = str(source.get("type") or "http_file")
+        if stype != "script":
+            continue
+        purpose = source.get("purpose")
+        field = f"raw.sources[{index}].purpose"
+        if "purpose" not in source or purpose is None:
+            warnings.append(
+                _issue(
+                    "semantic.source_purpose_missing",
+                    f"raw.sources[{index}].purpose mancante per type=script "
+                    f"(dichiarare lo scopo tra: {', '.join(sorted(SCRIPT_PURPOSES))})",
+                    field,
+                )
+            )
+        elif not isinstance(purpose, str) or purpose not in SCRIPT_PURPOSES:
+            errors.append(
+                _issue(
+                    "semantic.source_purpose_invalid",
+                    f"raw.sources[{index}].purpose non valido: {purpose!r}; "
+                    f"valori ammessi: {', '.join(sorted(SCRIPT_PURPOSES))}",
+                    field,
+                )
+            )
+
+    support = data.get("support")
+    if support is None:
+        support = ds.get("support")
+    if support is None:
+        support = []
+    if not isinstance(support, list):
+        errors.append(_issue("schema.support_invalid", "support deve essere una lista", "support"))
+        support = []
+
+    if not raw_sources and not support:
+        errors.append(
+            _issue(
+                "semantic.no_inputs",
+                "Nessuna 'raw.sources' né sezione 'support' — niente da fetchare",
+                "raw.sources",
+            )
+        )
+
+    if raw_sources and not ds.get("source_id"):
+        warnings.append(
+            _issue(
+                "semantic.source_id_missing",
+                "'dataset.source_id' non impostato (utile per catalogazione)",
+                "dataset.source_id",
+            )
+        )
+    if not ds.get("tags"):
+        warnings.append(
+            _issue(
+                "semantic.tags_missing",
+                "'dataset.tags' non impostato (standard candidate: lista kebab-case descrittiva)",
+                "dataset.tags",
+            )
+        )
+    if not ds.get("category"):
+        warnings.append(
+            _issue(
+                "semantic.category_missing",
+                "'dataset.category' non impostato (standard candidate: tema — "
+                "vedi docs/candidate-standard.md)",
+                "dataset.category",
+            )
+        )
+
+    clean_sql = clean_data.get("sql")
+    clean_validate = clean_data.get("validate")
+    primary_key = clean_validate.get("primary_key") if isinstance(clean_validate, dict) else None
+    if clean_sql and not primary_key:
+        warnings.append(
+            _issue(
+                "semantic.clean_primary_key_missing",
+                "clean.validate.primary_key non dichiarato: nessun controllo "
+                "anti-duplicati sulla chiave naturale.",
+                "clean.validate.primary_key",
+            )
+        )
+
+    warnings.extend(_unknown_key_warnings("", data, _TOP_KNOWN))
+    warnings.extend(_unknown_key_warnings("clean", clean_data, _CLEAN_KNOWN))
+    warnings.extend(_unknown_key_warnings("mart", mart_data, _MART_KNOWN))
+
+    return _config_report(
+        slug=slug,
+        errors=errors,
+        warnings=warnings,
+        schema_version=schema_version,
+        config_path=config_path,
+    )
 
 
 def has_mart_sql(path: str | Path) -> bool:

@@ -202,7 +202,7 @@ class TestValidateConfig:
         _write_dataset(tmp_path, {"raw": {"sources": [{"name": "src"}]}})
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("dataset" in e for e in result["errors"])
+        assert any("dataset" in e["message"] for e in result["errors"])
 
     def test_missing_name(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -214,7 +214,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("name" in e for e in result["errors"])
+        assert any("name" in e["message"] for e in result["errors"])
 
     def test_missing_years(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -226,7 +226,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("years" in e for e in result["errors"])
+        assert any("years" in e["message"] for e in result["errors"])
 
     def test_years_not_list(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -238,13 +238,13 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("interi" in e for e in result["errors"])
+        assert any("interi" in e["message"] for e in result["errors"])
 
     def test_no_sources_no_support(self, tmp_path: Path) -> None:
         _write_dataset(tmp_path, {"dataset": {"name": "test", "years": [2023]}})
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("fetchare" in e for e in result["errors"])
+        assert any("fetchare" in e["message"] for e in result["errors"])
 
     def test_warns_missing_source_id(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -256,7 +256,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert any("source_id" in w for w in result["warnings"])
+        assert any("source_id" in w["message"] for w in result["warnings"])
 
     def test_warns_missing_tags_and_category(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -268,8 +268,8 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert any("tags" in w for w in result["warnings"])
-        assert any("category" in w for w in result["warnings"])
+        assert any("tags" in w["message"] for w in result["warnings"])
+        assert any("category" in w["message"] for w in result["warnings"])
 
     def test_no_warn_when_tags_category_present(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -287,7 +287,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert not any("tags" in w or "category" in w for w in result["warnings"])
+        assert not any("tags" in w or "category" in w["message"] for w in result["warnings"])
 
     def test_warns_missing_primary_key(self, tmp_path: Path) -> None:
         """Guardrail anti-duplicati: warning se clean.validate.primary_key manca."""
@@ -301,7 +301,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert any("primary_key" in w for w in result["warnings"])
+        assert any("primary_key" in w["message"] for w in result["warnings"])
 
     def test_no_warn_when_primary_key_declared(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -317,13 +317,13 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert not any("primary_key" in w for w in result["warnings"])
+        assert not any("primary_key" in w["message"] for w in result["warnings"])
 
     def test_invalid_yaml(self, tmp_path: Path) -> None:
         (tmp_path / "dataset.yml").write_text("invalid: [")
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("YAML" in e for e in result["errors"])
+        assert any("YAML" in e["message"] for e in result["errors"])
 
     def test_warns_missing_script_purpose(self, tmp_path: Path) -> None:
         """v0: script senza purpose carica ma validate config avvisa."""
@@ -344,7 +344,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert any("raw.sources[0].purpose mancante" in w for w in result["warnings"])
+        assert any("raw.sources[0].purpose mancante" in w["message"] for w in result["warnings"])
 
     def test_no_warn_when_script_purpose_declared(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -365,7 +365,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert not any("purpose" in w for w in result["warnings"])
+        assert not any("purpose" in w["message"] for w in result["warnings"])
 
     def test_purpose_none_warns_missing(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -386,8 +386,8 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is True
-        assert any("purpose mancante" in w for w in result["warnings"])
-        assert not any("purpose non valido" in e for e in result["errors"])
+        assert any("purpose mancante" in w["message"] for w in result["warnings"])
+        assert not any("purpose non valido" in e["message"] for e in result["errors"])
 
     @pytest.mark.parametrize("purpose", ["", 0, [], False])
     def test_purpose_present_falsy_is_error(self, tmp_path: Path, purpose) -> None:
@@ -409,8 +409,8 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("purpose non valido" in e for e in result["errors"])
-        assert not any("purpose mancante" in w for w in result["warnings"])
+        assert any("purpose non valido" in e["message"] for e in result["errors"])
+        assert not any("purpose mancante" in w["message"] for w in result["warnings"])
 
     def test_invalid_script_purpose_is_error(self, tmp_path: Path) -> None:
         _write_dataset(
@@ -431,7 +431,7 @@ class TestValidateConfig:
         )
         result = validate_config(tmp_path)
         assert result["ok"] is False
-        assert any("raw.sources[0].purpose non valido" in e for e in result["errors"])
+        assert any("raw.sources[0].purpose non valido" in e["message"] for e in result["errors"])
 
 
 class TestValidateConfigCLI:
@@ -468,7 +468,7 @@ class TestValidateConfigCLI:
         cfg = tmp_path / "dataset.yml"
         data = validate_config(str(cfg))
         assert data["ok"] is False
-        assert any("Sezione 'dataset' mancante" in e for e in data["errors"])
+        assert any("Sezione 'dataset' mancante" in e["message"] for e in data["errors"])
 
     def test_invalid_json(self, tmp_path: Path) -> None:
         _write_dataset(tmp_path, {"slug": "no-dataset"})
@@ -480,7 +480,7 @@ class TestValidateConfigCLI:
         cfg = tmp_path / "nonexistent.yml"
         data = validate_config(str(cfg))
         assert data["ok"] is False
-        assert any("non trov" in e for e in data["errors"])
+        assert any("non trov" in e["message"] for e in data["errors"])
 
     def test_mart_only_does_not_warn_missing_clean_pk(self, tmp_path: Path) -> None:
         """Un compose mart-only non ha CLEAN: il warning sulla pk clean è falso."""

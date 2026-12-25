@@ -10,16 +10,20 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.io import read_json_or_none
-from toolkit.core.run_records import get_run_dir
+from toolkit.core.metadata import operational_config_hash, sha256_file
+from toolkit.core.paths import METADATA, layer_dataset_dir
+from toolkit.core.run_records import get_run_dir, list_runs
 
 from toolkit.domain.inspect_utils import (
     _check_run_record_coherence,
     _exists,
 )
 from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
-from toolkit.core.config import load_config
+from toolkit.core.config import ensure_dict, load_config
 from toolkit.core.duckdb_shape import parquet_row_count
 from toolkit.profile.raw import profile_warning_messages
+
+_LAYER_NAMES = ("raw", "clean", "mart")
 
 
 def _run_started_at(record: dict[str, Any]) -> datetime | None:
@@ -119,6 +123,354 @@ def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _layer_execution_history(run_dir: Path) -> dict[str, dict[str, Any]]:
+    """Ultimo esito non-PENDING per layer attraverso i run record.
+
+    Un run parziale (es. ``run mart``) lascia gli altri layer a ``PENDING``:
+    non e' un'esecuzione di quei layer, quindi si scorrono i record dal piu'
+    recente e si prende il primo esito reale per ciascun layer.
+    """
+    history: dict[str, dict[str, Any]] = {}
+    for record in list_runs(run_dir):
+        layers = record.get("layers") or {}
+        validations = record.get("validations") or {}
+        for layer_name in _LAYER_NAMES:
+            if layer_name in history:
+                continue
+            info = layers.get(layer_name) or {}
+            status = info.get("status")
+            if not status or status == "PENDING":
+                continue
+            history[layer_name] = {
+                "record": record,
+                "layer": info,
+                "validation": validations.get(layer_name) or {},
+            }
+    return history
+
+
+def _layer_run_status(item: dict[str, Any]) -> dict[str, Any]:
+    """Riassunto compatto dell'esecuzione di un layer da un record storico."""
+    record = item["record"]
+    layer_info = item["layer"]
+    layer_val = item["validation"]
+    metrics = layer_info.get("metrics") or {}
+    layer_summary = (
+        (layer_val.get("summary") or {}) if isinstance(layer_val.get("summary"), dict) else {}
+    )
+    stats = (
+        (layer_summary.get("stats") or layer_val.get("stats") or {})
+        if isinstance(layer_summary.get("stats"), dict) or isinstance(layer_val.get("stats"), dict)
+        else {}
+    )
+    return {
+        "status": layer_info.get("status", "PENDING"),
+        "run_id": record.get("run_id"),
+        "run_started_at": record.get("started_at"),
+        "run_record_status": record.get("status"),
+        "validation_passed": layer_val.get("passed"),
+        "validation_errors": layer_val.get("errors_count", 0),
+        "validation_warnings": layer_val.get("warnings_count", 0),
+        "quality_score": layer_val.get("quality_score"),
+        "output_rows": metrics.get("output_rows"),
+        "col_count": metrics.get("col_count"),
+        "output_bytes": metrics.get("output_bytes"),
+        "tables_count": metrics.get("tables_count"),
+        # Da clean validation stats
+        "raw_rows": stats.get("raw_rows"),
+        "clean_rows": stats.get("clean_rows"),
+        "paqa_score": stats.get("paqa_score"),
+        "row_drop_pct": stats.get("row_drop_pct"),
+    }
+
+
+def _effective_layer_state(
+    *,
+    applicable: bool,
+    output_state: str,
+    execution: dict[str, Any] | None,
+    metadata: dict[str, Any] | None,
+    current_operational_hash: str | None,
+    upstream_problem: str | None = None,
+    config_problem: str | None = None,
+) -> tuple[str, str | None]:
+    """Stato effettivo = esito esecuzione ∩ output presenti su disco.
+
+    Stati: ``not_applicable``, ``failed``, ``missing``, ``partial``,
+    ``stale``, ``present``. Il confronto di freschezza usa solo l'hash
+    operativo del layer (non description/tags/category).
+    """
+    if not applicable:
+        return "not_applicable", "layer non applicabile alla configurazione"
+
+    execution = execution or {}
+    metadata = metadata or {}
+    if execution.get("status") == "FAILED" or execution.get("validation_passed") is False:
+        if execution.get("validation_passed") is False:
+            return "failed", "ultima validazione fallita"
+        return "failed", "ultima esecuzione fallita"
+
+    if output_state == "none":
+        return "missing", "output atteso assente"
+    if output_state == "partial":
+        return "partial", "output atteso parziale"
+
+    if config_problem:
+        return "stale", config_problem
+    meta_hash = metadata.get("operational_config_hash")
+    if meta_hash and current_operational_hash and meta_hash != current_operational_hash:
+        return "stale", "operational_config_hash diverso dalla configurazione operativa corrente"
+    if upstream_problem:
+        return "stale", upstream_problem
+
+    exec_run_id = execution.get("run_id")
+    meta_run_id = metadata.get("run_id")
+    if exec_run_id and meta_run_id and exec_run_id != meta_run_id:
+        return "stale", f"run_id metadata {meta_run_id} != ultima esecuzione {exec_run_id}"
+
+    return "present", None
+
+
+def _files_by_name(directory: Path) -> dict[str, Path]:
+    if not directory.is_dir():
+        return {}
+    return {path.name: path for path in directory.iterdir() if path.is_file()}
+
+
+def _clean_files_by_name(root: Path, dataset: str) -> dict[str, Path]:
+    clean_ds = layer_dataset_dir(root, "clean", dataset)
+    files: dict[str, Path] = {}
+    if clean_ds.is_dir():
+        for path in clean_ds.glob("*/*.parquet"):
+            if path.is_file():
+                files[path.name] = path
+    return files
+
+
+def _input_hash_check(metadata: dict[str, Any], files_by_name: dict[str, Path]) -> dict[str, Any]:
+    """Confronta gli input dichiarati nel metadata con i file upstream correnti.
+
+    Distingue: verificato, parziale (alcuni input non risolvibili), mismatch,
+    non verificato (nessun input verificabile).
+    """
+    checked = 0
+    unchecked = 0
+    for entry in metadata.get("inputs") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("file")
+        if not name:
+            continue
+        path = files_by_name.get(str(name))
+        if path is None or not path.is_file():
+            unchecked += 1
+            continue
+        expected = entry.get("sha256")
+        if not expected:
+            unchecked += 1
+            continue
+        expected_bytes = entry.get("bytes")
+        if isinstance(expected_bytes, int):
+            try:
+                actual_bytes = path.stat().st_size
+            except OSError:
+                unchecked += 1
+                continue
+            if actual_bytes != expected_bytes:
+                return {
+                    "status": "mismatch",
+                    "reason": f"upstream input cambiato: {name}",
+                    "checked": checked + 1,
+                    "unchecked": unchecked,
+                }
+        try:
+            actual_sha = sha256_file(path)
+        except OSError:
+            unchecked += 1
+            continue
+        checked += 1
+        if actual_sha != expected:
+            return {
+                "status": "mismatch",
+                "reason": f"upstream input sha256 diverso: {name}",
+                "checked": checked,
+                "unchecked": unchecked,
+            }
+    if checked == 0:
+        return {
+            "status": "not_verified",
+            "reason": "nessun input upstream verificabile",
+            "checked": 0,
+            "unchecked": unchecked,
+        }
+    if unchecked > 0:
+        return {
+            "status": "partial",
+            "reason": f"{unchecked} input upstream non verificabili",
+            "checked": checked,
+            "unchecked": unchecked,
+        }
+    return {"status": "verified", "reason": None, "checked": checked, "unchecked": 0}
+
+
+def _config_freshness(
+    metadata: dict[str, Any],
+    current_operational_hash: str | None,
+    *,
+    applicable: bool,
+) -> dict[str, Any]:
+    if not applicable:
+        return {"status": "not_applicable", "reason": None}
+    if not metadata:
+        return {"status": "not_available", "reason": "metadata assente"}
+    meta_hash = metadata.get("operational_config_hash")
+    if not meta_hash:
+        return {
+            "status": "legacy_unverified",
+            "reason": "operational_config_hash assente (metadata legacy)",
+        }
+    if current_operational_hash and meta_hash != current_operational_hash:
+        return {"status": "mismatch", "reason": "operational_config_hash diverso"}
+    return {"status": "verified", "reason": None}
+
+
+def _mart_expected_layouts(mart_cfg: Any) -> tuple[bool, bool]:
+    """Restituisce ``(annuale, flat)`` in base alle tabelle MART dichiarate."""
+    has_per_year = False
+    has_flat = False
+    for table in getattr(mart_cfg, "tables", None) or []:
+        if isinstance(table, dict):
+            name = table.get("name")
+            years = table.get("years")
+        else:
+            name = getattr(table, "name", None)
+            years = getattr(table, "years", None)
+        if not name:
+            continue
+        if years:
+            has_flat = True
+        else:
+            has_per_year = True
+    return has_per_year, has_flat
+
+
+def _combine_config_freshness(
+    items: list[tuple[str, dict[str, Any], str | None]],
+) -> tuple[dict[str, Any], str | None]:
+    """Combina la freshness di configurazione delle famiglie MART presenti."""
+    if not items:
+        return {"status": "not_applicable", "reason": None}, None
+    evaluated: list[tuple[str, dict[str, Any]]] = [
+        (label, _config_freshness(metadata, current_hash, applicable=True))
+        for label, metadata, current_hash in items
+    ]
+    multi = len(evaluated) > 1
+
+    def _label(label: str, reason: Any) -> str | None:
+        if reason is None:
+            return None
+        return f"{label}: {reason}" if multi else str(reason)
+
+    statuses = [str(fr.get("status") or "") for _label_name, fr in evaluated]
+    if "mismatch" in statuses:
+        status = "mismatch"
+    elif "not_available" in statuses:
+        status = "not_available"
+    elif "legacy_unverified" in statuses:
+        status = "legacy_unverified"
+    else:
+        status = "verified"
+
+    reasons: list[str] = []
+    mismatch_reasons: list[str] = []
+    for label, fr in evaluated:
+        if fr.get("status") == "verified":
+            continue
+        reason = _label(label, fr.get("reason"))
+        if reason:
+            reasons.append(reason)
+            if fr.get("status") == "mismatch":
+                mismatch_reasons.append(reason)
+    if status == "verified":
+        return {"status": "verified", "reason": None}, None
+    problem = "; ".join(mismatch_reasons) if mismatch_reasons else None
+    return {"status": status, "reason": "; ".join(reasons) or None}, problem
+
+
+def _combine_mart_upstream_checks(
+    items: list[tuple[str, dict[str, Any], dict[str, Path]]],
+) -> tuple[dict[str, Any], str | None]:
+    """Combina i check degli input upstream delle famiglie MART presenti."""
+    if not items:
+        return (
+            {"status": "not_applicable", "reason": None, "checked": 0, "unchecked": 0},
+            None,
+        )
+    evaluated: list[tuple[str, dict[str, Any]]] = [
+        (label, _input_hash_check(metadata, files_by_name))
+        for label, metadata, files_by_name in items
+    ]
+    multi = len(evaluated) > 1
+
+    def _label(label: str, reason: Any) -> str | None:
+        if reason is None:
+            return None
+        return f"{label}: {reason}" if multi else str(reason)
+
+    checked = sum(int(fr.get("checked") or 0) for _label_name, fr in evaluated)
+    unchecked = sum(int(fr.get("unchecked") or 0) for _label_name, fr in evaluated)
+    statuses = [str(fr.get("status") or "") for _label_name, fr in evaluated]
+    if "mismatch" in statuses:
+        status = "mismatch"
+    elif checked == 0:
+        status = "not_verified"
+    elif unchecked > 0 or any(item != "verified" for item in statuses):
+        status = "partial"
+    else:
+        status = "verified"
+
+    reasons: list[str] = []
+    mismatch_reasons: list[str] = []
+    for label, fr in evaluated:
+        if fr.get("status") == "verified":
+            continue
+        reason = _label(label, fr.get("reason"))
+        if reason:
+            reasons.append(reason)
+            if fr.get("status") == "mismatch":
+                mismatch_reasons.append(reason)
+    if status == "verified":
+        return {"status": "verified", "reason": None, "checked": checked, "unchecked": 0}, None
+    problem = "; ".join(mismatch_reasons) if mismatch_reasons else None
+    return (
+        {
+            "status": status,
+            "reason": "; ".join(reasons) or None,
+            "checked": checked,
+            "unchecked": unchecked,
+        },
+        problem,
+    )
+
+
+def _raw_output_state(
+    raw_dir: Path,
+    primary_output_path: str | None,
+    primary_output_file: str | None,
+) -> str:
+    if primary_output_file:
+        if _exists(primary_output_path):
+            return "full"
+        has_other = raw_dir.exists() and any(
+            p.is_file() and p.name != METADATA for p in raw_dir.iterdir()
+        )
+        return "partial" if has_other else "none"
+    has_files = raw_dir.exists() and any(
+        p.is_file() and p.name != METADATA for p in raw_dir.iterdir()
+    )
+    return "full" if has_files else "none"
+
+
 def summary(config_path: str | None = None, year: int | None = None) -> dict[str, Any]:
     """Layer-level overview with existence checks.
 
@@ -140,13 +492,18 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     mart_paths = paths["paths"]["mart"]
     run_dir = Path(paths["paths"]["run_dir"])
 
+    raw_applicable = not (cfg.is_mart_only or cfg.raw_disabled)
+    clean_applicable = not cfg.is_mart_only
+    mart_applicable = bool(cfg.mart.tables)
+
     raw_dir = Path(raw_paths["dir"])
     clean_dir = Path(clean_paths["dir"])
     mart_dir = Path(mart_paths["dir"])
     mart_outputs = list(mart_paths.get("outputs") or [])
     missing_mart_outputs = [output for output in mart_outputs if not _exists(output)]
 
-    primary_output_file = (paths.get("raw_hints") or {}).get("primary_output_file")
+    raw_hints = (paths.get("raw_hints") or {}) if raw_applicable else {}
+    primary_output_file = raw_hints.get("primary_output_file")
     primary_output_path = str(raw_dir / primary_output_file) if primary_output_file else None
 
     latest_run = paths.get("latest_run") or {}
@@ -160,57 +517,186 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     if latest_run_path and Path(latest_run_path).exists():
         latest_run_record = read_json_or_none(Path(latest_run_path))
 
+    raw_cfg = ensure_dict(cfg.raw) or {}
+    clean_cfg = ensure_dict(cfg.clean) or {}
+    mart_cfg = ensure_dict(cfg.mart) or {}
+    support_cfg = ensure_dict(cfg.support) or []
+    raw_operational_hash = operational_config_hash(
+        "raw", dataset=cfg.dataset, year=_target_year, raw_cfg=raw_cfg
+    )
+    clean_operational_hash = operational_config_hash(
+        "clean",
+        dataset=cfg.dataset,
+        year=_target_year,
+        base_dir=cfg.base_dir,
+        clean_cfg=clean_cfg,
+        support_cfg=support_cfg,
+    )
+    mart_operational_hash_year = operational_config_hash(
+        "mart",
+        dataset=cfg.dataset,
+        year=_target_year,
+        base_dir=cfg.base_dir,
+        mart_cfg=mart_cfg,
+        support_cfg=support_cfg,
+    )
+    mart_operational_hash_flat = operational_config_hash(
+        "mart",
+        dataset=cfg.dataset,
+        year=None,
+        base_dir=cfg.base_dir,
+        mart_cfg=mart_cfg,
+        support_cfg=support_cfg,
+    )
+    raw_metadata = read_json_or_none(Path(raw_paths["metadata"])) or {} if raw_applicable else {}
+    clean_metadata = (
+        read_json_or_none(Path(clean_paths["metadata"])) or {} if clean_applicable else {}
+    )
+    per_year_mart_metadata = read_json_or_none(Path(mart_paths["metadata"])) or {}
+    flat_mart_metadata = (
+        read_json_or_none(layer_dataset_dir(cfg.root, "mart", cfg.dataset) / METADATA) or {}
+    )
+    per_year_mart_expected, flat_mart_expected = _mart_expected_layouts(cfg.mart)
+    mart_families: list[tuple[str, dict[str, Any], str | None]] = []
+    if mart_applicable:
+        if per_year_mart_expected or (not per_year_mart_expected and not flat_mart_expected):
+            mart_families.append(("per_year", per_year_mart_metadata, mart_operational_hash_year))
+        if flat_mart_expected:
+            mart_families.append(("flat", flat_mart_metadata, mart_operational_hash_flat))
+    if per_year_mart_expected:
+        mart_metadata = per_year_mart_metadata
+    elif flat_mart_expected:
+        mart_metadata = flat_mart_metadata
+    else:
+        mart_metadata = per_year_mart_metadata or flat_mart_metadata
+
     warnings: list[str] = []
-    if primary_output_file and not _exists(primary_output_path):
+    if raw_applicable and primary_output_file and not _exists(primary_output_path):
         warnings.append("raw_output_missing")
-    if not _exists(clean_paths.get("output")):
+    if clean_applicable and not _exists(clean_paths.get("output")):
         warnings.append("clean_output_missing")
-    if mart_outputs and missing_mart_outputs:
+    if mart_applicable and missing_mart_outputs:
         warnings.append("mart_outputs_missing")
     if latest_run_path and not _exists(latest_run_path):
         warnings.append("latest_run_record_missing")
 
-    # Estrai layer run status + validation completa dal run record (se presente)
+    # Ultimo esito per layer aggregato attraverso run record parziali.
+    history = _layer_execution_history(run_dir)
     layer_run_statuses: dict[str, dict[str, Any]] = {}
     layer_validations: dict[str, dict[str, Any]] = {}
-    if latest_run_record:
-        for layer_name in ("raw", "clean", "mart"):
-            layer_info = (latest_run_record.get("layers") or {}).get(layer_name, {})
-            layer_val = (latest_run_record.get("validations") or {}).get(layer_name, {})
-            metrics = layer_info.get("metrics") or {}
-            # Summary completo (stats+columns+rules) con fallback su stats
-            # appiattito per run record scritti prima della migrazione.
-            layer_summary = (
-                (layer_val.get("summary") or {})
-                if isinstance(layer_val.get("summary"), dict)
-                else {}
-            )
-            stats = (
-                (layer_summary.get("stats") or layer_val.get("stats") or {})
-                if isinstance(layer_summary.get("stats"), dict)
-                or isinstance(layer_val.get("stats"), dict)
-                else {}
-            )
-            layer_run_statuses[layer_name] = {
-                "status": layer_info.get("status", "PENDING"),
-                "validation_passed": layer_val.get("passed"),
-                "validation_errors": layer_val.get("errors_count", 0),
-                "validation_warnings": layer_val.get("warnings_count", 0),
-                "quality_score": layer_val.get("quality_score"),
-                "output_rows": metrics.get("output_rows"),
-                "col_count": metrics.get("col_count"),
-                "output_bytes": metrics.get("output_bytes"),
-                "tables_count": metrics.get("tables_count"),
-                # Da clean validation stats
-                "raw_rows": stats.get("raw_rows"),
-                "clean_rows": stats.get("clean_rows"),
-                "paqa_score": stats.get("paqa_score"),
-                "row_drop_pct": stats.get("row_drop_pct"),
-            }
-            # Espone la validation completa del run record per i consumer
-            # (review_readiness legge columns/rules/row_count da qui).
-            if layer_val:
-                layer_validations[layer_name] = layer_val
+    for layer_name in _LAYER_NAMES:
+        item = history.get(layer_name)
+        if item is None:
+            continue
+        layer_run_statuses[layer_name] = _layer_run_status(item)
+        if item["validation"]:
+            layer_validations[layer_name] = item["validation"]
+
+    raw_output_state = (
+        _raw_output_state(raw_dir, primary_output_path, primary_output_file)
+        if raw_applicable
+        else "none"
+    )
+    clean_output_state = (
+        ("full" if _exists(clean_paths.get("output")) else "none") if clean_applicable else "none"
+    )
+    if not mart_applicable:
+        mart_output_state = "none"
+    elif not mart_outputs:
+        mart_output_state = "none"
+    elif not missing_mart_outputs:
+        mart_output_state = "full"
+    elif len(missing_mart_outputs) == len(mart_outputs):
+        mart_output_state = "none"
+    else:
+        mart_output_state = "partial"
+
+    raw_freshness = {
+        "config": _config_freshness(raw_metadata, raw_operational_hash, applicable=raw_applicable),
+        "upstream": {"status": "not_applicable", "reason": None, "checked": 0, "unchecked": 0},
+    }
+    raw_state, raw_state_reason = _effective_layer_state(
+        applicable=raw_applicable,
+        output_state=raw_output_state,
+        execution=layer_run_statuses.get("raw"),
+        metadata=raw_metadata,
+        current_operational_hash=raw_operational_hash,
+    )
+
+    clean_upstream_problem: str | None = None
+    if not clean_applicable:
+        clean_upstream_check = {
+            "status": "not_applicable",
+            "reason": None,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    elif raw_applicable and raw_state != "present":
+        clean_upstream_problem = f"upstream raw non aggiornato: {raw_state}"
+        clean_upstream_check = {
+            "status": "not_verified",
+            "reason": clean_upstream_problem,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    else:
+        clean_upstream_check = _input_hash_check(
+            clean_metadata, _files_by_name(raw_dir) if raw_applicable else {}
+        )
+        if clean_upstream_check.get("status") == "mismatch":
+            reason = clean_upstream_check.get("reason")
+            if isinstance(reason, str):
+                clean_upstream_problem = reason
+    clean_freshness = {
+        "config": _config_freshness(
+            clean_metadata, clean_operational_hash, applicable=clean_applicable
+        ),
+        "upstream": clean_upstream_check,
+    }
+    clean_state, clean_state_reason = _effective_layer_state(
+        applicable=clean_applicable,
+        output_state=clean_output_state,
+        execution=layer_run_statuses.get("clean"),
+        metadata=clean_metadata,
+        current_operational_hash=clean_operational_hash,
+        upstream_problem=clean_upstream_problem,
+    )
+
+    mart_upstream_problem: str | None = None
+    if not mart_applicable:
+        mart_upstream_check = {
+            "status": "not_applicable",
+            "reason": None,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    elif clean_applicable and clean_state != "present":
+        mart_upstream_problem = f"upstream clean non aggiornato: {clean_state}"
+        mart_upstream_check = {
+            "status": "not_verified",
+            "reason": mart_upstream_problem,
+            "checked": 0,
+            "unchecked": 0,
+        }
+    else:
+        clean_files = _clean_files_by_name(Path(cfg.root), cfg.dataset) if clean_applicable else {}
+        mart_upstream_check, mart_upstream_problem = _combine_mart_upstream_checks(
+            [(label, metadata, clean_files) for label, metadata, _hash in mart_families]
+        )
+    mart_config_freshness, mart_config_problem = _combine_config_freshness(mart_families)
+    mart_freshness = {
+        "config": mart_config_freshness,
+        "upstream": mart_upstream_check,
+    }
+    mart_state, mart_state_reason = _effective_layer_state(
+        applicable=mart_applicable,
+        output_state=mart_output_state,
+        execution=layer_run_statuses.get("mart"),
+        metadata=mart_metadata,
+        current_operational_hash=None,
+        upstream_problem=mart_upstream_problem,
+        config_problem=mart_config_problem,
+    )
 
     return {
         "dataset": paths.get("dataset"),
@@ -218,26 +704,32 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
         "year": paths.get("year"),
         "layers": {
             "raw": {
+                "state": raw_state,
+                "state_reason": raw_state_reason,
+                "freshness": raw_freshness,
+                "applicable": raw_applicable,
                 "dir": str(raw_dir),
                 "dir_exists": raw_dir.exists(),
                 "metadata_exists": _exists(raw_paths.get("metadata")),
                 "primary_output_file": primary_output_file,
                 "primary_output_exists": _exists(primary_output_path),
-                "suggested_read_exists": (paths.get("raw_hints") or {}).get(
-                    "suggested_read_exists"
-                ),
-                "encoding_suggested": (paths.get("raw_hints") or {}).get("encoding"),
-                "delim_suggested": (paths.get("raw_hints") or {}).get("delim"),
-                "decimal_suggested": (paths.get("raw_hints") or {}).get("decimal"),
-                "skip_suggested": (paths.get("raw_hints") or {}).get("skip"),
-                "raw_warnings": (paths.get("raw_hints") or {}).get("warnings", []),
-                "profile_status": (paths.get("raw_hints") or {}).get("profile_status"),
-                "profile_columns": (paths.get("raw_hints") or {}).get("profile_columns"),
-                "profile_warnings": (paths.get("raw_hints") or {}).get("profile_warnings", []),
+                "suggested_read_exists": raw_hints.get("suggested_read_exists"),
+                "encoding_suggested": raw_hints.get("encoding"),
+                "delim_suggested": raw_hints.get("delim"),
+                "decimal_suggested": raw_hints.get("decimal"),
+                "skip_suggested": raw_hints.get("skip"),
+                "raw_warnings": raw_hints.get("warnings", []),
+                "profile_status": raw_hints.get("profile_status"),
+                "profile_columns": raw_hints.get("profile_columns"),
+                "profile_warnings": raw_hints.get("profile_warnings", []),
                 "run_status": layer_run_statuses.get("raw"),
                 "validation": layer_validations.get("raw"),
             },
             "clean": {
+                "state": clean_state,
+                "state_reason": clean_state_reason,
+                "freshness": clean_freshness,
+                "applicable": clean_applicable,
                 "dir": str(clean_dir),
                 "dir_exists": clean_dir.exists(),
                 "output": clean_paths.get("output"),
@@ -247,13 +739,18 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
                 "validation": layer_validations.get("clean"),
             },
             "mart": {
+                "state": mart_state,
+                "state_reason": mart_state_reason,
+                "freshness": mart_freshness,
+                "applicable": mart_applicable,
                 "dir": str(mart_dir),
                 "dir_exists": mart_dir.exists(),
                 "outputs": mart_outputs,
                 "output_count": len(mart_outputs),
                 "output_exists_count": len(mart_outputs) - len(missing_mart_outputs),
                 "missing_outputs": missing_mart_outputs,
-                "metadata_exists": _exists(mart_paths.get("metadata")),
+                "metadata_exists": _exists(mart_paths.get("metadata"))
+                or _exists(str(layer_dataset_dir(cfg.root, "mart", cfg.dataset) / METADATA)),
                 "run_status": layer_run_statuses.get("mart"),
                 "validation": layer_validations.get("mart"),
             },
@@ -294,7 +791,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     cfg = load_config(config_path)
 
     years = list(cfg.years or [])
-    target_year = year or (years[0] if years else None)
+    target_year = year if year is not None else (max(years) if years else None)
 
     checks: list[dict[str, Any]] = []
 
@@ -325,19 +822,19 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     s = summary(str(config_path), target_year)
     raw = s.get("layers", {}).get("raw", {})
     if not mart_only and not raw_disabled:
-        raw_primary = raw.get("primary_output_file")
-        if raw_primary:
-            raw_ok = raw.get("primary_output_exists")
+        raw_state = raw.get("state")
+        raw_ok = raw_state == "present"
+        if raw_ok:
+            raw_detail = f"primary_output={raw.get('primary_output_file', 'unknown')}"
+        elif raw_state in {"failed", "missing", "partial", "stale"}:
+            raw_detail = f"{raw_state}: {raw.get('state_reason') or 'raw output non valido'}"
         else:
-            raw_dir_path = Path(raw.get("dir", ""))
-            raw_ok = raw_dir_path.exists() and any(raw_dir_path.iterdir())
+            raw_detail = "raw output mancante"
         checks.append(
             {
                 "check": "raw_output_present",
                 "ok": raw_ok,
-                "detail": f"primary_output={raw.get('primary_output_file', 'unknown')}"
-                if raw_ok
-                else "raw output mancante",
+                "detail": raw_detail,
             }
         )
 
@@ -352,14 +849,23 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
         if clean_path and clean_path.exists():
             clean_rows = parquet_row_count(clean_path)
     if not mart_only:
-        clean_ok = clean.get("output_exists") and (clean_rows is not None)
+        clean_state = clean.get("state")
+        clean_ok = (
+            clean_state == "present" and clean.get("output_exists") and (clean_rows is not None)
+        )
+        if clean_ok:
+            clean_detail = f"{clean_rows} rows"
+        elif clean_state in {"failed", "missing", "partial", "stale"}:
+            clean_detail = (
+                f"{clean_state}: {clean.get('state_reason') or 'clean output non valido'}"
+            )
+        else:
+            clean_detail = "clean output mancante o illeggibile"
         checks.append(
             {
                 "check": "clean_output_readable",
                 "ok": clean_ok,
-                "detail": f"{clean_rows} rows"
-                if clean_rows is not None
-                else "clean output mancante o illeggibile",
+                "detail": clean_detail,
             }
         )
 
@@ -382,14 +888,23 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
                 "rows": rows,
             }
         )
-    mart_ok = len(mart_outputs) > 0 and all(
-        m.get("exists") and m.get("readable") for m in mart_checks
+    mart_state = mart.get("state")
+    mart_ok = (
+        mart_state == "present"
+        and len(mart_outputs) > 0
+        and all(m.get("exists") and m.get("readable") for m in mart_checks)
     )
+    if mart_ok:
+        mart_detail: Any = mart_checks
+    elif mart_state in {"failed", "missing", "partial", "stale", "not_applicable"}:
+        mart_detail = f"{mart_state}: {mart.get('state_reason') or 'mart output non valido'}"
+    else:
+        mart_detail = mart_checks
     checks.append(
         {
             "check": "mart_outputs_readable",
             "ok": mart_ok,
-            "detail": mart_checks,
+            "detail": mart_detail,
         }
     )
 

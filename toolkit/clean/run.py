@@ -6,7 +6,10 @@ from typing import Any
 
 from toolkit.core.constants import RAW_INPUT_DF_VIEW, RAW_INPUT_SOURCE_VIEW, RAW_INPUT_VIEW
 from toolkit.core.duckdb_read import SUPPORTED_INPUT_EXTS
-from toolkit.clean.read_config import resolve_clean_read_cfg
+from toolkit.clean.read_config import (
+    clean_cfg_with_year_read_override,
+    resolve_clean_read_cfg,
+)
 from toolkit.core.input_selection import select_raw_input
 from toolkit.core.config import ensure_dict
 from toolkit.core.input_file import RawInputFile, enrich_input_files
@@ -14,6 +17,7 @@ from toolkit.core.metadata import (
     config_hash_for_year,
     file_record,
     merge_layer_manifest,
+    operational_config_hash,
     read_layer_metadata,
     write_metadata,
 )
@@ -329,6 +333,7 @@ def _clean_metadata_payload(
     run_id: str | None = None,
     origins: dict[str, str] | None = None,
     support_inputs: list[dict[str, Any]] | None = None,
+    operational_hash: str | None = None,
 ) -> dict[str, Any]:
     # Estrai i path effettivi, supportando sia RawInputFile che Path
     if input_files and hasattr(input_files[0], "path"):
@@ -361,6 +366,8 @@ def _clean_metadata_payload(
         "outputs": outputs,
         "input_files": [p.name for p in file_paths],
     }
+    if operational_hash:
+        metadata_payload["operational_config_hash"] = operational_hash
     if source_id:
         metadata_payload["source_id"] = source_id
     # Ponte verso pipeline_run.json: senza run_id il sidecar del clean non si
@@ -389,14 +396,19 @@ def run_clean(
     run_id: str | None = None,
 ):
     clean_cfg = ensure_dict(clean_cfg)
-    override = (clean_cfg.get("read_by_year") or {}).get(str(year))
-    if override:
+    operational_hash = operational_config_hash(
+        "clean",
+        dataset=dataset,
+        year=year,
+        base_dir=base_dir,
+        clean_cfg=clean_cfg,
+        support_cfg=ensure_dict(support_cfg) if support_cfg else [],
+    )
+    clean_cfg, read_by_year_override = clean_cfg_with_year_read_override(clean_cfg, year)
+    if read_by_year_override:
         # Override di lettura per anno (es. un dataset multi-anno in cui solo
         # l'anno corrente ha file con newline dentro le virgolette).
-        merged = dict(clean_cfg.get("read") or {})
-        merged.update(override)
-        clean_cfg = {**clean_cfg, "read": merged}
-        logger.info("CLEAN read override per year=%s: %s", year, sorted(override))
+        logger.info("CLEAN read override per year=%s: %s", year, sorted(read_by_year_override))
     output_cfg = ensure_dict(output_cfg)
     root_dir = resolve_root(root)
     raw_dir = layer_year_dir(root, "raw", dataset, year)
@@ -501,6 +513,7 @@ def run_clean(
         run_id=run_id,
         origins=_source_origins(raw_dir),
         support_inputs=support_inputs,
+        operational_hash=operational_hash,
     )
     metadata_payload["output_profile"] = output_profile
     metadata_path = write_metadata(

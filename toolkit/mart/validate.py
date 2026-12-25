@@ -13,7 +13,7 @@ from toolkit.core.column_rules import (
 )
 from toolkit.core.io import read_json_or_none
 from toolkit.core.config import MartTableRuleConfig, MartValidationSpec
-from toolkit.core.paths import METADATA, layer_year_dir, to_root_relative
+from toolkit.core.paths import METADATA, layer_dataset_dir, layer_year_dir, to_root_relative
 from toolkit.core.sql_utils import sql_path
 from toolkit.core.validation import (
     ValidationResult,
@@ -184,18 +184,65 @@ def validate_mart(
     )
 
 
-def run_mart_validation(cfg, year: int, logger, *, sample_mode: bool = False) -> dict[str, Any]:
+def _merge_mart_summaries(per_year: dict[str, Any], flat: dict[str, Any] | None) -> dict[str, Any]:
+    """Unisce i summary per-anno e flat (tabelle multi-year) in uno solo."""
+    if flat is None:
+        return per_year
+
+    def _union(first: list[Any], second: list[Any]) -> list[Any]:
+        return list(dict.fromkeys([*first, *second]))
+
+    merged = dict(per_year)
+    merged["tables"] = sorted(_union(per_year.get("tables") or [], flat.get("tables") or []))
+    merged["required_tables"] = _union(
+        per_year.get("required_tables") or [], flat.get("required_tables") or []
+    )
+    merged["declared_tables"] = sorted(
+        _union(per_year.get("declared_tables") or [], flat.get("declared_tables") or [])
+    )
+    merged["row_counts"] = {
+        **(per_year.get("row_counts") or {}),
+        **(flat.get("row_counts") or {}),
+    }
+    merged["orphan_table_rules"] = sorted(
+        _union(
+            per_year.get("orphan_table_rules") or [],
+            flat.get("orphan_table_rules") or [],
+        )
+    )
+    merged["table_rules"] = {
+        **(per_year.get("table_rules") or {}),
+        **(flat.get("table_rules") or {}),
+    }
+    merged["per_table"] = {
+        **(per_year.get("per_table") or {}),
+        **(flat.get("per_table") or {}),
+    }
+    return merged
+
+
+def run_mart_validation(
+    cfg,
+    year: int,
+    logger,
+    *,
+    sample_mode: bool = False,
+    validate_flat_multi_year: bool = False,
+) -> dict[str, Any]:
     mart_dir = layer_year_dir(cfg.root, "mart", cfg.dataset, year)
 
-    declared_tables = [t.name for t in cfg.mart.tables if t.name]
     validate_rules = cfg.mart.validate.to_dict() if cfg.mart.validate else {}
-
     # Le tabelle multi-year (mart.tables[].years) vengono eseguite da
     # run_mart_multi_year() e scritte a livello dataset, NON nel dir
-    # per-anno. Escluderle dalla validazione per-anno, altrimenti
-    # `Missing required MART tables` fallisce sempre il run (issue #445).
-    multi_year_names = {t.name for t in cfg.mart.tables if t.years}
+    # per-anno. Qui vanno validate nel dir flat, non in quello per-anno
+    # (altrimenti risultano sempre "non prodotte", issue #445).
+    multi_year_names = {t.name for t in cfg.mart.tables if t.years and t.name}
+    per_year_declared = [
+        t.name for t in cfg.mart.tables if t.name and t.name not in multi_year_names
+    ]
+    multi_year_declared = [t.name for t in cfg.mart.tables if t.name and t.name in multi_year_names]
     per_year_required = [t for t in (cfg.mart.required_tables or []) if t not in multi_year_names]
+    multi_year_required = [t for t in (cfg.mart.required_tables or []) if t in multi_year_names]
 
     spec = (
         MartValidationSpec.from_dict(
@@ -212,13 +259,62 @@ def run_mart_validation(cfg, year: int, logger, *, sample_mode: bool = False) ->
         for rule in spec.table_rules.values():
             rule.min_rows = None
 
-    result = validate_mart(
-        mart_dir,
-        required_tables=spec.required_tables,
-        root=cfg.root,
-        table_rules=spec.table_rules,
-        declared_tables=declared_tables,
-    )
+    per_year_rules = {
+        name: rule for name, rule in spec.table_rules.items() if name not in multi_year_names
+    }
+    multi_year_rules = {
+        name: rule for name, rule in spec.table_rules.items() if name in multi_year_names
+    }
+    if per_year_declared or per_year_required or per_year_rules:
+        result = validate_mart(
+            mart_dir,
+            required_tables=spec.required_tables,
+            root=cfg.root,
+            table_rules=per_year_rules,
+            declared_tables=per_year_declared,
+        )
+    else:
+        # Config con sole tabelle multi-year (o nessuna tabella annuale):
+        # il dir per-anno non è un output atteso e non va validato come mancante.
+        result = ValidationResult(
+            ok=True,
+            errors=[],
+            warnings=[],
+            summary={
+                "dir": (
+                    to_root_relative(mart_dir, Path(cfg.root))
+                    if cfg.root is not None
+                    else str(mart_dir)
+                ),
+                "tables": [],
+                "required_tables": [],
+                "declared_tables": [],
+                "row_counts": {},
+                "orphan_table_rules": [],
+                "table_rules": {},
+                "per_table": {},
+            },
+        )
+
+    flat_result: ValidationResult | None = None
+    if multi_year_names and validate_flat_multi_year:
+        flat_mart_dir = layer_dataset_dir(cfg.root, "mart", cfg.dataset)
+        flat_result = validate_mart(
+            flat_mart_dir,
+            required_tables=multi_year_required,
+            root=cfg.root,
+            table_rules=multi_year_rules,
+            declared_tables=multi_year_declared,
+        )
+        merged_errors = result.errors + flat_result.errors
+        merged_warnings = result.warnings + flat_result.warnings
+        result = ValidationResult(
+            ok=not merged_errors,
+            errors=merged_errors,
+            warnings=merged_warnings,
+            summary=_merge_mart_summaries(result.summary, flat_result.summary),
+            sections=result.sections,
+        )
 
     metadata = read_json_or_none(mart_dir / METADATA) or {}
     transition_report = check_transitions(

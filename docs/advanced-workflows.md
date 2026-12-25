@@ -11,7 +11,7 @@ Percorso canonico:
 
 Questa categoria include anche tooling di supporto che non va confuso con il runtime principale del toolkit:
 
-- `toolkit inspect config -l raw -m profile`
+- `toolkit inspect config -l raw -m profile` (legge il profilo; `--regenerate-profile` per rigenerarlo)
 - run parziali per layer
 
 ## Quando usare cosa
@@ -150,7 +150,7 @@ Attenzione: il dry-run scrive un run record per anno (`status: DRY_RUN`) in `roo
 
 ## Profile RAW
 
-`toolkit inspect config -c dataset.yml -l raw -m profile` genera il profilo diagnostico RAW (encoding, delimitatore, colonne, statistiche).
+`toolkit inspect config -c dataset.yml -l raw -m profile` legge il profilo diagnostico RAW (encoding, delimitatore, colonne, statistiche). Per rigenerarlo usa `--regenerate-profile` (scrive `raw_profile.json`). L'ispezione senza flag e' read-only.
 
 Artefatti principali:
 
@@ -160,9 +160,26 @@ Artefatti principali:
 Nota pratica:
 
 - `run raw` scrive già un profilo leggero e conservativo quando il file primario è profilabile
-- `inspect config -l raw -m profile` produce lo stesso profilo ma con output CLI leggibile, utile per debug rapido
+- `inspect config -l raw -m profile` legge il profilo con output CLI leggibile, utile per debug rapido (`--regenerate-profile` per riscriverlo)
 
 `raw_profile.json` è il nome canonico del profilo RAW. `profile.json` non è più scritto.
+
+## Universal Profiling (`toolkit profile config`)
+
+Comando sottile sopra l'engine DuckDB in `core/layer_profile.py` e gli adapter in `domain/profiling.py`:
+
+```bash
+toolkit profile config -c anzianita --layer clean
+toolkit profile config -c anzianita --layer mart --table mart_sintesi
+toolkit profile config -c pnrr_progetti --layer raw --json
+```
+
+- Layer: `raw` (stessa pipeline di lettura del CLEAN: `clean.read` effettivo per anno, `read_by_year` incluso, e `read_mode`), `clean` (parquet dell'anno), `mart` (tabella annuale o flat multi-anno; `--table` necessario se più tabelle).
+- Output: contratto JSON versionato `table_profile` (`profile_schema_version: 1`) con struttura, ruoli colonna, null/stringhe vuote, cardinalità, statistiche numeriche, top-N, chiavi/duplicati, `notes`; `--json` per automazioni, output leggibile di default.
+- Standard/deep: `--depth standard` (default) è economico; `--depth deep` calcola mediana/quantili solo su `--deep-columns` (o `--columns`) e duplicati di riga solo con `--include-duplicates` entro `duplicate_row_limit`.
+- Unicità: `cardinality.unique` è espresso solo quando la cardinalità è verificata esatta (`mode: exact`); con `APPROX_COUNT_DISTINCT` resta `null` con motivo `approx_distinct`. Le chiavi configurate (`duplicates.keys[].unique`) sono sempre verificate esattamente (`mode: exact`).
+- Nessuna scrittura di default: `--out <file>` scrive il JSON; `timings` separa `prepare_seconds` (preparazione relazione/lettura RAW) da `profile_seconds` (engine).
+- Costi: su parquet CLEAN/MART il profiling è sotto il secondo; su RAW grandi il costo dominante può essere la preparazione della relazione (es. XLSX/CSV molto grandi), non l'engine.
 
 ## CLEAN read e input selection
 

@@ -82,7 +82,7 @@ def test_inspect_profile_single_year(project_example: Path, runner, chdir_tmp: P
 def test_inspect_profile_generates_and_refreshes_profile(
     project_example: Path, runner, chdir_tmp: Path
 ) -> None:
-    """`inspect config -m profile` rigenera il profilo (non legge solo quello vecchio)."""
+    """`inspect --regenerate-profile` rigenera davvero il profilo RAW."""
     config_path = project_example / "dataset.yml"
     raw_year = project_example / "_smoke_out" / "data" / "raw" / "project_example" / "2022"
     raw_year.mkdir(parents=True)
@@ -107,6 +107,7 @@ def test_inspect_profile_generates_and_refreshes_profile(
             str(config_path),
             "--year",
             "2022",
+            "--regenerate-profile",
         ],
     )
 
@@ -116,6 +117,77 @@ def test_inspect_profile_generates_and_refreshes_profile(
     assert payload["columns_raw"] == ["comune", "anno"]
     assert "null_counts" in payload
     assert "Colonne:" in result.output
+
+
+@pytest.mark.policy
+def test_inspect_profile_is_read_only_by_default(
+    project_example: Path, runner, chdir_tmp: Path
+) -> None:
+    """Senza --regenerate-profile l'ispezione legge l'artefatto e non lo tocca."""
+    config_path = project_example / "dataset.yml"
+    raw_year = project_example / "_smoke_out" / "data" / "raw" / "project_example" / "2022"
+    raw_year.mkdir(parents=True)
+    (raw_year / "ispra_dettaglio_comunale_2022.csv").write_text(
+        "comune;anno\nRoma;2022\n", encoding="utf-8"
+    )
+    profile_dir = raw_year / "_profile"
+    profile_dir.mkdir()
+    stale = profile_dir / "raw_profile.json"
+    original = json.dumps({"row_count": 999, "columns_raw": ["stale"]})
+    stale.write_text(original, encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "inspect",
+            "config",
+            "--mode",
+            "profile",
+            "-l",
+            "raw",
+            "--config",
+            str(config_path),
+            "--year",
+            "2022",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert stale.read_text(encoding="utf-8") == original
+    assert "Colonne:" in result.output
+
+
+@pytest.mark.contract
+def test_inspect_profile_missing_artifact_fails_without_writing(
+    project_example: Path, runner, chdir_tmp: Path
+) -> None:
+    """Senza profilo e senza flag esplicito: errore, nessun file creato."""
+    config_path = project_example / "dataset.yml"
+    raw_year = project_example / "_smoke_out" / "data" / "raw" / "project_example" / "2022"
+    raw_year.mkdir(parents=True)
+    (raw_year / "ispra_dettaglio_comunale_2022.csv").write_text(
+        "comune;anno\nRoma;2022\n", encoding="utf-8"
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "inspect",
+            "config",
+            "--mode",
+            "profile",
+            "-l",
+            "raw",
+            "--config",
+            str(config_path),
+            "--year",
+            "2022",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "--regenerate-profile" in result.output
+    assert not (raw_year / "_profile").exists()
 
 
 @pytest.mark.contract

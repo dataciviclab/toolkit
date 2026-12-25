@@ -3,7 +3,8 @@
 ## 1. Paths & Metadata
 - **Risoluzione Path**: I path in `dataset.yml` sono relativi alla directory del file YAML.
 - **RAW Metadata**: Ogni run scrive `raw/<dataset>/<year>/metadata.json` con `primary_output_file` (usato da CLEAN).
-- **Audit**: `metadata.json` e `validation.json` accompagnano ogni layer con versioni di schema e audit trail.
+- **Audit**: ogni layer produce `metadata.json`; l'esito della validazione vive nel run record (`data/_runs/<dataset>/<year>/<run_id>.json`, sezione `validations`), con `ValidationResult`/`build_validation_summary` come contratto condiviso con `toolkit validate`.
+- **Freschezza**: `metadata.json` registra `operational_config_hash` (configurazione operativa + contenuto SQL del layer; esclusi metadati descrittivi e regole di validazione) oltre a `config_hash` legacy. `inspect` marca `stale` quando l'hash operativo o un input upstream (sha256/bytes) non corrisponde; espone inoltre `freshness.config` (`verified|mismatch|legacy_unverified|not_available|not_applicable`) e `freshness.upstream` (`verified|partial|mismatch|not_verified|not_applicable`) per non confondere metadata legacy o input non verificabili con freschezza verificata. Per MART con tabelle annuali e flat multi-anno insieme, entrambi i metadata (hash e input) vengono verificati e combinati; i motivi indicano il layout (`per_year`/`flat`).
 
 ## 2. Artifacts Policy
 `output.artifacts` non ha più effetto — profiling e SQL renderizzati sono sempre generati.
@@ -72,9 +73,8 @@ Sostituiscono i pattern boilerplate (`TRY_CAST`, `REPLACE` per numeri italiani,
 Dettaglio completo: [standard-macros.md](standard-macros.md).
 
 ## 7. Validation Gate
-- RAW: `raw_validation.json`
-- CLEAN: `_validate/clean_validation.json`
-- MART: `_validate/mart_validation.json`
+- RAW/CLEAN/MART: validazione registrata inline nel run record (`validations.<layer>`); per MART multi-anno anche in `mart/<dataset>/metadata.json` (`validation`).
+- `toolkit validate` ri-valida gli output esistenti e restituisce lo stesso summary per layer (`passed`, `errors`, `warnings`, `checks`, `summary`).
 - Config: `validation.fail_on_error: true` ferma la pipeline al primo blocco.
 
 Versioni schema stabili:

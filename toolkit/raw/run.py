@@ -4,11 +4,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from toolkit.clean.read_config import clean_cfg_with_year_read_override
 from toolkit.core.config import ensure_dict, parse_bool
 from toolkit.core.exceptions import DownloadError, EmptyResultError
 from toolkit.core.metadata import (
     config_hash_for_year,
     merge_layer_manifest,
+    operational_config_hash,
     read_layer_metadata,
     sha256_bytes,
     write_metadata,
@@ -157,13 +159,14 @@ def _generate_profile(
         profile_source_files = [
             out_dir / str(entry["file"]) for entry in files_written if entry.get("file")
         ]
+        year_clean_cfg, _ = clean_cfg_with_year_read_override(clean_cfg or {}, year)
         raw_profile = profile_raw(
             out_dir,
             dataset,
             year,
-            read_cfg=(clean_cfg or {}).get("read", {}),
+            read_cfg=year_clean_cfg.get("read", {}),
             primary_file=primary_output_path,
-            read_mode=str((clean_cfg or {}).get("read_mode") or "fallback"),
+            read_mode=str(year_clean_cfg.get("read_mode") or "fallback"),
             source_files=profile_source_files,
             logger=logger,
         )
@@ -228,6 +231,7 @@ def run_raw(
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = run_id or _generate_run_id()
     config_hash = config_hash_for_year(base_dir, year)
+    operational_hash = operational_config_hash("raw", dataset=dataset, year=year, raw_cfg=raw_cfg)
 
     # Stato del run precedente: i fingerprint vivono nel metadata del layer
     # (lo stesso file che riscriviamo a fine run), quindi la lettura va qui.
@@ -574,6 +578,7 @@ def run_raw(
         "run_id": run_id,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "config_hash": config_hash,
+        "operational_config_hash": operational_hash,
         "inputs": inputs,
         "outputs": [
             {"file": f["file"], "sha256": f["sha256"], "bytes": f["bytes"]} for f in files_written

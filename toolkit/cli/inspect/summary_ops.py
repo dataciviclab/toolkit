@@ -102,16 +102,7 @@ def _print_validation_details(layer_name: str, vpath: Path) -> None:
         typer.echo(f"    {' '.join(details)}")
 
 
-def _print_layer_profiles(dataset: str, year: int, layers: dict[str, Any]) -> None:
-    clean_layer = layers.get("clean", {})
-    clean_output = clean_layer.get("output")
-    if clean_output and Path(clean_output).exists():
-        root = Path(clean_output).parents[3]
-    else:
-        clean_dir = clean_layer.get("dir")
-        if not clean_dir or not Path(clean_dir).exists():
-            return
-        root = Path(clean_dir).parents[3]
+def _print_layer_profiles(dataset: str, year: int, layers: dict[str, Any], root: Path) -> None:
     profiles = load_layer_profile_summaries(root, dataset, year)
     if profiles is None:
         return
@@ -170,7 +161,7 @@ def _print_readiness(readiness: dict[str, Any]) -> None:
 
 def summary(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
-    year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: first)"),
+    year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: latest)"),
     dataset: str | None = typer.Option(None, "--dataset", help="Dataset name (auto-da-config)"),
     run_id: str | None = typer.Option(None, "--run-id", help="Specific run id"),
     latest: bool = typer.Option(False, "--latest", help="Show latest run"),
@@ -190,7 +181,7 @@ def summary(
 
     cfg = load_config(config)
     ds_name = dataset or cfg.dataset
-    yr: int | None = year if year is not None else (cfg.years[0] if cfg.years else None)
+    yr: int | None = year if year is not None else (max(cfg.years) if cfg.years else None)
     if yr is None:
         typer.echo(f"error: no years configured in {config}", err=True)
         raise typer.Exit(code=1)
@@ -251,38 +242,48 @@ def summary(
     typer.echo(f"status: {record.get('status')}")
 
     raw_layer = layers.get("raw") or {}
-    raw_hints = {
-        "primary_output_file": raw_layer.get("primary_output_file"),
-        "suggested_read_exists": raw_layer.get("suggested_read_exists"),
-        "suggested_read_path": None,
-        "encoding": raw_layer.get("encoding_suggested"),
-        "delim": raw_layer.get("delim_suggested"),
-        "decimal": raw_layer.get("decimal_suggested"),
-        "skip": raw_layer.get("skip_suggested"),
-        "warnings": raw_layer.get("raw_warnings", []),
-    }
-    raw_dir = (layers.get("raw") or {}).get("dir")
-    if raw_dir and raw_hints.get("suggested_read_exists"):
-        raw_hints["suggested_read_path"] = str(Path(raw_dir) / RAW_PROFILE_DIR / RAW_SUGGESTED_READ)
-    _print_raw_hints(raw_hints)
+    if raw_layer.get("state") != "not_applicable":
+        raw_hints = {
+            "primary_output_file": raw_layer.get("primary_output_file"),
+            "suggested_read_exists": raw_layer.get("suggested_read_exists"),
+            "suggested_read_path": None,
+            "encoding": raw_layer.get("encoding_suggested"),
+            "delim": raw_layer.get("delim_suggested"),
+            "decimal": raw_layer.get("decimal_suggested"),
+            "skip": raw_layer.get("skip_suggested"),
+            "warnings": raw_layer.get("raw_warnings", []),
+        }
+        raw_dir = raw_layer.get("dir")
+        if raw_dir and raw_hints.get("suggested_read_exists"):
+            raw_hints["suggested_read_path"] = str(
+                Path(raw_dir) / RAW_PROFILE_DIR / RAW_SUGGESTED_READ
+            )
+        _print_raw_hints(raw_hints)
 
     typer.echo("")
-    typer.echo("layer  status  righe    colonne  qualità  errori  warning")
+    typer.echo("layer  stato         esecuzione  righe    colonne  qualità  errori  warning")
+    state_icons = {
+        "present": "✅",
+        "missing": "🔴",
+        "partial": "🟠",
+        "failed": "❌",
+        "stale": "⚠️",
+        "not_applicable": "·",
+    }
     for layer_name in ("raw", "clean", "mart"):
         rs = layer_run_statuses.get(layer_name) or {}
+        layer_state = (layers.get(layer_name) or {}).get("state") or "·"
         rows = rs.get("output_rows") or rs.get("clean_rows") or "·"
         cols = rs.get("col_count") or "·"
         quality = rs.get("quality_score") or (
             rs.get("paqa_score") if layer_name == "clean" else "·"
         )
-        status_icon = (
-            "✅"
-            if rs.get("validation_passed")
-            else ("❌" if rs.get("validation_passed") is False else "·")
-        )
+        exec_status = rs.get("status") or "·"
+        state_icon = state_icons.get(layer_state, "·")
         typer.echo(
             f"{layer_name:<6} "
-            f"{status_icon} "
+            f"{state_icon} {str(layer_state):<12} "
+            f"{str(exec_status):<10} "
             f"{str(rows):<8} "
             f"{str(cols):<8} "
             f"{str(quality):<8} "
@@ -290,11 +291,30 @@ def summary(
             f"{str(rs.get('validation_warnings', 0)):<7}"
         )
 
-    # Warning messages dal run record
-    if record and record.get("validations"):
+    typer.echo("")
+    typer.echo("freshness:")
+    for layer_name in ("raw", "clean", "mart"):
+        fr = (layers.get(layer_name) or {}).get("freshness") or {}
+        config_fr = fr.get("config") or {}
+        upstream_fr = fr.get("upstream") or {}
+        cfg_status = str(config_fr.get("status") or "?")
+        if config_fr.get("reason"):
+            cfg_status += f" ({config_fr['reason']})"
+        up_status = str(upstream_fr.get("status") or "?")
+        if up_status not in ("not_applicable",):
+            up_status += (
+                f" [checked={upstream_fr.get('checked', 0)}, "
+                f"unchecked={upstream_fr.get('unchecked', 0)}]"
+            )
+        if upstream_fr.get("reason"):
+            up_status += f" ({upstream_fr['reason']})"
+        typer.echo(f"  {layer_name}: config={cfg_status} · upstream={up_status}")
+
+    # Warning messages dagli ultimi esiti per-layer (anche run precedenti a un parziale)
+    if not run_id:
         any_warnings = False
         for layer_name in ("raw", "clean", "mart"):
-            layer_val = (record.get("validations") or {}).get(layer_name) or {}
+            layer_val = (layers.get(layer_name) or {}).get("validation") or {}
             warnings = layer_val.get("warnings") or []
             if warnings:
                 if not any_warnings:
@@ -317,7 +337,7 @@ def summary(
             for t in my_tables:
                 typer.echo(f"    - {t.get('name', '?')} years={t.get('years', [])}")
 
-    _print_layer_profiles(ds_name, yr, layers)
+    _print_layer_profiles(ds_name, yr, layers, Path(cfg.root))
 
     if not as_json:
         try:

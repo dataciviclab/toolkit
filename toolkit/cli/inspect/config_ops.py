@@ -42,6 +42,11 @@ def config(
         None, "--mart-name", help="Nome tabella mart (es. mart_comuni)"
     ),
     diff: bool = typer.Option(False, "--diff", help="Schema-diff RAW tra anni"),
+    regenerate_profile: bool = typer.Option(
+        False,
+        "--regenerate-profile",
+        help="Rigenera raw_profile.json (scrive); default: legge solo l'artefatto",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Output JSON"),
 ) -> None:
     """Ispeziona configurazione e dati di un dataset: schema, preview, profile, SQL o diff.
@@ -117,11 +122,15 @@ def config(
         return
 
     try:
-        # mode=profile è l'unico inspect che rigenera il profilo: il comando è
-        # documentato come generatore del profilo RAW (poi raw_profile legge
-        # l'artefatto appena scritto). Senza questo passaggio leggeva solo un
-        # raw_profile.json preesistente e falliva se mancava.
-        if mode.strip().lower() == "profile" and layer.strip().lower() == "raw" and config_path:
+        # L'ispezione e' read-only: il profilo RAW viene rigenerato solo su
+        # richiesta esplicita (--regenerate-profile). Senza flag si legge
+        # l'artefatto esistente (o si segnala che manca).
+        if (
+            regenerate_profile
+            and mode.strip().lower() == "profile"
+            and layer.strip().lower() == "raw"
+            and config_path
+        ):
             from toolkit.cli.inspect.profile_ops import run_profile
             from toolkit.core.config import load_config
             from toolkit.core.logging import get_logger

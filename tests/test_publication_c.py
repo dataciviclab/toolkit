@@ -479,12 +479,15 @@ def test_verification_cache_invalidates_when_file_changes(tmp_path: Path) -> Non
 
 
 def test_remote_publications_are_explicitly_unverified() -> None:
-    for url in (
+    urls = (
         "gs://bucket/demo.parquet",
         "s3://bucket/demo.parquet",
+        "http://example.test/demo.parquet",
         "https://storage.googleapis.com/bucket/demo.parquet",
-    ):
-        check = assert_published_file(url)
-        assert check.status == REMOTE_UNVERIFIED_STATUS
-        assert check.ok is True
-        assert any("solo locale" in warning for warning in check.warnings)
+    )
+    for url in urls:
+        for source in (url, Path(url)):
+            check = assert_published_file(source)
+            assert check.status == REMOTE_UNVERIFIED_STATUS
+            assert check.ok is True
+            assert any("solo locale" in warning for warning in check.warnings)

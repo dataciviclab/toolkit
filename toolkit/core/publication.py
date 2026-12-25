@@ -38,6 +38,7 @@ STAGING_ROOT_DIRNAME = ".staging"
 PUBLICATION_SCHEMA_VERSION = 1
 PUBLICATION_MARKER = "publication_schema_version"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_REMOTE_URI_RE = re.compile(r"^(?:s3|gs|https?):/{1,2}", re.IGNORECASE)
 _VERIFICATION_CACHE: dict[tuple[object, ...], tuple["PublicationCheck", frozenset[str]]] = {}
 _VERIFICATION_CACHE_MAX = 4096
 REMOTE_UNVERIFIED_STATUS = "remote_unverified"
@@ -446,16 +447,26 @@ def verify_publication(
     return check
 
 
+def _is_remote_path(path: Path | str) -> bool:
+    """True per URI remoti, anche se un chiamante ha già creato ``Path(url)``.
+
+    ``Path("https://host/x")`` normalizza gli slash in ``https:/host/x`` (e
+    ``s3://`` in ``s3:/``): il controllo deve tollerare la forma normalizzata.
+    """
+    text = str(path).replace("\\", "/")
+    return bool(_REMOTE_URI_RE.match(text))
+
+
 def assert_published_file(path: Path | str, *, layer_dir: Path | None = None) -> PublicationCheck:
     """Regola consumer: un file locale pubblicato deve essere coerente col metadata.
 
     Metadata assente o legacy senza marker: lettura compatibile (``legacy`` /
     ``missing_metadata``). Metadata nuovo (``publication_schema_version``) con
     hash/bytes diversi, file mancante o output non dichiarato: solleva
-    ``PublicationIntegrityError``.
+    ``PublicationIntegrityError``. I path remoti restano esplicitamente
+    ``remote_unverified`` (la verifica forte C è solo locale).
     """
-    text = str(path)
-    if text.startswith(("s3://", "http://", "https://", "gs://")):
+    if _is_remote_path(path):
         return PublicationCheck(
             status=REMOTE_UNVERIFIED_STATUS,
             warnings=("file remoto: la verifica forte C (hash/bytes) è solo locale",),

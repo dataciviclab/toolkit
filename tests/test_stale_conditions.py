@@ -71,6 +71,30 @@ def _states(cfg_path: Path) -> dict[str, dict]:
     return json.loads(result.output)["layers"]
 
 
+def _add_flat_mart(
+    project: Path,
+    cfg_path: Path,
+    *,
+    years: str = "[2022]",
+) -> None:
+    write_text(
+        project / "sql" / "mart_flat.sql",
+        "select COUNT(*) as n, SUM(value) as total from clean_input",
+    )
+    text = cfg_path.read_text(encoding="utf-8")
+    old = '    - name: mart_total\n      sql: "sql/mart_total.sql"\n'
+    assert old in text
+    cfg_path.write_text(
+        text.replace(
+            old,
+            old
+            + '    - name: mart_flat\n      sql: "sql/mart_flat.sql"\n'
+            + f"      years: {years}\n",
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_descriptive_metadata_change_does_not_mark_stale(tmp_path: Path) -> None:
     project, cfg_path = _make_project(tmp_path)
     _run_pipeline(cfg_path)
@@ -193,3 +217,53 @@ def test_legacy_metadata_state_present_but_freshness_unverified(tmp_path: Path) 
     assert human.exit_code == 0, human.output
     assert "freshness:" in human.output
     assert "legacy_unverified" in human.output
+
+
+def test_mixed_mart_flat_sql_change_marks_mart_stale(tmp_path: Path) -> None:
+    project, cfg_path = _make_project(tmp_path)
+    _add_flat_mart(project, cfg_path)
+    _run_pipeline(cfg_path)
+
+    layers = _states(cfg_path)
+    assert layers["mart"]["state"] == "present"
+    assert layers["mart"]["freshness"]["config"]["status"] == "verified"
+    assert layers["mart"]["freshness"]["upstream"]["status"] == "verified"
+
+    (project / "sql" / "mart_flat.sql").write_text(
+        "select COUNT(*) as n, MAX(value) as total from clean_input",
+        encoding="utf-8",
+    )
+    layers = _states(cfg_path)
+    assert layers["raw"]["state"] == "present"
+    assert layers["clean"]["state"] == "present"
+    assert layers["mart"]["state"] == "stale"
+    assert layers["mart"]["freshness"]["config"]["status"] == "mismatch"
+    reason = layers["mart"]["state_reason"] or ""
+    assert "flat" in reason
+    assert "operational_config_hash" in reason
+
+
+def test_mixed_mart_flat_upstream_input_change_marks_mart_stale(tmp_path: Path) -> None:
+    project, cfg_path = _make_project(tmp_path)
+    text = cfg_path.read_text(encoding="utf-8")
+    old = "  years: [2022]\n"
+    assert old in text
+    cfg_path.write_text(
+        text.replace(old, "  years: [2022, 2023]\n", 1),
+        encoding="utf-8",
+    )
+    _add_flat_mart(project, cfg_path, years="[2022, 2023]")
+    _run_pipeline(cfg_path)
+
+    clean_2023 = project / "out" / "data" / "clean" / "demo" / "2023" / "demo_2023_clean.parquet"
+    write_parquet(clean_2023, "CREATE TABLE t AS SELECT 999 AS id, 999 AS value")
+
+    layers = _states(cfg_path)
+    assert layers["raw"]["state"] == "present"
+    assert layers["clean"]["state"] == "present"
+    assert layers["mart"]["state"] == "stale"
+    assert layers["mart"]["freshness"]["config"]["status"] == "verified"
+    assert layers["mart"]["freshness"]["upstream"]["status"] == "mismatch"
+    reason = layers["mart"]["state_reason"] or ""
+    assert "flat" in reason
+    assert "upstream input" in reason

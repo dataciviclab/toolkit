@@ -6,7 +6,10 @@ from typing import Any
 
 from toolkit.core.constants import RAW_INPUT_DF_VIEW, RAW_INPUT_SOURCE_VIEW, RAW_INPUT_VIEW
 from toolkit.core.duckdb_read import SUPPORTED_INPUT_EXTS
-from toolkit.clean.read_config import resolve_clean_read_cfg
+from toolkit.clean.read_config import (
+    clean_cfg_with_year_read_override,
+    resolve_clean_read_cfg,
+)
 from toolkit.core.input_selection import select_raw_input
 from toolkit.core.config import ensure_dict
 from toolkit.core.input_file import RawInputFile, enrich_input_files
@@ -401,14 +404,11 @@ def run_clean(
         clean_cfg=clean_cfg,
         support_cfg=ensure_dict(support_cfg) if support_cfg else [],
     )
-    override = (clean_cfg.get("read_by_year") or {}).get(str(year))
-    if override:
+    clean_cfg, read_by_year_override = clean_cfg_with_year_read_override(clean_cfg, year)
+    if read_by_year_override:
         # Override di lettura per anno (es. un dataset multi-anno in cui solo
         # l'anno corrente ha file con newline dentro le virgolette).
-        merged = dict(clean_cfg.get("read") or {})
-        merged.update(override)
-        clean_cfg = {**clean_cfg, "read": merged}
-        logger.info("CLEAN read override per year=%s: %s", year, sorted(override))
+        logger.info("CLEAN read override per year=%s: %s", year, sorted(read_by_year_override))
     output_cfg = ensure_dict(output_cfg)
     root_dir = resolve_root(root)
     raw_dir = layer_year_dir(root, "raw", dataset, year)

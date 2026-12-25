@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from toolkit.clean.read_config import clean_cfg_with_year_read_override
 from toolkit.core.config import ensure_dict, parse_bool
 from toolkit.core.exceptions import DownloadError, EmptyResultError
 from toolkit.core.metadata import (
@@ -158,13 +159,14 @@ def _generate_profile(
         profile_source_files = [
             out_dir / str(entry["file"]) for entry in files_written if entry.get("file")
         ]
+        year_clean_cfg, _ = clean_cfg_with_year_read_override(clean_cfg or {}, year)
         raw_profile = profile_raw(
             out_dir,
             dataset,
             year,
-            read_cfg=(clean_cfg or {}).get("read", {}),
+            read_cfg=year_clean_cfg.get("read", {}),
             primary_file=primary_output_path,
-            read_mode=str((clean_cfg or {}).get("read_mode") or "fallback"),
+            read_mode=str(year_clean_cfg.get("read_mode") or "fallback"),
             source_files=profile_source_files,
             logger=logger,
         )

@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 from lab_connectors.duckdb import safe_connect
 
+from toolkit.clean.read_config import clean_cfg_with_year_read_override
 from toolkit.core.config import ensure_dict, load_config
 from toolkit.core.constants import RAW_INPUT_VIEW
 from toolkit.core.layer_profile import (
@@ -90,7 +91,7 @@ def _profile_raw_layer(
         raise ValueError("layer raw non applicabile alla configurazione (raw.enabled: false)")
     root = Path(cfg.root)
     raw_dir = layer_year_dir(root, "raw", cfg.dataset, year)
-    clean_cfg = ensure_dict(cfg.clean) or {}
+    clean_cfg, _ = clean_cfg_with_year_read_override(ensure_dict(cfg.clean) or {}, year)
     read_cfg = clean_cfg.get("read")
     read_mode = str(clean_cfg.get("read_mode") or "fallback")
     logger = get_logger(level="WARNING")

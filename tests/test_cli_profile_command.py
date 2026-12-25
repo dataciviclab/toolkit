@@ -84,6 +84,38 @@ def _strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", text)
 
 
+def test_profile_cli_raw_respects_clean_read_by_year(tmp_path: Path) -> None:
+    _project_dir, cfg_path = _project(tmp_path)
+    text = cfg_path.read_text(encoding="utf-8")
+    old = '    delim: ";"\n    encoding: "utf-8"\n'
+    assert old in text
+    cfg_path.write_text(
+        text.replace(
+            old,
+            '    delim: ","\n    encoding: "utf-8"\n  read_by_year:\n    2022:\n      delim: ";"\n',
+        ),
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        app,
+        [
+            "profile",
+            "config",
+            "-c",
+            str(cfg_path),
+            "--layer",
+            "raw",
+            "--year",
+            "2022",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert list(payload["columns"]) == ["id", "value"]
+    assert payload["columns"]["value"]["role"] == "metric"
+
+
 def test_profile_cli_help() -> None:
     top = runner.invoke(app, ["profile", "--help"])
     assert top.exit_code == 0

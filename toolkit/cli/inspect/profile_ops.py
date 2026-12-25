@@ -10,6 +10,7 @@ from __future__ import annotations
 from logging import Logger
 from typing import Any
 
+from toolkit.clean.read_config import clean_cfg_with_year_read_override
 from toolkit.core.config import ToolkitConfig, ensure_dict
 from toolkit.core.paths import layer_year_dir
 from toolkit.profile.raw import profile_raw, write_raw_profile
@@ -20,6 +21,7 @@ def run_profile(cfg: ToolkitConfig, years: list[int], logger: Logger) -> None:
     clean_cfg: dict[str, Any] = ensure_dict(cfg.clean) or {}
 
     for y in years:
+        year_clean_cfg, _ = clean_cfg_with_year_read_override(clean_cfg, y)
         raw_dir = layer_year_dir(cfg.root, "raw", cfg.dataset, y)
         out_dir = raw_dir / "_profile"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -28,8 +30,8 @@ def run_profile(cfg: ToolkitConfig, years: list[int], logger: Logger) -> None:
             raw_dir,
             cfg.dataset,
             y,
-            read_cfg=clean_cfg.get("read"),
-            read_mode=str(clean_cfg.get("read_mode") or "fallback"),
+            read_cfg=year_clean_cfg.get("read"),
+            read_mode=str(year_clean_cfg.get("read_mode") or "fallback"),
             root=cfg.root,
         )
         paths = write_raw_profile(out_dir, prof)

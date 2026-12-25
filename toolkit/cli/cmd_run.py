@@ -13,16 +13,23 @@ from toolkit.cli.batch import (
     stdout_guard,
 )
 from toolkit.cli.common import load_cfg_and_logger, resolve_run_context
-from toolkit.core.config import ensure_dict
-from toolkit.domain.sql_validation import validate_sql_dry_run
 from toolkit.clean.run import run_clean
 from toolkit.clean.validate import run_clean_validation
-from toolkit.core.logging import bind_logger, get_logger
 from toolkit.core.pipeline_run import (
     PipelineRunContext,
     record_year_run_in_pipeline,
 )
-from toolkit.core.paths import RAW_PROFILE, layer_dataset_dir, layer_year_dir
+from toolkit.runtime import (
+    RunContextError,
+    ValidationGateError,
+    execute_step_with_pipeline as _runtime_execute_step_with_pipeline,
+    layers_from_start as _runtime_layers_from_start,
+    maybe_run_multi_year_mart as _runtime_maybe_run_multi_year_mart,
+    planned_layers as _runtime_planned_layers,
+    run_year as _runtime_run_year,
+    validate_execution_plan as _runtime_validate_execution_plan,
+)
+from toolkit.core.paths import layer_year_dir
 from toolkit.scout.pool import ProbePool, probe_fmt
 from toolkit.core.run_context import RunContext
 from toolkit.domain.common import iter_selected_years
@@ -30,123 +37,15 @@ from toolkit.domain.source_utils import (
     resolve_source as _resolve_source,
     source_applies_to_year as _source_applies_to_year,
 )
-from toolkit.mart.run import run_mart, run_mart_multi_year
+from toolkit.mart.run import run_mart
 from toolkit.mart.validate import run_mart_validation
 from toolkit.raw.run import run_raw
 from toolkit.raw.validate import run_raw_validation
 
 
-class ValidationGateError(RuntimeError):
-    """Layer validation failed in strict mode."""
-
-    def __init__(self, message: str, context: Any = None):
-        super().__init__(message)
-        self.context = context
-
-
-class RunContextError(RuntimeError):
-    """Pipeline run failed, but context with partial validation is available."""
-
-    def __init__(self, message: str, context: Any):
-        super().__init__(message)
-        self.context = context
-
-
-def _validation_runner(layer_name: str):
-    if layer_name == "raw":
-        return lambda cfg, year, logger: run_raw_validation(cfg.root, cfg.dataset, year, logger)
-    if layer_name == "clean":
-        return run_clean_validation
-    if layer_name == "mart":
-        return run_mart_validation
-    raise ValueError(f"Unsupported validation layer: {layer_name}")
-
-
-def _planned_layers(step: str, *, raw_disabled: bool = False) -> list[str]:
-    if step == "all":
-        layers = ["raw", "clean", "mart"]
-    elif step == "raw":
-        layers = ["raw"]
-    else:
-        layers = [step]
-    if raw_disabled:
-        layers = [layer for layer in layers if layer != "raw"]
-    return layers
-
-
-def _layers_from_start(layers: list[str], start_from_layer: str | None) -> list[str]:
-    if start_from_layer is None:
-        return layers
-    if start_from_layer not in layers:
-        raise ValueError(f"Cannot start from layer '{start_from_layer}' for planned steps {layers}")
-    start_index = layers.index(start_from_layer)
-    return layers[start_index:]
-
-
-def _validate_execution_plan(cfg, step: str) -> list[str]:
-    layers = _planned_layers(step, raw_disabled=cfg.raw_disabled)
-
-    if step == "raw" and cfg.raw_disabled:
-        raise ValueError(
-            "raw is disabled for this dataset (raw.enabled=false); "
-            "the compose reads its inputs from `support` in the CLEAN layer."
-        )
-    if step == "all" and cfg.is_mart_only:
-        raise ValueError(
-            "run all is not supported for mart-only / compose-only configs; "
-            "use: toolkit run mart --config ...",
-        )
-    if "clean" in layers:
-        if cfg.is_mart_only:
-            raise ValueError(
-                "run clean is not supported for mart-only / compose-only configs; "
-                "use: toolkit run mart --config ...",
-            )
-        clean_sql = cfg.resolve(cfg.clean.sql)
-        if not clean_sql.exists():
-            raise ValueError(
-                f"CLEAN SQL file not found: {clean_sql}\n"
-                f"This config is not bootstrapped yet.\n"
-                f"Run: toolkit run raw -c <config> -y <year>\n"
-                f"Then review sql/clean.sql and run: toolkit run all ..."
-            )
-    if "mart" in layers:
-        tables = cfg.mart.tables or []
-        if not isinstance(tables, list) or not tables:
-            raise ValueError("mart.tables missing or empty in dataset.yml")
-        for table in tables:
-            sql_path = cfg.resolve(table.sql if hasattr(table, "sql") else None)
-            if not sql_path.exists():
-                raise FileNotFoundError(f"MART SQL file not found: {sql_path}")
-
-    return layers
-
-
-def _scaffold_clean_after_raw(cfg, year: int, logger) -> None:
-    """Scaffold clean.sql after a successful raw run, if missing.
-
-    Legge il profilo RAW scritto su disco e genera sql/clean.sql se assente.
-    Comportamento identico al precedente hook inside run_raw, ma decoupled
-    dal layer engine.
-    """
-    from toolkit.core.io import read_json_or_none
-    from toolkit.scaffold.clean import scaffold_clean_if_missing
-
-    profile_path = layer_year_dir(cfg.root, "raw", cfg.dataset, year) / "_profile" / RAW_PROFILE
-    profile = read_json_or_none(profile_path)
-    if not profile:
-        return
-    try:
-        scaffold_clean_if_missing(
-            profile,
-            cfg.dataset,
-            year,
-            cfg.base_dir,
-            ensure_dict(cfg.clean),
-            logger,
-        )
-    except Exception as exc:
-        logger.warning("scaffold clean.sql failed: %s: %s", type(exc).__name__, exc)
+_planned_layers = _runtime_planned_layers
+_layers_from_start = _runtime_layers_from_start
+_validate_execution_plan = _runtime_validate_execution_plan
 
 
 def _run_probe(cfg, year: int, logger, pool=None) -> None:
@@ -214,115 +113,6 @@ def _print_execution_plan(
     typer.echo("")
 
 
-def _execute_layer(
-    layer_name: str,
-    layer_fn,
-    cfg,
-    year: int,
-    context,
-    base_logger,
-    *args,
-    sample_mode: bool = False,
-    fail_on_error: bool = False,
-    validation_mode: str = "strict",
-    **kwargs,
-) -> dict[str, Any]:
-    """Execute a layer + validation. Returns {'ok', 'validations', 'has_warnings'}.
-
-    Pure function: no nonlocal state, no side effects beyond context updates.
-    Pipeline-specific params (sample_mode, fail_on_error, validation_mode) are
-    extracted from kwargs and not forwarded to the layer function.
-    """
-    layer_validations: dict[str, dict[str, Any]] = {}
-    has_warnings = False
-
-    layer_logger = bind_logger(base_logger, layer=layer_name)
-    context.start_layer(layer_name)
-    try:
-        metrics = layer_fn(*args, logger=layer_logger, **kwargs)
-        context.complete_layer(layer_name)
-        if isinstance(metrics, dict):
-            context.set_layer_metrics(layer_name, **metrics)
-
-        summary = _validate_layer(layer_name, cfg, year, layer_logger, sample_mode=sample_mode)
-        context.set_validation(layer_name, summary)
-        layer_validations[layer_name] = summary
-
-        gate_ok = _apply_validation_gate(
-            summary,
-            layer_name=layer_name,
-            validation_mode=validation_mode,
-            fail_on_error=fail_on_error,
-            logger=layer_logger,
-        )
-        if not gate_ok:
-            has_warnings = True
-
-        return {"ok": True, "validations": layer_validations, "has_warnings": has_warnings}
-    except Exception as exc:
-        context.fail_layer(layer_name, str(exc))
-        if fail_on_error:
-            context.fail_run(str(exc))
-            if isinstance(exc, ValidationGateError):
-                exc.context = context
-                raise
-            raise RunContextError(str(exc), context) from exc
-        has_warnings = True
-        base_logger.warning(
-            "SKIP %s layer for %s (%s) — source unreachable? %s",
-            layer_name,
-            cfg.dataset,
-            year,
-            exc,
-        )
-        return {"ok": False, "validations": layer_validations, "has_warnings": has_warnings}
-
-
-def _validate_layer(
-    layer_name: str,
-    cfg,
-    year: int,
-    logger,
-    *,
-    sample_mode: bool = False,
-) -> dict[str, Any]:
-    """Run validation on a completed layer. Returns validation summary dict."""
-    validation_kwargs = {}
-    if layer_name in ("clean", "mart"):
-        validation_kwargs["sample_mode"] = sample_mode
-    return _validation_runner(layer_name)(cfg, year, logger, **validation_kwargs)
-
-
-def _apply_validation_gate(
-    summary: dict[str, Any],
-    *,
-    layer_name: str,
-    validation_mode: str,
-    fail_on_error: bool,
-    logger,
-) -> bool:
-    """Decide pass/fail/warn from validation summary. Returns True if ok."""
-    if summary.get("passed", False):
-        return True
-
-    # Log actual errors and warnings before gate decision
-    for err in summary.get("errors", []):
-        logger.error("VALIDATION %s: %s", layer_name.upper(), err)
-    for warn in summary.get("warnings", []):
-        logger.warning("VALIDATION %s: %s", layer_name.upper(), warn)
-
-    message = f"{layer_name.upper()} validation failed"
-    if validation_mode == "strict" and fail_on_error:
-        raise ValidationGateError(message)
-    if validation_mode == "warn_only":
-        logger.warning(
-            "VALIDATION %s (%s) — warn_only mode, continuing",
-            layer_name.upper(),
-            message,
-        )
-    return False
-
-
 def run_year(
     cfg,
     year: int,
@@ -334,191 +124,28 @@ def run_year(
     sample_rows: int | None = None,
     sample_bytes: int | None = None,
     smoke: bool = False,
-) -> RunContext:
-    if logger is None:
-        logger = get_logger()
-
-    fail_on_error = bool(cfg.validation.fail_on_error)
-    validation_mode = cfg.validation.mode
-    planned_layers = _validate_execution_plan(cfg, step)
-    layers_to_run = _layers_from_start(planned_layers, start_from_layer)
-
-    context = RunContext(cfg.dataset, year, root=cfg.root, smoke=smoke)
-    base_logger = bind_logger(
-        logger,
-        dataset=cfg.dataset,
-        year=year,
-        run_id=context.run_id,
+):
+    """Wrapper CLI del runtime Core che inietta layer, validator e callback."""
+    return _runtime_run_year(
+        cfg,
+        year,
+        step=step,
+        start_from_layer=start_from_layer,
+        dry_run=dry_run,
+        logger=logger,
+        sample_rows=sample_rows,
+        sample_bytes=sample_bytes,
+        smoke=smoke,
+        run_raw_fn=run_raw,
+        run_clean_fn=run_clean,
+        run_mart_fn=run_mart,
+        validate_raw_fn=run_raw_validation,
+        validate_clean_fn=run_clean_validation,
+        validate_mart_fn=run_mart_validation,
+        probe_fn=_run_probe,
+        print_plan_fn=_print_execution_plan,
+        echo_fn=typer.echo,
     )
-    log_ctx = (
-        f"RUN context | dataset={cfg.dataset}"
-        f"{f' source_id={cfg.source_id}' if cfg.source_id else ''}"
-        f" year={year} base_dir={cfg.base_dir}"
-        f" effective_root={cfg.root}"
-        f" root_source={cfg.root_source}"
-    )
-    base_logger.debug(log_ctx)
-
-    # Backward compat: batch --step probe instrada verso _run_probe
-    if step == "probe":
-        if dry_run:
-            context.mark_dry_run()
-        else:
-            _run_probe(cfg, year, base_logger)
-            context.complete_run()
-        return context
-
-    if dry_run:
-        context.mark_dry_run()
-        _print_execution_plan(cfg, year, layers_to_run, context, fail_on_error)
-        try:
-            validate_sql_dry_run(cfg, year=year, layers=layers_to_run, dry_run=dry_run)
-        except Exception as exc:
-            context.fail_run(str(exc))
-            raise
-        if any(layer in {"clean", "mart"} for layer in layers_to_run):
-            typer.echo("sql_validation: OK")
-            typer.echo("")
-        return context
-
-    base_logger.debug("RUN -> step=%s dataset=%s year=%s", step, cfg.dataset, year)
-    run_has_validation_warnings = False
-    sample_mode = sample_rows is not None or sample_bytes is not None
-
-    validations: dict[str, dict[str, Any]] = {}
-    _run_error: Exception | None = None
-
-    source_id = cfg.source_id
-
-    try:
-        if "raw" in layers_to_run:
-            result = _execute_layer(
-                "raw",
-                run_raw,
-                cfg,
-                year,
-                context,
-                base_logger,
-                cfg.dataset,
-                year,
-                cfg.root,
-                ensure_dict(cfg.raw),
-                base_dir=cfg.base_dir,
-                run_id=context.run_id,
-                output_cfg=ensure_dict(cfg.output),
-                clean_cfg=ensure_dict(cfg.clean),
-                sample_bytes=sample_bytes,
-                source_id=source_id,
-                sample_mode=sample_mode,
-                fail_on_error=fail_on_error,
-                validation_mode=validation_mode,
-            )
-            validations.update(result["validations"])
-            run_has_validation_warnings = run_has_validation_warnings or result["has_warnings"]
-            if result["ok"]:
-                _scaffold_clean_after_raw(cfg, year, base_logger)
-            else:
-                layers_to_run = []
-
-        sampling_active = smoke or sample_rows is not None or sample_bytes is not None
-
-        if "clean" in layers_to_run and not cfg.is_mart_only:
-            raw_sources = ensure_dict(cfg.raw).get("sources", [])
-            result = _execute_layer(
-                "clean",
-                run_clean,
-                cfg,
-                year,
-                context,
-                base_logger,
-                cfg.dataset,
-                year,
-                cfg.root,
-                ensure_dict(cfg.clean),
-                base_dir=cfg.base_dir,
-                output_cfg=ensure_dict(cfg.output),
-                sample_rows=sample_rows,
-                source_id=source_id,
-                support_cfg=ensure_dict(cfg.support),
-                smoke=sampling_active,
-                raw_sources=raw_sources,
-                raw_enabled=cfg.raw.enabled,
-                memory_limit=cfg.duckdb.memory_limit if cfg.duckdb else None,
-                sample_mode=sample_mode,
-                fail_on_error=fail_on_error,
-                validation_mode=validation_mode,
-                run_id=context.run_id,
-            )
-            validations.update(result["validations"])
-            run_has_validation_warnings = run_has_validation_warnings or result["has_warnings"]
-            if not result["ok"]:
-                layers_to_run = [layer for layer in layers_to_run if layer != "mart"]
-
-        if "mart" in layers_to_run and cfg.has_single_year_mart:
-            result = _execute_layer(
-                "mart",
-                run_mart,
-                cfg,
-                year,
-                context,
-                base_logger,
-                cfg.dataset,
-                year,
-                cfg.root,
-                ensure_dict(cfg.mart),
-                base_dir=cfg.base_dir,
-                clean_cfg=ensure_dict(cfg.clean),
-                output_cfg=ensure_dict(cfg.output),
-                support_cfg=ensure_dict(cfg.support),
-                source_id=source_id,
-                smoke=sampling_active,
-                sample_mode=sample_mode,
-                fail_on_error=fail_on_error,
-                validation_mode=validation_mode,
-                run_id=context.run_id,
-            )
-            validations.update(result["validations"])
-            run_has_validation_warnings = run_has_validation_warnings or result["has_warnings"]
-        elif "mart" in layers_to_run and cfg.has_multi_year_mart:
-            _skip_mart_validation(cfg, year, context, validations)
-    except Exception as exc:
-        _run_error = exc
-        # Le validations parziali sono nel context (settate prima dell'eccezione)
-        validations.update(context.validations)
-
-    context.complete_run(success_with_warnings=run_has_validation_warnings)
-    if _run_error is not None:
-        raise _run_error from None
-    return context
-
-
-def _skip_mart_validation(cfg, year: int, context, validations: dict) -> None:
-    """Registra una validazione mart 'skippata' quando tutte le tabelle sono
-    multi-year (issue #445).
-
-    Il layer mart per-anno non ha nulla da eseguire/validare quando tutte le
-    tabelle hanno ``years`` (vengono prodotte e validate da
-    run_mart_multi_year a livello dataset). Senza questo, la validazione
-    mart per-anno resterebbe vuota e il run risulterebbe fallito.
-    """
-    skipped_summary: dict[str, Any] = {
-        "passed": True,
-        "errors_count": 0,
-        "warnings_count": 0,
-        "quality_score": None,
-        "quality_verdict": "skipped",
-        "errors": [],
-        "warnings": [],
-        "checks": [],
-        "summary": {
-            "dir": str(layer_year_dir(cfg.root, "mart", cfg.dataset, year)),
-            "skipped": True,
-            "reason": "all mart tables are multi-year (mart.tables[].years) — "
-            "validated at dataset level by run_mart_multi_year",
-        },
-    }
-    validations["mart"] = skipped_summary
-    context.set_validation("mart", skipped_summary)
 
 
 def _maybe_run_multi_year_mart(
@@ -530,91 +157,15 @@ def _maybe_run_multi_year_mart(
     sampling_active: bool = False,
     pipeline_ctx: PipelineRunContext | None = None,
 ) -> None:
-    """Run multi-year MART tables if any table has explicit ``years``.
-
-    Da chiamare una volta per dataset (non per anno), dopo il processing
-    dei singoli anni. Sostituisce l'ex comando ``run cross_year``.
-
-    ``sampling_active`` indica che il root e' stato spostato in ``{root}/smoke``
-    per via di ``--smoke``, ``--sample-rows`` o ``--sample-bytes``.
-    """
-    if not cfg.has_multi_year_mart:
-        return
-    if logger is None:
-        logger = get_logger()
-
-    fail_on_error = bool(cfg.validation.fail_on_error)
-
-    if dry_run:
-        typer.echo("  multi-year mart tables detected")
-        multi_year_dir = layer_dataset_dir(cfg.root, "mart", cfg.dataset)
-        typer.echo(f"  output_dir: {multi_year_dir}")
-        if pipeline_ctx is not None:
-            pipeline_ctx.record_stage(
-                "mart_multi_year",
-                execution="NOT_RUN",
-                validation="NOT_RUN",
-                publication="NOT_PUBLISHED",
-            )
-        return
-
-    logger.info(
-        "MART multi-year | dataset=%s years=%s",
-        cfg.dataset,
-        ",".join(str(y) for y in selected_years),
+    _runtime_maybe_run_multi_year_mart(
+        cfg,
+        selected_years,
+        dry_run=dry_run,
+        logger=logger,
+        sampling_active=sampling_active,
+        pipeline_ctx=pipeline_ctx,
+        echo_fn=typer.echo,
     )
-    try:
-        result = run_mart_multi_year(
-            cfg.dataset,
-            selected_years,
-            cfg.root,
-            ensure_dict(cfg.mart),
-            logger,
-            base_dir=cfg.base_dir,
-            output_cfg=ensure_dict(cfg.output),
-            support_cfg=ensure_dict(cfg.support),
-            source_id=cfg.source_id,
-            smoke=sampling_active,
-        )
-        # La validazione delle tabelle multi-year può fallire senza eccezione:
-        # il runner registra validation_passed=False nel risultato. In quel
-        # caso comportarsi come un fallimento di validazione.
-        if not (result or {}).get("validation_passed", True):
-            errors = (result or {}).get("validation_errors") or [
-                "multi-year mart validation failed"
-            ]
-            if pipeline_ctx is not None:
-                pipeline_ctx.record_stage(
-                    "mart_multi_year",
-                    execution="SUCCESS",
-                    validation="FAILED",
-                    publication="NOT_PUBLISHED",
-                    error="; ".join(str(e) for e in errors),
-                )
-            if fail_on_error:
-                raise ValidationGateError(f"Multi-year MART validation failed: {errors}")
-            logger.warning("Multi-year MART validation failed (non-fatal): %s", errors)
-        elif pipeline_ctx is not None:
-            pipeline_ctx.record_stage(
-                "mart_multi_year",
-                execution="SUCCESS",
-                validation="PASSED",
-                publication="PUBLISHED",
-            )
-    except ValidationGateError:
-        raise
-    except Exception as exc:
-        if pipeline_ctx is not None:
-            pipeline_ctx.record_stage(
-                "mart_multi_year",
-                execution="FAILED",
-                validation="NOT_RUN",
-                publication="NOT_PUBLISHED",
-                error=str(exc),
-            )
-        if fail_on_error:
-            raise ValidationGateError(f"Multi-year MART failed: {exc}")
-        logger.warning("Multi-year MART failed (non-fatal): %s", exc)
 
 
 def _execute_step_with_pipeline(
@@ -630,62 +181,21 @@ def _execute_step_with_pipeline(
     pipeline: PipelineRunContext,
     sampling_active: bool = False,
 ) -> None:
-    """Esegue run_year (+ multi-year MART) registrando il PipelineRun padre."""
-    try:
-        for year in selected_years:
-            try:
-                ctx = run_year(
-                    cfg,
-                    year,
-                    step=step,
-                    dry_run=dry_run,
-                    logger=logger,
-                    sample_rows=sample_rows,
-                    sample_bytes=sample_bytes,
-                    smoke=smoke,
-                )
-            except Exception as exc:
-                failed_ctx = getattr(exc, "context", None)
-                if failed_ctx is not None:
-                    record_year_run_in_pipeline(
-                        pipeline,
-                        root=cfg.root,
-                        year=year,
-                        run_context=failed_ctx,
-                        dry_run=dry_run,
-                    )
-                else:
-                    pipeline.record_stage(
-                        "year_run",
-                        year=year,
-                        execution="FAILED",
-                        validation="NOT_RUN",
-                        publication="NOT_PUBLISHED",
-                        error=str(exc),
-                    )
-                raise
-            record_year_run_in_pipeline(
-                pipeline, root=cfg.root, year=year, run_context=ctx, dry_run=dry_run
-            )
-
-        if step in ("all", "mart"):
-            _maybe_run_multi_year_mart(
-                cfg,
-                selected_years,
-                dry_run=dry_run,
-                logger=logger,
-                sampling_active=sampling_active,
-                pipeline_ctx=pipeline,
-            )
-
-        if dry_run:
-            pipeline.mark_dry_run()
-        else:
-            pipeline.finish()
-    except Exception as exc:
-        if pipeline.status == "RUNNING":
-            pipeline.finish(status="FAILED", error=str(exc))
-        raise
+    """Wrapper CLI: delega al runtime Core iniettando run_year/multi-year."""
+    _runtime_execute_step_with_pipeline(
+        cfg,
+        logger,
+        selected_years,
+        step=step,
+        dry_run=dry_run,
+        sample_rows=sample_rows,
+        sample_bytes=sample_bytes,
+        smoke=smoke,
+        pipeline=pipeline,
+        sampling_active=sampling_active,
+        run_year_fn=run_year,
+        maybe_multi_year_fn=_maybe_run_multi_year_mart,
+    )
 
 
 # ---- run step wrappers for subcommand registration ----

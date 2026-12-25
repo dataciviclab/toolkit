@@ -42,6 +42,7 @@ _UPPER = (
 # ── Piani logici (ARCHITECTURE_CONTRACT.md §0) ────────────────────────────────
 _CORE_MODULES = (
     "toolkit.version",
+    "toolkit.runtime",
     "toolkit.core",
     "toolkit.raw",
     "toolkit.clean",

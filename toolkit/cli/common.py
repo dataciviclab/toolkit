@@ -5,7 +5,7 @@ from typing import Any, NamedTuple
 
 import typer
 
-from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.config import ensure_dict, load_config, load_config_with_report
 from toolkit.core.logging import get_logger
 
 __all__ = [
@@ -54,6 +54,10 @@ class RunContextParams(NamedTuple):
     sample_bytes: int | None
     sampling_active: bool
     dry_run: bool
+    config_report: dict[str, Any] | None = None
+    config_path: Any = None
+    dataset_name: str | None = None
+    root: Any = None
 
 
 def resolve_run_context(
@@ -69,21 +73,33 @@ def resolve_run_context(
 
     Shared by CLI subcommands (``_make_step_cmd``) and pipeline orchestrator
     (``_run_pipeline``) to avoid duplicating smoke→defaults and root→smoke logic.
+    Il config viene parsato e validato una sola volta: il ConfigReport e la
+    PipelineConfig provengono dalla stessa snapshot.
     """
     dry_flag = dry_run if isinstance(dry_run, bool) else False
     sample_rows_final = 1000 if smoke else sample_rows
     sample_bytes_final = 1048576 if smoke else sample_bytes
     sampling_active = sample_rows_final is not None or sample_bytes_final is not None
 
-    root_override_final = root
-    if sampling_active and not root and config is not None:
-        _cfg0, _ = load_cfg_and_logger(config)
-        root_override_final = str(_cfg0.root / "smoke")
-
-    cfg, logger = load_cfg_and_logger(
-        config,
-        root_override=root_override_final,
-    )
+    loaded = load_config_with_report(config, root_override=root)
+    if loaded.cfg is None and any(
+        isinstance(issue, dict) and issue.get("code") == "parse.config_not_found"
+        for issue in loaded.report.get("errors", [])
+    ):
+        message = next(
+            (
+                str(issue.get("message", issue))
+                for issue in loaded.report.get("errors", [])
+                if isinstance(issue, dict) and issue.get("code") == "parse.config_not_found"
+            ),
+            "dataset.yml non trovato",
+        )
+        raise FileNotFoundError(message)
+    cfg = loaded.cfg
+    if cfg is not None and sampling_active and not root and config is not None:
+        cfg.root = cfg.root / "smoke"
+        cfg.root_source = "--root"
+    logger = get_logger(level="INFO")
 
     return RunContextParams(
         cfg=cfg,
@@ -92,4 +108,8 @@ def resolve_run_context(
         sample_bytes=sample_bytes_final,
         sampling_active=sampling_active,
         dry_run=dry_flag,
+        config_report=loaded.report,
+        config_path=loaded.config_path,
+        dataset_name=loaded.dataset_name,
+        root=cfg.root if cfg is not None else loaded.root,
     )

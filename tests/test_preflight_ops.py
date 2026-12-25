@@ -552,9 +552,7 @@ class TestRunConfigCheck:
             "root: /tmp/out\ndataset:\n  name: ''\n  years: [2024]\nraw: {}\n",
             encoding="utf-8",
         )
-        from toolkit.core.config import load_config
-
-        cfg = load_config(str(config_path))
+        cfg = SimpleNamespace(base_dir=tmp_path)
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
         assert any("name" in e["message"] for e in result["errors"])
@@ -568,9 +566,7 @@ class TestRunConfigCheck:
             "root: /tmp/out\ndataset:\n  name: 'x'\n  years: []\nraw: {}\n",
             encoding="utf-8",
         )
-        from toolkit.core.config import load_config
-
-        cfg = load_config(str(config_path))
+        cfg = SimpleNamespace(base_dir=tmp_path)
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
         assert any("years" in e["message"] for e in result["errors"])
@@ -584,9 +580,7 @@ class TestRunConfigCheck:
             "root: /tmp/out\ndataset:\n  name: 'x'\n  years: ['2024']\nraw: {}\n",
             encoding="utf-8",
         )
-        from toolkit.core.config import load_config
-
-        cfg = load_config(str(config_path))
+        cfg = SimpleNamespace(base_dir=tmp_path)
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
         assert any("interi" in e["message"] for e in result["errors"])
@@ -600,9 +594,7 @@ class TestRunConfigCheck:
             "root: /tmp/out\ndataset:\n  name: 'x'\n  years: [2024]\nraw: {}\n",
             encoding="utf-8",
         )
-        from toolkit.core.config import load_config
-
-        cfg = load_config(str(config_path))
+        cfg = SimpleNamespace(base_dir=tmp_path)
         result = run_config_check(cfg, str(config_path))
         assert result["ok"] is False
         assert any("sources" in e["message"] or "support" in e["message"] for e in result["errors"])

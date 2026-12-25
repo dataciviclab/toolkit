@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.config import ensure_dict, load_config_with_report
 from toolkit.core.dataset_loader import validate_config
 from toolkit.clean.read_config import resolve_read_overrides
 from toolkit.domain.common import iter_selected_years
@@ -50,115 +50,56 @@ def run_config_check(cfg, config_path: str | Path | None) -> dict[str, Any]:
 
     Delega al validatore canonico ``validate_config``. Anche in auto-detect
     (``config_path=None``) valida il config già caricato in ``cfg`` passando
-    dal suo path su disco: stesso report del path esplicito.
+    dal suo path su disco: stesso report del path esplicito (dataset.yml o
+    dataset.yaml).
     """
     if config_path is not None:
         return validate_config(str(config_path))
     base_dir = getattr(cfg, "base_dir", None)
     if base_dir is not None:
-        return validate_config(str(Path(base_dir) / "dataset.yml"))
+        base = Path(base_dir)
+        for filename in ("dataset.yml", "dataset.yaml"):
+            candidate = base / filename
+            if candidate.is_file():
+                return validate_config(str(candidate))
+        return validate_config(str(base))
     return validate_config(None)
 
 
-def run_preflight(
-    config: str | Path | None = None,
+def run_preflight_loaded(
+    cfg: Any,
+    config_report: dict[str, Any],
     *,
+    config_label: str | None = None,
+    dataset: str | None = None,
     years_arg: str | None = None,
     sql_check: bool = False,
     sql_only: bool = False,
 ) -> dict[str, Any]:
-    """Pre-flight check per un dataset config.
-
-    1. **Config check**: valida dataset.yml con ``validate_config``.
-    2. **Probe + preview**: per ogni anno e ogni fonte remota:
-       - ``http_file`` / ``http_post_file`` (CSV) → ``preview_url``
-         (reachability + encoding + schema + righe + warning)
-       - ``ckan`` → ``probe_url_headers`` (reachability)
-       - ``local_file``, ``sdmx``, ``sparql`` → skip (non timeoutano)
-
-       Con ``sql_only=True`` questo passo è saltato del tutto (nessuna
-       richiesta HTTP, ``sources`` vuoto) e ``sql_check`` viene implicato:
-       un "sql-only" che non controlla il SQL sarebbe un passe-partout
-       silenzioso.
-    3. **SQL check** (solo con ``sql_check=True``):
-       - ``sql_syntax``: parse-only di clean.sql/mart.sql, senza binding.
-         E' deterministico anche senza RAW, quindi adatto alla CI/PR. Gli
-         errori di sintassi rendono ``status = failed``.
-       - ``sql_validation``: binding reale contro lo schema del preview,
-         quando disponibile (es. CSV ``http_file``). E' **advisory**: non
-         cambia ``status``, perche' lo schema della fonte puo' non essere
-         noto in PR (sdmx, script, local_file).
-
-    Returns:
-        Report strutturato::
-
-            {
-                "config": str,
-                "dataset": str,
-                "source_id": str | None,
-                "years": list[int],
-                "config_check": {"ok": bool, "errors": [...], "warnings": [...]},
-                "sources": [
-                    {
-                        "name": str,
-                        "type": str,
-                        "year": int,
-                        "url": str | None,
-                        "reachable": bool,
-                        "status": str,
-                        "resource_format": str | None,
-                        "encoding": str | None,
-                        "delim": str | None,
-                        "columns": list[str] | None,
-                        "col_types": dict[str, str] | None,
-                        "read_cfg": dict[str, Any],
-                        "read_mode": str,
-                        "read_source": str,
-                        "rows_scanned": int | None,
-                        "missingness_top": list[dict],
-                        "warnings": list[str],
-                        "rejected_rows": int | None,
-                        "reject_reasons": dict[str, int],
-                        "strict_readable": bool | None,
-                    },
-                    ...
-                ],
-                "sql_syntax": {"ok": bool, "checked": [...], "errors": [...]},
-                "sql_validation": [
-                    {"year": int, "schema_source": str, "ok": bool, "error": str | None},
-                    ...
-                ],
-                "status": "passed" | "failed",
-            }
-    """
+    """Esegue il preflight su cfg+ConfigReport già caricati dallo stesso parse."""
     if sql_only:
-        # Il flag esiste per il gate SQL: senza il check restituirebbe
-        # "passed" senza aver verificato la sintassi.
         sql_check = True
 
-    cfg = load_config(config)
-
-    clean_cfg = ensure_dict(getattr(cfg, "clean", None) or {})
-    read_source, read_overrides = resolve_read_overrides(clean_cfg)
-    read_mode = str(clean_cfg.get("read_mode", "fallback"))
-
     results: dict[str, Any] = {
-        "config": str(config) if config is not None else None,
-        "dataset": cfg.dataset,
-        "source_id": cfg.source_id,
+        "config": config_label,
+        "dataset": cfg.dataset
+        if cfg is not None
+        else (dataset or config_report.get("slug") or "?"),
+        "source_id": cfg.source_id if cfg is not None else None,
         "years": [],
-        "config_check": {},
+        "config_check": config_report,
         "sources": [],
         "sql_syntax": {},
         "sql_validation": [],
         "status": "passed",
     }
-
-    # ── 1. Config check ────────────────────────────────────────────────
-    config_check = run_config_check(cfg, config)
-    results["config_check"] = config_check
-    if not config_check.get("ok", False):
+    if cfg is None or not config_report.get("ok", False):
         results["status"] = "failed"
+        return results
+
+    clean_cfg = ensure_dict(getattr(cfg, "clean", None) or {})
+    read_source, read_overrides = resolve_read_overrides(clean_cfg)
+    read_mode = str(clean_cfg.get("read_mode", "fallback"))
 
     # ── 2. Anni ─────────────────────────────────────────────────────────
     selected_years = iter_selected_years(cfg, year_arg=None, years_arg=years_arg)
@@ -395,3 +336,106 @@ def run_preflight(
             )
 
     return results
+
+
+def run_preflight(
+    config: str | Path | None = None,
+    *,
+    years_arg: str | None = None,
+    sql_check: bool = False,
+    sql_only: bool = False,
+) -> dict[str, Any]:
+    """Pre-flight check per un dataset config.
+
+    1. **Config check**: valida dataset.yml con ``validate_config``.
+    2. **Probe + preview**: per ogni anno e ogni fonte remota:
+       - ``http_file`` / ``http_post_file`` (CSV) → ``preview_url``
+         (reachability + encoding + schema + righe + warning)
+       - ``ckan`` → ``probe_url_headers`` (reachability)
+       - ``local_file``, ``sdmx``, ``sparql`` → skip (non timeoutano)
+
+       Con ``sql_only=True`` questo passo è saltato del tutto (nessuna
+       richiesta HTTP, ``sources`` vuoto) e ``sql_check`` viene implicato:
+       un "sql-only" che non controlla il SQL sarebbe un passe-partout
+       silenzioso.
+    3. **SQL check** (solo con ``sql_check=True``):
+       - ``sql_syntax``: parse-only di clean.sql/mart.sql, senza binding.
+         E' deterministico anche senza RAW, quindi adatto alla CI/PR. Gli
+         errori di sintassi rendono ``status = failed``.
+       - ``sql_validation``: binding reale contro lo schema del preview,
+         quando disponibile (es. CSV ``http_file``). E' **advisory**: non
+         cambia ``status``, perche' lo schema della fonte puo' non essere
+         noto in PR (sdmx, script, local_file).
+
+    Returns:
+        Report strutturato::
+
+            {
+                "config": str,
+                "dataset": str,
+                "source_id": str | None,
+                "years": list[int],
+                "config_check": {
+                    "ok": bool,
+                    "errors": [{"code": str, "message": str, "field": str | None}],
+                    "warnings": [{"code": str, "message": str, "field": str | None}],
+                    "slug": str,
+                    "schema_version": int,
+                    "config_path": str | None,
+                },
+                "sources": [
+                    {
+                        "name": str,
+                        "type": str,
+                        "year": int,
+                        "url": str | None,
+                        "reachable": bool,
+                        "status": str,
+                        "resource_format": str | None,
+                        "encoding": str | None,
+                        "delim": str | None,
+                        "columns": list[str] | None,
+                        "col_types": dict[str, str] | None,
+                        "read_cfg": dict[str, Any],
+                        "read_mode": str,
+                        "read_source": str,
+                        "rows_scanned": int | None,
+                        "missingness_top": list[dict],
+                        "warnings": list[str],
+                        "rejected_rows": int | None,
+                        "reject_reasons": dict[str, int],
+                        "strict_readable": bool | None,
+                    },
+                    ...
+                ],
+                "sql_syntax": {"ok": bool, "checked": [...], "errors": [...]},
+                "sql_validation": [
+                    {"year": int, "schema_source": str, "ok": bool, "error": str | None},
+                    ...
+                ],
+                "status": "passed" | "failed",
+            }
+    """
+    loaded = load_config_with_report(config)
+    if loaded.cfg is None and any(
+        isinstance(issue, dict) and issue.get("code") == "parse.config_not_found"
+        for issue in loaded.report.get("errors", [])
+    ):
+        message = next(
+            (
+                str(issue.get("message", issue))
+                for issue in loaded.report.get("errors", [])
+                if isinstance(issue, dict) and issue.get("code") == "parse.config_not_found"
+            ),
+            "dataset.yml non trovato",
+        )
+        raise FileNotFoundError(message)
+    return run_preflight_loaded(
+        loaded.cfg,
+        loaded.report,
+        config_label=str(config) if config is not None else None,
+        dataset=loaded.dataset_name,
+        years_arg=years_arg,
+        sql_check=sql_check,
+        sql_only=sql_only,
+    )

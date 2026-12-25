@@ -155,7 +155,7 @@ def test_status_reports_validation_summary_from_layer_artifacts(
 dataset:
   name: demo_ds
   years: [2022]
-raw: {}
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 clean:
   sql: "sql/clean.sql"
   required_columns: ["id", "value"]

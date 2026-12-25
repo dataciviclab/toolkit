@@ -218,6 +218,10 @@ def test_profile_layer_errors_for_disabled_raw_and_missing_outputs(tmp_path: Pat
           years: [2022]
         raw:
           enabled: false
+        support:
+          - name: src
+            type: file
+            path: data/input.csv
         clean:
           sql: "sql/clean.sql"
         mart: {}

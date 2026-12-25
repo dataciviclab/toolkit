@@ -295,7 +295,7 @@ def test_eccezione_inattesa_finalizza_padre_failed(tmp_path: Path, monkeypatch) 
     def _boom(*args, **kwargs):
         raise RuntimeError("boom config check")
 
-    monkeypatch.setattr("toolkit.domain.preflight.run_config_check", _boom)
+    monkeypatch.setattr(cmd_run, "_config_check_for_run", _boom)
     with pytest.raises(RuntimeError, match="boom config check"):
         _run_pipeline(str(config_path), dry_run=False)
 
@@ -373,7 +373,7 @@ def test_batch_finalizza_padre_su_eccezione(tmp_path: Path, monkeypatch) -> None
     def _boom(*args, **kwargs):
         raise RuntimeError("boom batch")
 
-    monkeypatch.setattr("toolkit.domain.preflight.run_config_check", _boom)
+    monkeypatch.setattr(cmd_run, "_config_check_for_run", _boom)
     with pytest.raises(typer.Exit):
         _run_batch(str(batch_file))
 
@@ -430,7 +430,8 @@ def test_errore_finalizzazione_non_maschera_eccezione_originale(
     config_path, root = _write_dataset(tmp_path)
     original = Boom("original")
     monkeypatch.setattr(
-        "toolkit.domain.preflight.run_config_check",
+        cmd_run,
+        "_config_check_for_run",
         lambda *a, **k: (_ for _ in ()).throw(original),
     )
     real_write = pr.write_run_record

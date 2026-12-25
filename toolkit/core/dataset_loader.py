@@ -1,9 +1,9 @@
 """Lettura leggera di dataset.yml — pattern condivisi tra script DI e toolkit.
 
 Centralizza la logica di lettura YAML che era duplicata in 6 script
-di ``dataset-incubator``. Non fa validazione Pydantic piena
-(vedi ``toolkit.core.config.load_config`` per quello), solo
-estrazione dei campi più usati per diagnostica, cataloghi e CI.
+di ``dataset-incubator``. ``validate_config`` è il validatore canonico
+(ConfigReport); ``toolkit.core.config.load_config`` riusa lo stesso parse e
+le stesse regole di validità per costruire PipelineConfig.
 """
 
 from __future__ import annotations
@@ -154,7 +154,7 @@ def _unknown_key_warnings(section: str, mapping: Any, known: set[str]) -> list[d
         field = f"{section}.{key}" if section else str(key)
         warnings.append(
             _issue(
-                "schema.legacy_key_unknown",
+                "schema.unknown_key",
                 f"Chiave legacy/non riconosciuta: {field}",
                 field,
             )
@@ -162,69 +162,118 @@ def _unknown_key_warnings(section: str, mapping: Any, known: set[str]) -> list[d
     return warnings
 
 
-def validate_config(path: str | Path | None) -> dict[str, Any]:
-    """Validatore canonico di ``dataset.yml`` con report strutturato.
+def _select_support_raw(data: dict[str, Any], dataset_block: Any) -> Any:
+    """Estrae il blocco support (top-level, fallback dentro dataset)."""
+    if "support" in data and data.get("support") is not None:
+        return data.get("support")
+    if isinstance(dataset_block, dict) and "support" in dataset_block:
+        return dataset_block.get("support")
+    return None
 
-    Il YAML viene letto una sola volta. Restituisce un ``ConfigReport``::
 
-        {ok, errors, warnings, slug, schema_version, config_path}
+def _not_found_report(path: str | Path | None, exc: FileNotFoundError) -> dict[str, Any]:
+    if path is None:
+        return _config_report(
+            slug="?",
+            errors=[_issue("parse.config_not_found", str(exc), "config_path")],
+            warnings=[],
+            config_path=None,
+        )
 
-    dove ogni voce di ``errors``/``warnings`` è un Issue
-    ``{code, message, field}``. La validità strutturale/semantica del config è
-    distinta dalla validazione del piano operativo (fatta da preflight/run).
+    raw_path = Path(str(path)).expanduser()
+    probe = raw_path
+    if raw_path.is_dir():
+        probe = raw_path / "dataset.yml"
+    slug = probe.parent.name or probe.name or "?"
+    if probe.suffix in (".yml", ".yaml") or "/" in str(path) or raw_path.is_dir():
+        config_path: str | None = str(probe.resolve())
+    else:
+        # Hint simile a uno slug non risolto: non esiste un file da riportare.
+        config_path = None
+    return _config_report(
+        slug=slug,
+        errors=[_issue("parse.config_not_found", str(exc), "config_path")],
+        warnings=[],
+        config_path=config_path,
+    )
+
+
+def parse_and_validate_config(
+    path: str | Path | None,
+) -> tuple[Path | None, Any | None, dict[str, Any]]:
+    """Risolve, parse YAML una sola volta e valida il config.
+
+    Returns:
+        ``(resolved_path, parsed_data, report)``. In caso di file mancante o
+        YAML non valido ``parsed_data`` è ``None`` e ``resolved_path`` può
+        essere ``None``.
     """
     import yaml
 
-    from toolkit.core.config import (
-        SCRIPT_PURPOSES,
-        CleanConfig,
-        MartConfig,
-        RawConfig,
-    )
     from toolkit.core.discovery import resolve_config_path
 
     try:
         cfg_path = resolve_config_path(hint=str(path) if path is not None else None)
     except FileNotFoundError as exc:
-        if path is not None:
-            probe = Path(str(path))
-            if probe.is_dir():
-                probe = probe / "dataset.yml"
-            slug = probe.parent.name or probe.name
-            resolved_probe = (
-                str(probe.resolve()) if probe.suffix in (".yml", ".yaml") else str(probe)
-            )
-        else:
-            slug = "?"
-            resolved_probe = None
-        return _config_report(
-            slug=slug,
-            errors=[_issue("parse.config_not_found", str(exc), "config_path")],
-            warnings=[],
-            config_path=resolved_probe,
-        )
+        return None, None, _not_found_report(path, exc)
 
-    config_path = str(cfg_path)
     slug = cfg_path.parent.name
     try:
         with cfg_path.open(encoding="utf-8") as handle:
             data = yaml.safe_load(handle)
     except Exception as exc:
-        return _config_report(
-            slug=slug,
-            errors=[_issue("parse.yaml_parse_error", f"YAML parse error: {exc}", None)],
-            warnings=[],
-            config_path=config_path,
+        return (
+            cfg_path,
+            None,
+            _config_report(
+                slug=slug,
+                errors=[_issue("parse.yaml_parse_error", f"Cannot read YAML: {exc}", None)],
+                warnings=[],
+                config_path=str(cfg_path),
+            ),
         )
 
     if not isinstance(data, dict):
-        return _config_report(
-            slug=slug,
-            errors=[_issue("parse.invalid_root", "dataset.yml must be a YAML mapping.", None)],
-            warnings=[],
-            config_path=config_path,
+        return (
+            cfg_path,
+            data,
+            _config_report(
+                slug=slug,
+                errors=[
+                    _issue(
+                        "parse.invalid_root",
+                        "dataset.yml must be a YAML mapping.",
+                        None,
+                    )
+                ],
+                warnings=[],
+                config_path=str(cfg_path),
+            ),
         )
 
+    report = validate_config_data(data, config_path=str(cfg_path), slug=slug)
+    return cfg_path, data, report
+
+
+def validate_config_data(
+    data: dict[str, Any],
+    *,
+    config_path: str | None,
+    slug: str | None = None,
+) -> dict[str, Any]:
+    """Validazione canonica su dati YAML già parsati (nessun I/O)."""
+    from toolkit.core.config import (
+        SCRIPT_PURPOSES,
+        CleanConfig,
+        MartConfig,
+        RawConfig,
+        ensure_str_list,
+        parse_bool,
+    )
+    from toolkit.core.support import SUPPORT_TYPES
+
+    if slug is None:
+        slug = Path(config_path).parent.name if config_path else "?"
     if isinstance(data.get("slug"), str) and data.get("slug"):
         slug = data["slug"]
 
@@ -247,7 +296,7 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
         schema_version = declared_version if declared_version >= 1 else 1
         errors.append(
             _issue(
-                "schema.schema_version_unsupported",
+                "schema.unsupported_version",
                 f"schema_version non supportata: {declared_version} (supportata: 1)",
                 "schema_version",
             )
@@ -263,7 +312,7 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
         ds = dataset_block
 
     name = ds.get("name")
-    if not name:
+    if not isinstance(name, str) or not name.strip():
         errors.append(
             _issue(
                 "schema.dataset_name_missing",
@@ -292,6 +341,11 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
             )
         )
 
+    try:
+        ensure_str_list(ds.get("tags", []), "dataset.tags")
+    except (ValueError, TypeError) as exc:
+        errors.append(_issue("schema.invalid_value", str(exc), "dataset.tags"))
+
     raw_data = data.get("raw")
     if raw_data is not None and not isinstance(raw_data, dict):
         errors.append(_issue("schema.raw_invalid", "raw deve essere una mappa", "raw"))
@@ -311,14 +365,16 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
     else:
         mart_data = mart_data or {}
 
+    raw_cfg: Any = None
+    clean_cfg: Any = None
     for section_name, validator, section_data in (
         ("raw", RawConfig.from_dict, raw_data),
         ("clean", CleanConfig.from_dict, clean_data),
         ("mart", MartConfig.from_dict, mart_data),
     ):
         try:
-            validator(section_data)
-        except (ValueError, TypeError) as exc:
+            section_cfg = validator(section_data)
+        except (ValueError, TypeError, AttributeError, KeyError) as exc:
             message = str(exc)
             # Il controllo dedicato su purpose produce il messaggio legacy.
             if section_name == "raw" and ".purpose must be one of" in message:
@@ -330,10 +386,123 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
                     _field_from_error_message(message, section_name),
                 )
             )
+        else:
+            if section_name == "raw":
+                raw_cfg = section_cfg
+            elif section_name == "clean":
+                clean_cfg = section_cfg
 
-    raw_sources = raw_data.get("sources")
-    if not isinstance(raw_sources, list):
-        raw_sources = []
+    if raw_cfg is not None and not raw_cfg.enabled:
+        clean_sql = clean_cfg.sql if clean_cfg is not None else clean_data.get("sql")
+        if not clean_sql:
+            errors.append(
+                _issue(
+                    "semantic.raw_disabled_requires_clean_sql",
+                    "raw.enabled=false richiede clean.sql: il compose senza RAW "
+                    "integra i `support` in un layer CLEAN, non salta direttamente al MART.",
+                    "clean.sql",
+                )
+            )
+
+    # ── Support ────────────────────────────────────────────────────────
+    if "support_cache" in data:
+        try:
+            parse_bool(data.get("support_cache"), "support_cache")
+        except (ValueError, TypeError) as exc:
+            errors.append(_issue("schema.invalid_value", str(exc), "support_cache"))
+
+    support_raw = _select_support_raw(data, ds)
+    if support_raw is None:
+        support_raw = []
+    support_list: list[Any]
+    if not isinstance(support_raw, list):
+        errors.append(_issue("schema.support_invalid", "support deve essere una lista", "support"))
+        support_list = []
+    else:
+        support_list = support_raw
+
+    support_names: list[str] = []
+    for index, entry in enumerate(support_list):
+        if not isinstance(entry, dict):
+            errors.append(
+                _issue(
+                    "schema.support_invalid",
+                    f"support[{index}] must be a mapping",
+                    f"support[{index}]",
+                )
+            )
+            continue
+        entry_name = entry.get("name")
+        if isinstance(entry_name, str):
+            support_names.append(entry_name)
+        stype = str(entry.get("type") or "dataset")
+        if stype not in SUPPORT_TYPES:
+            errors.append(
+                _issue(
+                    "schema.support_invalid_type",
+                    f"support[].type must be one of {SUPPORT_TYPES}, got {stype!r} "
+                    f"for support '{entry.get('name')}'",
+                    f"support[{index}].type",
+                )
+            )
+        if stype == "dataset" and "config" not in entry:
+            errors.append(
+                _issue(
+                    "schema.support_field_missing",
+                    f"support dataset '{entry.get('name')}' requires 'config'",
+                    f"support[{index}].config",
+                )
+            )
+        if stype == "codelist" and not entry.get("id"):
+            errors.append(
+                _issue(
+                    "schema.support_field_missing",
+                    f"support codelist '{entry.get('name')}' requires 'id'",
+                    f"support[{index}].id",
+                )
+            )
+        if stype == "file" and not entry.get("path"):
+            errors.append(
+                _issue(
+                    "schema.support_field_missing",
+                    f"support file '{entry.get('name')}' requires 'path'",
+                    f"support[{index}].path",
+                )
+            )
+        if stype == "external":
+            if "materialize" in entry:
+                try:
+                    parse_bool(entry.get("materialize"), f"support[{index}].materialize")
+                except (ValueError, TypeError) as exc:
+                    errors.append(
+                        _issue(
+                            "schema.invalid_value",
+                            str(exc),
+                            f"support[{index}].materialize",
+                        )
+                    )
+        elif "materialize" in entry:
+            errors.append(
+                _issue(
+                    "schema.support_invalid",
+                    f"support[{index}].materialize è solo per type: external "
+                    f"(support '{entry.get('name')}')",
+                    f"support[{index}].materialize",
+                )
+            )
+
+    duplicates = sorted({n for n in support_names if support_names.count(n) > 1})
+    if duplicates:
+        errors.append(
+            _issue(
+                "schema.support_name_duplicate",
+                "support[].name values must be unique: " + ", ".join(duplicates),
+                "support",
+            )
+        )
+
+    raw_sources_raw = raw_data.get("sources")
+    raw_sources = raw_sources_raw if isinstance(raw_sources_raw, list) else []
 
     for index, source in enumerate(raw_sources):
         if not isinstance(source, dict):
@@ -362,16 +531,7 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
                 )
             )
 
-    support = data.get("support")
-    if support is None:
-        support = ds.get("support")
-    if support is None:
-        support = []
-    if not isinstance(support, list):
-        errors.append(_issue("schema.support_invalid", "support deve essere una lista", "support"))
-        support = []
-
-    if not raw_sources and not support:
+    if not raw_sources and not support_list:
         errors.append(
             _issue(
                 "semantic.no_inputs",
@@ -406,7 +566,7 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
             )
         )
 
-    clean_sql = clean_data.get("sql")
+    clean_sql = clean_data.get("sql") or (clean_cfg.sql if clean_cfg is not None else None)
     clean_validate = clean_data.get("validate")
     primary_key = clean_validate.get("primary_key") if isinstance(clean_validate, dict) else None
     if clean_sql and not primary_key:
@@ -430,6 +590,21 @@ def validate_config(path: str | Path | None) -> dict[str, Any]:
         schema_version=schema_version,
         config_path=config_path,
     )
+
+
+def validate_config(path: str | Path | None) -> dict[str, Any]:
+    """Validatore canonico di ``dataset.yml`` con report strutturato.
+
+    Il YAML viene letto una sola volta. Restituisce un ``ConfigReport``::
+
+        {ok, errors, warnings, slug, schema_version, config_path}
+
+    dove ogni voce di ``errors``/``warnings`` è un Issue
+    ``{code, message, field}``. La validità strutturale/semantica del config è
+    distinta dalla validazione del piano operativo (fatta da preflight/run).
+    """
+    _resolved, _data, report = parse_and_validate_config(path)
+    return report
 
 
 def has_mart_sql(path: str | Path) -> bool:

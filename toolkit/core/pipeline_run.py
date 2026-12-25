@@ -1,0 +1,256 @@
+"""Pipeline-level run record (``PipelineRun``).
+
+Un ``PipelineRun`` è il record padre di una invocazione di esecuzione: tiene
+insieme i ``YearRun`` (record annuali in ``_runs/<dataset>/<year>/``) e gli
+stage a livello dataset (es. MART multi-year), con i tre fatti distinti
+``execution`` / ``validation`` / ``publication``.
+
+Storage: ``<root>/data/_runs/<dataset>/_pipeline/<pipeline_run_id>.json``.
+I record annuali restano invariati: i lettori legacy non devono vederli in
+questa directory.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from toolkit.core.run_context import _close_orphan_runs, _duration_seconds, _now_iso
+from toolkit.core.run_records import read_run_record, write_run_record
+from toolkit.version import __version__
+
+PIPELINE_RUNS_DIRNAME = "_pipeline"
+PIPELINE_RUN_RECORD_TYPE = "pipeline_run"
+PIPELINE_RUN_SCHEMA_VERSION = 1
+
+PIPELINE_RUN_STATUSES = frozenset(
+    {"RUNNING", "SUCCESS", "SUCCESS_WITH_WARNINGS", "DRY_RUN", "FAILED", "ABORTED"}
+)
+STAGE_EXECUTION_STATES = frozenset({"SUCCESS", "FAILED", "SKIPPED", "NOT_RUN"})
+STAGE_VALIDATION_STATES = frozenset({"PASSED", "FAILED", "NOT_RUN"})
+STAGE_PUBLICATION_STATES = frozenset({"PUBLISHED", "NOT_PUBLISHED"})
+
+
+def get_pipeline_run_dir(root: str | Path, dataset: str) -> Path:
+    """Directory dei PipelineRun per un dataset."""
+    return Path(root) / "data" / "_runs" / dataset / PIPELINE_RUNS_DIRNAME
+
+
+def pipeline_run_path(root: str | Path, dataset: str, pipeline_run_id: str) -> Path:
+    return get_pipeline_run_dir(root, dataset) / f"{pipeline_run_id}.json"
+
+
+def list_pipeline_runs(
+    root: str | Path,
+    dataset: str,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Elenca i PipelineRun del dataset, più recenti prima."""
+    pipeline_dir = get_pipeline_run_dir(root, dataset)
+    if not pipeline_dir.is_dir():
+        return []
+    records: list[dict[str, Any]] = []
+    for path in sorted(pipeline_dir.glob("*.json")):
+        try:
+            records.append(read_run_record(pipeline_dir, path.stem))
+        except Exception:
+            continue
+    records.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+    if limit is not None:
+        records = records[:limit]
+    return records
+
+
+def read_pipeline_run(root: str | Path, dataset: str, pipeline_run_id: str) -> dict[str, Any]:
+    pipeline_dir = get_pipeline_run_dir(root, dataset)
+    try:
+        return read_run_record(pipeline_dir, pipeline_run_id)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"Pipeline run record not found: {pipeline_run_path(root, dataset, pipeline_run_id)}"
+        ) from exc
+
+
+def latest_pipeline_run(root: str | Path, dataset: str) -> dict[str, Any]:
+    runs = list_pipeline_runs(root, dataset, limit=1)
+    if not runs:
+        raise FileNotFoundError(f"No pipeline run records found for dataset={dataset}")
+    return runs[0]
+
+
+class PipelineRunContext:
+    """Lifecycle di un record ``PipelineRun`` (scrittura atomica a ogni cambio)."""
+
+    def __init__(
+        self,
+        dataset: str,
+        *,
+        root: str | Path,
+        steps: list[str] | tuple[str, ...],
+        smoke: bool = False,
+        pipeline_run_id: str | None = None,
+    ) -> None:
+        if not isinstance(dataset, str) or not dataset.strip():
+            raise ValueError("dataset deve essere una stringa non vuota")
+        if not isinstance(smoke, bool):
+            raise ValueError("smoke deve essere un booleano")
+        self.dataset = dataset
+        self.root = Path(root)
+        self.steps = [str(step) for step in steps]
+        self.smoke = smoke
+        self.pipeline_run_id = pipeline_run_id or (
+            f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
+        )
+        self.status = "RUNNING"
+        self.started_at = _now_iso()
+        self.finished_at: str | None = None
+        self.error: str | None = None
+        self.children: list[dict[str, Any]] = []
+        self.stages: list[dict[str, Any]] = []
+        self.validations: dict[str, Any] = {}
+        self._dir = get_pipeline_run_dir(self.root, self.dataset)
+        _close_orphan_runs(self._dir)
+        self._path = self.save()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "record_type": PIPELINE_RUN_RECORD_TYPE,
+            "record_schema_version": PIPELINE_RUN_SCHEMA_VERSION,
+            "pipeline_run_id": self.pipeline_run_id,
+            "dataset": self.dataset,
+            "toolkit_version": __version__,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "duration_seconds": _duration_seconds(self.started_at, self.finished_at),
+            "status": self.status,
+            "error": self.error,
+            "smoke": self.smoke,
+            "steps": list(self.steps),
+            "children": [dict(child) for child in self.children],
+            "stages": [dict(stage) for stage in self.stages],
+            "validations": dict(self.validations),
+        }
+
+    def save(self) -> Path:
+        self._path = write_run_record(self._dir, self.pipeline_run_id, self.to_dict())
+        return self._path
+
+    def add_child(
+        self,
+        *,
+        year: int,
+        run_id: str,
+        status: str,
+        path: str | None = None,
+        kind: str = "year_run",
+    ) -> None:
+        """Aggiunge/aggiorna un figlio annuale (idempotente su year+run_id)."""
+        if isinstance(year, bool) or not isinstance(year, int):
+            raise ValueError("year deve essere un intero")
+        if not str(run_id).strip():
+            raise ValueError("run_id deve essere non vuoto")
+        if status not in PIPELINE_RUN_STATUSES:
+            raise ValueError(f"status figlio non valido: {status!r}")
+        child_path = path or f"data/_runs/{self.dataset}/{year}/{run_id}.json"
+        entry = {
+            "kind": kind,
+            "year": year,
+            "run_id": str(run_id),
+            "path": child_path,
+            "status": status,
+        }
+        for index, child in enumerate(self.children):
+            if child.get("year") == year and child.get("run_id") == run_id:
+                self.children[index] = entry
+                break
+        else:
+            self.children.append(entry)
+        self.save()
+
+    def record_stage(
+        self,
+        name: str,
+        *,
+        year: int | None = None,
+        execution: str = "SUCCESS",
+        validation: str = "NOT_RUN",
+        publication: str = "NOT_PUBLISHED",
+        error: str | None = None,
+        validation_summary: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Registra/aggiorna uno stage con i tre fatti distinti."""
+        if not str(name).strip():
+            raise ValueError("name dello stage deve essere non vuoto")
+        if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
+            raise ValueError("year dello stage deve essere intero o None")
+        if execution not in STAGE_EXECUTION_STATES:
+            raise ValueError(f"execution non valido: {execution!r}")
+        if validation not in STAGE_VALIDATION_STATES:
+            raise ValueError(f"validation non valido: {validation!r}")
+        if publication not in STAGE_PUBLICATION_STATES:
+            raise ValueError(f"publication non valido: {publication!r}")
+        entry: dict[str, Any] = {
+            "name": str(name),
+            "execution": execution,
+            "validation": validation,
+            "publication": publication,
+        }
+        if year is not None:
+            entry["year"] = year
+        if error is not None:
+            entry["error"] = error
+        if validation_summary is not None:
+            entry["validation_summary"] = dict(validation_summary)
+        for index, stage in enumerate(self.stages):
+            if stage.get("name") == entry["name"] and stage.get("year") == year:
+                self.stages[index] = entry
+                break
+        else:
+            self.stages.append(entry)
+        self.save()
+
+    def set_validation(self, name: str, summary: Mapping[str, Any]) -> None:
+        self.validations[str(name)] = dict(summary)
+        self.save()
+
+    def _aggregate_status(self) -> str:
+        if self.error:
+            return "FAILED"
+        if any(child.get("status") == "ABORTED" for child in self.children):
+            return "ABORTED"
+        child_failed = any(child.get("status") == "FAILED" for child in self.children)
+        stage_failed = any(
+            stage.get("execution") == "FAILED" or stage.get("validation") == "FAILED"
+            for stage in self.stages
+        )
+        if child_failed or stage_failed:
+            return "FAILED"
+        if any(child.get("status") == "SUCCESS_WITH_WARNINGS" for child in self.children):
+            return "SUCCESS_WITH_WARNINGS"
+        return "SUCCESS"
+
+    def finish(self, *, status: str | None = None, error: str | None = None) -> dict[str, Any]:
+        """Chiude il PipelineRun (status esplicito o aggregato dai figli/stage)."""
+        if error is not None:
+            self.error = error
+        final_status = status or self._aggregate_status()
+        if final_status == "RUNNING" or final_status not in PIPELINE_RUN_STATUSES:
+            raise ValueError(f"status finale non valido: {final_status!r}")
+        self.status = final_status
+        self.finished_at = _now_iso()
+        self.save()
+        return self.to_dict()
+
+    def abort(self, *, error: str | None = None) -> None:
+        self.finish(status="ABORTED", error=error)
+
+    def mark_dry_run(self) -> None:
+        self.finish(status="DRY_RUN")

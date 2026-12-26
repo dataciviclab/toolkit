@@ -337,3 +337,46 @@ def test_cli_recover_report_dry_run_apply(tmp_path: Path) -> None:
     )
     assert missing.exit_code == 1
     assert "non trovato" in missing.output
+
+
+def test_recovered_year_child_clears_parent_running_warning(tmp_path: Path) -> None:
+    _cfg_path, root = _project(tmp_path)
+    pipeline = PipelineRunContext("demo", root=root, steps=["all"])
+    child = RunContext("demo", 2024, root=root, pipeline_run_id=pipeline.pipeline_run_id)
+    child_rel = f"data/_runs/demo/2024/{child.run_id}.json"
+    pipeline.add_child(
+        year=2024,
+        run_id=child.run_id,
+        status="RUNNING",
+        path=child_rel,
+    )
+
+    report = list_running_records(root, "demo")
+    pipeline_report = next(item for item in report if item["kind"] == "pipeline_run")
+    assert pipeline_report["children_running"] == 1
+
+    recovered_child = recover_year_run(
+        root,
+        "demo",
+        child.run_id,
+        year=2024,
+        status="ABORTED",
+        reason="child interrotto",
+        apply=True,
+    )
+    assert recovered_child["applied"] is True
+
+    report_after = list_running_records(root, "demo")
+    pipeline_after = next(item for item in report_after if item["kind"] == "pipeline_run")
+    assert pipeline_after["children_running"] == 0
+
+    recovered_parent = recover_pipeline_run(
+        root,
+        "demo",
+        pipeline.pipeline_run_id,
+        status="FAILED",
+        reason="padre interrotto",
+        apply=True,
+    )
+    assert recovered_parent["applied"] is True
+    assert not any("child run ancora RUNNING" in w for w in recovered_parent["warnings"])

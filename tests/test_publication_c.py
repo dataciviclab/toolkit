@@ -128,6 +128,12 @@ def test_pipeline_success_publishes_atomically_and_single_metadata_write(
     mart_meta = json.loads((_layer_dir(root, "mart") / "metadata.json").read_text())
     assert mart_meta["output_paths"] == ["data/mart/demo/2024/totale.parquet"]
 
+    summary = readiness_summary(str(config_path), 2024)
+    mart_publication = summary["layers"]["mart"]["publication"]
+    assert mart_publication["status"] == "valid"
+    assert mart_publication["checked"] == 1
+    assert [entry["file"] for entry in mart_publication["outputs"]] == ["totale.parquet"]
+
 
 def test_clean_validation_failure_preserves_previous_publication(tmp_path: Path) -> None:
     config_path, root = _write_project(tmp_path)
@@ -491,3 +497,17 @@ def test_remote_publications_are_explicitly_unverified() -> None:
             assert check.status == REMOTE_UNVERIFIED_STATUS
             assert check.ok is True
             assert any("solo locale" in warning for warning in check.warnings)
+
+
+def test_flat_mart_publication_outputs_are_preserved(tmp_path: Path) -> None:
+    config_path, _root = _write_project(
+        tmp_path,
+        years=[2024, 2025],
+        mart_tables=[{"name": "totale", "sql": "sql/mart.sql", "years": [2024, 2025]}],
+    )
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+    summary = readiness_summary(str(config_path), 2024)
+    mart_publication = summary["layers"]["mart"]["publication"]
+    assert mart_publication["status"] == "valid"
+    assert mart_publication["checked"] == 1
+    assert [entry["file"] for entry in mart_publication["outputs"]] == ["totale.parquet"]

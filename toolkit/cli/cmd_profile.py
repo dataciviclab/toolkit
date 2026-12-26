@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.core.publication import PublicationIntegrityError
 
 
@@ -140,6 +141,7 @@ def _print_human(payload: dict[str, Any], timings: dict[str, float]) -> None:
     )
 
 
+@cli_guard
 def profile_config(
     config: str | None = typer.Option(
         None, "--config", "-c", help="Path o slug a dataset.yml (default: dataset.yml in CWD)"
@@ -200,12 +202,8 @@ def profile_config(
             table=table,
             options=options,
         )
-    except (FileNotFoundError, TypeError, ValueError, PublicationIntegrityError) as exc:
-        if json_output:
-            echo_json({"error": str(exc)})
-        else:
-            typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(code=1)
+    except (FileNotFoundError, TypeError, ValueError, PublicationIntegrityError):
+        raise
 
     payload = profile.to_dict()
     payload["timings"] = timings

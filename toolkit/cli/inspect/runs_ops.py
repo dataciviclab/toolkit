@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.core.config import load_config
 from toolkit.core.pipeline_run import list_pipeline_runs, read_pipeline_run
 from toolkit.core.run_records import get_run_dir, list_runs, read_run_record
@@ -88,6 +89,7 @@ def _print_pipeline_list(record: dict) -> None:
     )
 
 
+@cli_guard
 def runs(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: latest)"),
@@ -117,11 +119,7 @@ def runs(
         target_id = pipeline_run_id or run_id
         assert target_id is not None
         if pipeline_run_id:
-            try:
-                record = read_pipeline_run(cfg.root, cfg.dataset, pipeline_run_id)
-            except FileNotFoundError as exc:
-                typer.echo(str(exc), err=True)
-                raise typer.Exit(code=1) from exc
+            record = read_pipeline_run(cfg.root, cfg.dataset, pipeline_run_id)
             if json_output:
                 from toolkit.cli.common import echo_json
 
@@ -136,11 +134,7 @@ def runs(
         try:
             record = read_run_record(run_dir, target_id)
         except FileNotFoundError:
-            try:
-                record = read_pipeline_run(cfg.root, cfg.dataset, target_id)
-            except FileNotFoundError as exc:
-                typer.echo(str(exc), err=True)
-                raise typer.Exit(code=1) from exc
+            record = read_pipeline_run(cfg.root, cfg.dataset, target_id)
             if json_output:
                 from toolkit.cli.common import echo_json
 

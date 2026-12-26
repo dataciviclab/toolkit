@@ -11,6 +11,7 @@ from typing import Any
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.domain.common import format_profile_preview, load_layer_profile_summaries
 from toolkit.core.config import load_config
 from toolkit.core.io import read_json_or_none
@@ -159,6 +160,7 @@ def _print_readiness(readiness: dict[str, Any]) -> None:
         typer.echo(f"  {c_icon} {check.get('check', '?')}: {detail or ''}")
 
 
+@cli_guard
 def summary(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: latest)"),

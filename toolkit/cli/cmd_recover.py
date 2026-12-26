@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typer
 
-from toolkit.cli.common import echo_json, load_cfg_and_logger
+from toolkit.cli.common import cli_guard, echo_json, load_cfg_and_logger
 from toolkit.core.recovery import (
     RECOVERY_STATUSES,
     RecoveryError,
@@ -48,6 +48,7 @@ def _print_result(result: dict) -> None:
         typer.echo(f"  warning: {warning}")
 
 
+@cli_guard
 def recover(
     config: str | None = typer.Option(None, "--config", "-c", help="Path o slug dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Anno del run annuale"),
@@ -80,11 +81,7 @@ def recover(
     if run_id and pipeline_run_id:
         raise typer.BadParameter("Specificare solo uno tra --run-id e --pipeline-run-id")
 
-    try:
-        cfg, _logger = load_cfg_and_logger(config, quiet=json_output)
-    except (FileNotFoundError, ValueError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
+    cfg, _logger = load_cfg_and_logger(config, quiet=json_output)
 
     if not run_id and not pipeline_run_id:
         records = list_running_records(cfg.root, cfg.dataset)
@@ -127,9 +124,8 @@ def recover(
                 apply=apply,
                 allow_legacy=allow_legacy,
             )
-    except RecoveryError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
+    except RecoveryError:
+        raise
 
     if json_output:
         echo_json(result)

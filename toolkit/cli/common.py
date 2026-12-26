@@ -1,19 +1,74 @@
 from __future__ import annotations
 
+import functools
+import inspect
 import json
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
+import duckdb
 import typer
 
 from toolkit.core.config import ensure_dict, load_config, load_config_with_report
 from toolkit.core.logging import get_logger
+from toolkit.core.publication import PublicationIntegrityError
 
 __all__ = [
+    "cli_guard",
     "echo_json",
+    "emit_cli_error",
     "ensure_dict",
     "load_cfg_and_logger",
     "resolve_run_context",
 ]
+
+_EXPECTED_CLI_ERRORS = (
+    FileNotFoundError,
+    OSError,
+    ValueError,
+    TypeError,
+    PublicationIntegrityError,
+    duckdb.Error,
+)
+
+
+def emit_cli_error(exc: BaseException, *, json_output: bool) -> None:
+    """Formato unico errori CLI: JSON pulito con --json, messaggio senza traceback."""
+    message = str(exc).strip() or type(exc).__name__
+    if json_output:
+        echo_json({"error": message, "error_type": type(exc).__name__})
+    else:
+        typer.echo(f"error: {message}", err=True)
+
+
+def cli_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator per comandi Typer: errori attesi → payload JSON o messaggio pulito.
+
+    Preserva ``typer.Exit``/``typer.BadParameter`` (exit code 1/2) e non espone
+    traceback Rich/Click. ``json_output`` viene letto dalla firma del comando.
+    """
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except (typer.Exit, typer.BadParameter):
+            raise
+        except _EXPECTED_CLI_ERRORS as exc:
+            json_output = False
+            try:
+                bound = signature.bind_partial(*args, **kwargs)
+                bound.apply_defaults()
+                json_output = bool(
+                    bound.arguments.get("json_output", bound.arguments.get("as_json", False))
+                )
+            except Exception:
+                json_output = bool(kwargs.get("json_output", kwargs.get("as_json", False)))
+            emit_cli_error(exc, json_output=json_output)
+            raise typer.Exit(code=1) from exc
+
+    return _wrapped
 
 
 def echo_json(data: Any, *, compact: bool = False) -> None:

@@ -13,6 +13,8 @@ from typing import Any
 
 import typer
 
+from toolkit.cli.common import cli_guard
+
 
 def _print_list(data: dict[str, Any]) -> None:
     repos = data.get("repos", [])
@@ -40,6 +42,7 @@ def registry_list(json_output: bool = typer.Option(False, "--json", help="Output
     _print_list(data)
 
 
+@cli_guard
 def registry_show(
     repo: str = typer.Argument(..., help="Repo (es. 'eurostat')"),
     artifact: str = typer.Argument(
@@ -52,11 +55,7 @@ def registry_show(
     """Mostra un artifact registry di un repo del workspace."""
     from toolkit.registry.reader import show_registry
 
-    try:
-        data = show_registry(repo, artifact, slug=slug)
-    except (FileNotFoundError, ValueError) as exc:
-        typer.echo(f"ERRORE: {exc}", err=True)
-        raise typer.Exit(code=1)
+    data = show_registry(repo, artifact, slug=slug)
 
     if json_output:
         from toolkit.cli.common import echo_json

@@ -6,10 +6,11 @@ from typing import Any
 
 import typer
 
-from toolkit.cli.common import load_cfg_and_logger
+from toolkit.cli.common import cli_guard, load_cfg_and_logger
 from toolkit.domain.common import iter_selected_years
 
 
+@cli_guard
 def validate(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Single year to validate"),
@@ -98,7 +99,7 @@ def _run_layer_validation(layer_name: str, cfg, year: int, logger) -> dict[str, 
         elif layer_name == "clean":
             from toolkit.clean.validate import run_clean_validation
 
-            return run_clean_validation(cfg, year, logger)
+            return run_clean_validation(cfg, year, logger, require_raw=False)
         elif layer_name == "mart":
             from toolkit.mart.validate import run_mart_validation
 

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.core.config import load_config
 from toolkit.core.duckdb_config import memory_limit_for
 from toolkit.core.publication import PublicationIntegrityError
@@ -29,6 +30,7 @@ from toolkit.registry.schema_reader import (
 )
 
 
+@cli_guard
 def column_values(
     config: str = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Dataset year"),
@@ -101,14 +103,8 @@ def column_values(
         profile = build_column_values_profile(
             parquet, columns, top_n=top, memory_limit=memory_limit_for(cfg)
         )
-    except PublicationIntegrityError as exc:
-        if json_output:
-            from toolkit.cli.common import echo_json
-
-            echo_json({"error": str(exc)})
-        else:
-            typer.echo(f"ERRORE: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+    except PublicationIntegrityError:
+        raise
     profile.update(
         {
             "schema_version": 1,

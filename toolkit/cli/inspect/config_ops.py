@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.core.discovery import resolve_config_path
 from toolkit.core.publication import PublicationIntegrityError
 from toolkit.domain.layer import layer_query
@@ -26,6 +27,7 @@ def _resolve_config(config_path: str | None) -> str | None:
     return config_path
 
 
+@cli_guard
 def config(
     config_path: str | None = typer.Option(None, "--config", "-c", help="Path o slug dataset.yml"),
     layer: str = typer.Option("clean", "--layer", "-l", help="Layer: raw, clean, mart"),
@@ -68,11 +70,8 @@ def config(
     if diff:
         try:
             payload = schema_diff_payload(config_path)
-        except (ValueError, FileNotFoundError, PublicationIntegrityError) as exc:
-            from toolkit.cli.common import echo_json
-
-            echo_json({"error": str(exc)})
-            raise typer.Exit(code=1)
+        except (ValueError, FileNotFoundError, PublicationIntegrityError):
+            raise
 
         if json_output:
             from toolkit.cli.common import echo_json
@@ -153,14 +152,8 @@ def config(
             mart_index=mart_index,
             mart_name=mart_name,
         )
-    except (ValueError, FileNotFoundError, PublicationIntegrityError) as exc:
-        if json_output:
-            from toolkit.cli.common import echo_json
-
-            echo_json({"error": str(exc)})
-        else:
-            typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(code=1)
+    except (ValueError, FileNotFoundError, PublicationIntegrityError):
+        raise
 
     if json_output:
         from toolkit.cli.common import echo_json

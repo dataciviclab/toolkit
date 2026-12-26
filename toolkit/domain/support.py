@@ -18,7 +18,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from lab_connectors.duckdb import safe_connect
-from lab_connectors.http import HttpClient
+from lab_connectors.http import HttpClient, redact_urls
 
 from toolkit.core.config import ensure_dict
 from toolkit.core.exceptions import DownloadError
@@ -26,8 +26,10 @@ from toolkit.core.io import read_json_or_none, write_json_atomic
 from toolkit.core.support import (
     _codelist_output_path,
     _entry_type,
+    canonical_external_uri,
     external_cache_path,
     external_cache_state_path,
+    external_uri_generation,
     external_uris,
     materialize_requested,
     resolve_support_payloads,
@@ -97,8 +99,9 @@ def materialize_external(
 
     Riusa la logica di freschezza del RAW (ADR-007): una HEAD legge i
     validatori, il file locale si riusa se coincidono, altrimenti si scarica
-    una volta. La chiave è l'URL: due compose dello stesso repo che leggono lo
-    stesso artefatto condividono un file solo.
+    una volta. La chiave è l'URI canonico (``gs://bucket/key`` per GCS, l'URL
+    completo per le altre fonti): due compose dello stesso repo che leggono lo
+    stesso artefatto condividono un file solo, anche con URL firmati diversi.
 
     Non è un layer: la directory non viene sincronizzata su GCS (il workflow
     pubblica solo clean/ e mart/) e ``--refresh-support`` forza il download.
@@ -123,10 +126,13 @@ def materialize_external(
     return written
 
 
-def _source_hash_for_url(entry: dict[str, Any], url: str) -> str:
+def _source_hash_for_url(entry: dict[str, Any], url: str, generation: str | None = None) -> str:
+    args: dict[str, Any] = {"url": url}
+    if generation is not None:
+        args["generation"] = generation
     return source_hash(
         stype="http_file",
-        args={"url": url},
+        args=args,
         extractor=None,
         client=entry.get("client") or {},
         output_policy="overwrite",
@@ -142,7 +148,15 @@ def _materialize_external_url(
     logger: Any,
     name: str,
 ) -> tuple[Path, bool]:
-    """Riusa o scarica un singolo artefatto. Ritorna ``(path, reused)``."""
+    """Riusa o scarica un singolo artefatto. Ritorna ``(path, reused)``.
+
+    La cache è keyed sull'URI canonico (``gs://bucket/key``); HEAD e download
+    usano l'URL effettivo passato (eventualmente firmato). ``probe`` e
+    ``origin`` vengono normalizzati all'URI canonico così il ``metadata.json``
+    resta stabile tra URL firmati diversi dello stesso oggetto.
+    """
+    origin = canonical_external_uri(url)
+    generation = external_uri_generation(url)
     target = external_cache_path(root, url)
     state_path = external_cache_state_path(root, url)
     previous = read_json_or_none(state_path) or {}
@@ -152,6 +166,11 @@ def _materialize_external_url(
     previous_bytes = previous.get("content_bytes")
 
     probe = probe_fingerprint("http_file", entry.get("client"), {"url": url})
+    if probe:
+        probe = dict(probe)
+        probe["url"] = origin
+        if probe.get("final_url"):
+            probe["final_url"] = canonical_external_uri(str(probe["final_url"]))
     file_ok = target.is_file() and target.stat().st_size > 0
     size_ok = file_ok and (
         not isinstance(previous_bytes, int) or target.stat().st_size == previous_bytes
@@ -163,21 +182,21 @@ def _materialize_external_url(
             # vedono, il checksum locale sì.
             logger.warning("  external %s: cache corrotta (%s), riscarico", name, target.name)
         else:
-            write_json_atomic(
-                state_path,
-                build_state(
-                    status="unchanged",
-                    basis="probe",
-                    origin=url,
-                    content_sha256=expected_sha,
-                    content_bytes=previous_bytes if isinstance(previous_bytes, int) else None,
-                    files=[{"file": target.name}],
-                    probe=probe,
-                    source_hash=str(
-                        previous.get("source_hash") or _source_hash_for_url(entry, url)
-                    ),
+            state = build_state(
+                status="unchanged",
+                basis="probe",
+                origin=origin,
+                content_sha256=expected_sha,
+                content_bytes=previous_bytes if isinstance(previous_bytes, int) else None,
+                files=[{"file": target.name}],
+                probe=probe,
+                source_hash=str(
+                    previous.get("source_hash") or _source_hash_for_url(entry, origin, generation)
                 ),
             )
+            if generation is not None:
+                state["generation"] = generation
+            write_json_atomic(state_path, state)
             return target, True
 
     logger.info("  external %s: HEAD %s", name, "ok" if probe else "assente")
@@ -187,19 +206,19 @@ def _materialize_external_url(
     tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
     sha256, size = _download_to_file(url, tmp)
     tmp.replace(target)
-    write_json_atomic(
-        state_path,
-        build_state(
-            status="fetched",
-            basis="probe" if probe else None,
-            origin=url,
-            content_sha256=sha256,
-            content_bytes=size,
-            files=[{"file": target.name, "bytes": size}],
-            probe=probe,
-            source_hash=_source_hash_for_url(entry, url),
-        ),
+    state = build_state(
+        status="fetched",
+        basis="probe" if probe else None,
+        origin=origin,
+        content_sha256=sha256,
+        content_bytes=size,
+        files=[{"file": target.name, "bytes": size}],
+        probe=probe,
+        source_hash=_source_hash_for_url(entry, origin, generation),
     )
+    if generation is not None:
+        state["generation"] = generation
+    write_json_atomic(state_path, state)
     return target, False
 
 
@@ -237,7 +256,7 @@ def _download_to_file(url: str, target: Path) -> tuple[str, int]:
     response = result.response
     if not result.is_ok or response is None or response.status_code >= 400:
         status = response.status_code if response is not None else "no response"
-        raise DownloadError(f"external cache download failed ({status}): {url}")
+        raise DownloadError(f"external cache download failed ({status}): {redact_urls(url)}")
 
     hasher = hashlib.sha256()
     size = 0
@@ -255,7 +274,7 @@ def _download_to_file(url: str, target: Path) -> tuple[str, int]:
         raise
     if size == 0:
         target.unlink(missing_ok=True)
-        raise DownloadError(f"external cache download vuoto: {url}")
+        raise DownloadError(f"external cache download vuoto: {redact_urls(url)}")
     return hasher.hexdigest(), size
 
 

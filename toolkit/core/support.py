@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from toolkit.core.config import load_config
 from toolkit.core.paths import layer_dataset_dir, layer_year_dir
@@ -15,8 +16,9 @@ SUPPORT_TYPES = ("dataset", "codelist", "file", "external")
 # Convenzione layer materializzazione codelist: out/data/support/{name}/{name}.parquet
 SUPPORT_LAYER = "support"
 
-# Cache degli artefatti `external` materializzati: out/data/support/_external/<hash(url)>/
+# Cache degli artefatti `external` materializzati: out/data/support/_external/<hash(URI canonico)>/
 EXTERNAL_CACHE_DIR = "_external"
+_GCS_PUBLIC_HOST = "storage.googleapis.com"
 
 
 def _support_expected_mart_outputs(cfg, year: int) -> list[Path]:
@@ -282,20 +284,115 @@ def materialize_requested(entry: dict[str, Any]) -> bool:
     return bool(entry.get("materialize", False))
 
 
-def external_cache_dir(root: str | Path, url: str) -> Path:
-    """Directory di cache per un artefatto esterno (chiave = hash dell'URL).
+_GCS_API_PREFIXES = (
+    "/storage/v1/",
+    "/download/storage/v1/",
+    "/upload/storage/v1/",
+    "/batch/storage/v1/",
+)
+_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$", re.DOTALL)
 
-    Chiave per URL, non per nome support: due compose nello stesso repo che
-    leggono lo stesso artefatto condividono un file solo. ``_external`` tiene
-    fuori la cache dalle codelist ``support/<name>/``.
+
+def _external_identity(url: str) -> tuple[str, str | None] | None:
+    """``(URI canonico, generation)`` per un URL GCS, ``None`` se non GCS.
+
+    Gli URL firmati GCS cambiano a ogni richiesta (query ``X-Goog-*``), ma
+    l'oggetto no: la chiave resta ``gs://bucket/key``. La ``generation``
+    (quando presente) è un campo separato, così non collide con ``#``/``?``
+    ammessi nei nomi degli oggetti. Il path HTTP viene decodificato
+    (``%20`` → spazio, ``%23`` → ``#``, ``%3F`` → ``?``). Gli URL JSON API di
+    GCS non sono oggetti diretti e restano invariati.
     """
-    key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    raw = str(url)
+    match = _SCHEME_RE.match(raw)
+    if not match:
+        return None
+    scheme = match.group(1).lower()
+    rest = match.group(2)
+    if scheme == "gs":
+        bucket, sep, key = rest.partition("/")
+        if not sep or not bucket or not key:
+            return None
+        generation: str | None = None
+        if "?" in key:
+            head, _, query = key.partition("?")
+            gens = parse_qs(query).get("generation")
+            if gens and head:
+                key = head
+                generation = gens[-1] or None
+        return f"gs://{bucket}/{key}", generation
+    if scheme not in ("http", "https"):
+        return None
+    parts = urlsplit(raw)
+    host = (parts.hostname or "").lower()
+    if host == _GCS_PUBLIC_HOST:
+        path = parts.path
+        if path.startswith(_GCS_API_PREFIXES):
+            return None
+        bucket, sep, key_enc = path.lstrip("/").partition("/")
+        if not (bucket and sep and key_enc):
+            return None
+        key = unquote(key_enc)
+    elif host.endswith(f".{_GCS_PUBLIC_HOST}"):
+        bucket = host[: -(len(_GCS_PUBLIC_HOST) + 1)]
+        key_enc = parts.path.lstrip("/")
+        if not (bucket and key_enc):
+            return None
+        key = unquote(key_enc)
+    else:
+        return None
+    gens = parse_qs(parts.query).get("generation")
+    generation = (gens[-1] or None) if gens else None
+    return f"gs://{bucket}/{key}", generation
+
+
+def canonical_external_uri(url: str) -> str:
+    """URI canonico per chiave cache e provenienza di un support external.
+
+    Per oggetti GCS ``gs://bucket/key`` (path decodificato, senza firma né
+    ``generation``). Per URL non GCS o JSON API l'URL resta invariato.
+    """
+    identity = _external_identity(url)
+    return identity[0] if identity else str(url)
+
+
+def external_uri_generation(url: str) -> str | None:
+    """``generation`` GCS dell'URL (campo separato dall'URI canonico)."""
+    identity = _external_identity(url)
+    return identity[1] if identity else None
+
+
+def external_cache_dir(root: str | Path, url: str) -> Path:
+    """Directory di cache per un artefatto esterno (chiave = URI + generation).
+
+    Chiave per oggetto (``gs://bucket/key`` anche se l'URL è firmato), non per
+    URL effimero: due compose/run dello stesso artefatto con URL firmati
+    diversi riusano lo stesso file. La ``generation`` entra nella chiave come
+    campo separato, così generazioni diverse dello stesso oggetto non si
+    sovrascrivono. ``_external`` tiene fuori la cache dalle codelist
+    ``support/<name>/``.
+    """
+    canonical = canonical_external_uri(url)
+    generation = external_uri_generation(url)
+    material = (
+        canonical
+        if generation is None
+        else json.dumps([canonical, generation], ensure_ascii=False, separators=(",", ":"))
+    )
+    key = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
     return Path(root) / "data" / SUPPORT_LAYER / EXTERNAL_CACHE_DIR / key
 
 
 def external_cache_path(root: str | Path, url: str) -> Path:
-    """Path del file materializzato (nome dall'URL, univocità dalla dir)."""
-    filename = Path(urlparse(url).path).name or "artifact.bin"
+    """Path del file materializzato (nome dall'URI canonico, univocità dalla dir)."""
+    canonical = canonical_external_uri(url)
+    if canonical.startswith("gs://"):
+        key = canonical[5:].partition("/")[2]
+        filename = key.rsplit("/", 1)[-1]
+    else:
+        filename = Path(urlparse(canonical).path).name
+    if not filename or filename in (".", "..") or "/" in filename or "\x00" in filename:
+        filename = "artifact.bin"
     return external_cache_dir(root, url) / filename
 
 

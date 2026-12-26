@@ -44,28 +44,33 @@ def emit_cli_error(exc: BaseException, *, json_output: bool) -> None:
 def cli_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator per comandi Typer: errori attesi → payload JSON o messaggio pulito.
 
-    Preserva ``typer.Exit``/``typer.BadParameter`` (exit code 1/2) e non espone
-    traceback Rich/Click. ``json_output`` viene letto dalla firma del comando.
+    Preserva ``typer.Exit`` (exit code) e ``typer.BadParameter`` (exit 2: con
+    --json resta JSON parseabile). Non espone traceback Rich/Click.
+    ``json_output`` viene letto dalla firma del comando.
     """
     signature = inspect.signature(fn)
+
+    def _json_output_requested(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+        try:
+            bound = signature.bind_partial(*args, **kwargs)
+            bound.apply_defaults()
+            return bool(bound.arguments.get("json_output", bound.arguments.get("as_json", False)))
+        except Exception:
+            return bool(kwargs.get("json_output", kwargs.get("as_json", False)))
 
     @functools.wraps(fn)
     def _wrapped(*args: Any, **kwargs: Any) -> Any:
         try:
             return fn(*args, **kwargs)
-        except (typer.Exit, typer.BadParameter):
+        except typer.Exit:
+            raise
+        except typer.BadParameter as exc:
+            if _json_output_requested(args, kwargs):
+                emit_cli_error(exc, json_output=True)
+                raise typer.Exit(code=2) from exc
             raise
         except _EXPECTED_CLI_ERRORS as exc:
-            json_output = False
-            try:
-                bound = signature.bind_partial(*args, **kwargs)
-                bound.apply_defaults()
-                json_output = bool(
-                    bound.arguments.get("json_output", bound.arguments.get("as_json", False))
-                )
-            except Exception:
-                json_output = bool(kwargs.get("json_output", kwargs.get("as_json", False)))
-            emit_cli_error(exc, json_output=json_output)
+            emit_cli_error(exc, json_output=_json_output_requested(args, kwargs))
             raise typer.Exit(code=1) from exc
 
     return _wrapped

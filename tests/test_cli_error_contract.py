@@ -174,3 +174,16 @@ def test_validate_clean_standalone_without_raw_warns_but_passes(tmp_path: Path) 
     summary = report["results"]["2022"]["clean"]
     assert summary["passed"] is True
     assert any("Missing RAW dir" in w for w in summary["warnings"])
+
+
+def test_bad_parameter_with_json_emits_json_and_exit_2(tmp_path: Path) -> None:
+    cfg_path, _project = _project_with_clean_output(tmp_path)
+    result = runner.invoke(
+        app,
+        ["validate", "-c", str(cfg_path), "--layer", "bogus", "--year", "2022", "--json"],
+    )
+    assert result.exit_code == 2, result.output
+    assert "Traceback" not in result.output
+    payload = json.loads(result.stdout)
+    assert payload["error"]
+    assert payload["error_type"] == "BadParameter"

@@ -383,17 +383,43 @@ def external_cache_dir(root: str | Path, url: str) -> Path:
     return Path(root) / "data" / SUPPORT_LAYER / EXTERNAL_CACHE_DIR / key
 
 
-def external_cache_path(root: str | Path, url: str) -> Path:
-    """Path del file materializzato (nome dall'URI canonico, univocità dalla dir)."""
-    canonical = canonical_external_uri(url)
+_SAFE_SUFFIX_RE = re.compile(r"\.[a-z0-9]{1,10}", re.ASCII)
+
+
+def _cache_filename(canonical: str) -> str:
+    """Nome locale fisso e sicuro (Windows/Linux), indipendente dall'oggetto.
+
+    L'univocità della cache è già nella directory (hash di URI+generation):
+    il file si chiama ``artifact.<ext>`` se l'estensione è semplice, altrimenti
+    ``artifact.bin``. Evita separatori, risalite, nomi riservati Windows,
+    caratteri speciali per la SQL (apostrofi/graffe) e nomi troppo lunghi.
+    """
     if canonical.startswith("gs://"):
         key = canonical[5:].partition("/")[2]
-        filename = key.rsplit("/", 1)[-1]
+        name = key.rsplit("/", 1)[-1]
     else:
-        filename = Path(urlparse(canonical).path).name
-    if not filename or filename in (".", "..") or "/" in filename or "\x00" in filename:
-        filename = "artifact.bin"
-    return external_cache_dir(root, url) / filename
+        name = Path(urlparse(canonical).path).name
+    suffix = ""
+    if "." in name.lstrip("."):
+        suffix = name[name.rfind(".") :].lower()
+    if suffix and _SAFE_SUFFIX_RE.fullmatch(suffix):
+        return f"artifact{suffix}"
+    return "artifact.bin"
+
+
+def external_cache_path(root: str | Path, url: str) -> Path:
+    """Path del file materializzato (nome locale sicuro, univocità dalla dir).
+
+    Garantisce esplicitamente che il percorso finale resti nella directory di
+    cache; un nome che provi a uscirne è un errore, non una scrittura altrove.
+    """
+    cache_dir = external_cache_dir(root, url)
+    target = cache_dir / _cache_filename(canonical_external_uri(url))
+    cache_dir_resolved = cache_dir.resolve()
+    target_resolved = target.resolve()
+    if target_resolved.parent != cache_dir_resolved:
+        raise ValueError(f"percorso cache external fuori dalla directory prevista: {target.name!r}")
+    return target
 
 
 def external_cache_state_path(root: str | Path, url: str) -> Path:

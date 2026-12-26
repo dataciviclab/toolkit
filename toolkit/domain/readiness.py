@@ -518,6 +518,7 @@ def _combine_publication_checks(
         return _not_applicable_publication()
     errors: list[str] = []
     warnings: list[str] = []
+    outputs: list[dict[str, Any]] = []
     checked = 0
     statuses: list[str] = []
     for check in checks:
@@ -525,6 +526,9 @@ def _combine_publication_checks(
         errors.extend(str(item) for item in check.get("errors") or [])
         warnings.extend(str(item) for item in check.get("warnings") or [])
         checked += int(check.get("checked") or 0)
+        for entry in check.get("outputs") or []:
+            if isinstance(entry, dict):
+                outputs.append(dict(entry))
     if "incoherent" in statuses:
         status = "incoherent"
     elif "valid" in statuses:
@@ -540,7 +544,7 @@ def _combine_publication_checks(
         "errors": errors,
         "warnings": warnings,
         "checked": checked,
-        "outputs": [],
+        "outputs": outputs,
     }
 
 

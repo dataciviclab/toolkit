@@ -99,6 +99,32 @@ def _year_record_summary(
     }
 
 
+def _effective_child_status(root: Path, dataset: str, child: dict[str, Any]) -> str | None:
+    """Stato reale del child se il file esiste, altrimenti quello nel padre.
+
+    Il child nel ``children[]`` del PipelineRun può essere rimasto ``RUNNING``
+    dopo una recovery esplicita del record annuale: per warning/report si legge
+    il record annuale effettivo (se disponibile).
+    """
+    recorded = child.get("status")
+    candidates: list[Path] = []
+    path_value = child.get("path")
+    if isinstance(path_value, str) and path_value:
+        p = Path(path_value)
+        candidates.append(p if p.is_absolute() else root / p)
+    year = child.get("year")
+    run_id = child.get("run_id")
+    if isinstance(year, int) and not isinstance(year, bool) and isinstance(run_id, str) and run_id:
+        candidates.append(get_run_dir(root, dataset, year) / f"{run_id}.json")
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        payload = _read_raw_record(candidate)
+        if payload is not None and isinstance(payload.get("status"), str):
+            return str(payload["status"])
+    return str(recorded) if isinstance(recorded, str) else None
+
+
 def _pipeline_record_summary(
     path: Path,
     dataset: str,
@@ -109,7 +135,7 @@ def _pipeline_record_summary(
     children: list[Any] = raw_children if isinstance(raw_children, list) else []
     children_running = 0
     for child in children:
-        if isinstance(child, dict) and child.get("status") == "RUNNING":
+        if isinstance(child, dict) and _effective_child_status(root, dataset, child) == "RUNNING":
             children_running += 1
     return {
         "kind": "pipeline_run",
@@ -367,7 +393,10 @@ def recover_pipeline_run(
     children: list[Any] = raw_children if isinstance(raw_children, list) else []
     running_children = 0
     for child in children:
-        if isinstance(child, dict) and child.get("status") == "RUNNING":
+        if (
+            isinstance(child, dict)
+            and _effective_child_status(root_dir, dataset, child) == "RUNNING"
+        ):
             running_children += 1
     extra_warnings: list[str] = []
     if running_children:

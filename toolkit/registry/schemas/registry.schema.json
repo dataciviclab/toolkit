@@ -144,6 +144,9 @@
         "last_run": {
           "$ref": "#/$defs/last_run"
         },
+        "last_pipeline_run": {
+          "$ref": "#/$defs/last_pipeline_run"
+        },
         "location": {
           "type": "string",
           "description": "Override del path GCS (solo per pubblicazioni fuori contratto): normalmente assente e derivato da gcs + partitions."
@@ -198,6 +201,37 @@
         "status": {
           "type": "string",
           "description": "Stato della run (SUCCESS/FAILED/RUNNING/DRY_RUN/ABORTED)."
+        }
+      }
+    },
+    "last_pipeline_run": {
+      "type": "object",
+      "description": "Ultimo PipelineRun del dataset (padre autorevole, additivo rispetto a last_run).",
+      "required": [
+        "pipeline_run_id",
+        "at",
+        "status",
+        "years"
+      ],
+      "properties": {
+        "pipeline_run_id": {
+          "type": "string",
+          "description": "Id del record padre in data/_runs/{dataset}/_pipeline/."
+        },
+        "at": {
+          "type": "string",
+          "description": "started_at ISO 8601 (UTC) del PipelineRun."
+        },
+        "status": {
+          "type": "string",
+          "description": "Stato del padre (SUCCESS/FAILED/RUNNING/DRY_RUN/ABORTED/SUCCESS_WITH_WARNINGS)."
+        },
+        "years": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Anni dei child dichiarati nel PipelineRun."
         }
       }
     },

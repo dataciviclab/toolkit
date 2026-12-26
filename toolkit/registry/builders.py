@@ -36,7 +36,12 @@ from lab_connectors.registry.locations import normalize_prefix
 
 from toolkit.registry.layout import DatasetManifest, RepoLayout, iter_manifests
 from toolkit.registry.paths import PathContract
-from toolkit.registry.runs import last_run, latest_run_record
+from toolkit.registry.runs import (
+    last_pipeline_run,
+    last_run,
+    latest_pipeline_run_record,
+    latest_run_record,
+)
 from toolkit.registry.schema_reader import (
     clean_partition_rows,
     latest_clean_columns,
@@ -156,6 +161,7 @@ _DATASET_ENTRY_FIELDS: tuple[str, ...] = (
     "columns",
     "mart_refs",
     "last_run",
+    "last_pipeline_run",
     "location",
 )
 
@@ -240,6 +246,8 @@ def build_clean_catalog(
         old = editorial.get(manifest.slug)
         local_run = last_run(latest_run_record(str(manifest.yml_path)))
         old_run = (old or {}).get("last_run")
+        local_pipeline_run = last_pipeline_run(latest_pipeline_run_record(manifest.cfg))
+        old_pipeline_run = (old or {}).get("last_pipeline_run")
         # Un out/ locale può essere più vecchio del registry committato (es.
         # build locale dopo un run CI più recente). In quel caso il locale NON
         # deve vincere: si preservano partizioni, colonne e last_run pubblicati.
@@ -385,6 +393,9 @@ def build_clean_catalog(
             ]
 
         entry["last_run"] = _newer_run(local_run, old_run)
+        entry["last_pipeline_run"] = (
+            old_pipeline_run if stale_local else _newer_run(local_pipeline_run, old_pipeline_run)
+        )
         datasets.append(_omit_empty(entry))
 
     # Preserva entry editoriali senza parquet locale né derive (es. adottati)
@@ -784,11 +795,20 @@ def _merge_existing_last_run(
       build v2 le entry senza run record locali la perderebbero).
     """
     previous: dict[str, dict[str, Any]] = {}
+    previous_pipeline: dict[str, dict[str, Any]] = {}
     if existing:
         for ds in existing.get("datasets", []) or []:
             block = ds.get("last_run")
             if block and block.get("at") and ds.get("slug"):
                 previous[ds["slug"]] = block
+            pipeline_block = ds.get("last_pipeline_run")
+            if (
+                pipeline_block
+                and pipeline_block.get("pipeline_run_id")
+                and pipeline_block.get("at")
+                and ds.get("slug")
+            ):
+                previous_pipeline[ds["slug"]] = pipeline_block
         for sig in existing.get("signals", []) or []:
             run = sig.get("run") or {}
             at = run.get("started_at") or run.get("at")
@@ -801,8 +821,11 @@ def _merge_existing_last_run(
                 previous.setdefault(slug, {"at": at, "year": year, "status": status})
 
     for ds in registry.get("datasets", []) or []:
-        if "last_run" not in ds and ds.get("slug") in previous:
-            ds["last_run"] = previous[ds["slug"]]
+        slug = ds.get("slug")
+        if "last_run" not in ds and slug in previous:
+            ds["last_run"] = previous[slug]
+        if "last_pipeline_run" not in ds and slug in previous_pipeline:
+            ds["last_pipeline_run"] = previous_pipeline[slug]
 
     return registry
 
@@ -822,6 +845,7 @@ _CANONICAL_ORDER: dict[str, tuple[str, ...]] = {
         "columns",
         "mart_refs",
         "last_run",
+        "last_pipeline_run",
         "location",
     ),
     "marts": (

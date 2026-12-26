@@ -10,6 +10,7 @@ from __future__ import annotations
 import typer
 
 from toolkit.core.discovery import resolve_config_path
+from toolkit.core.publication import PublicationIntegrityError
 from toolkit.domain.layer import layer_query
 from toolkit.domain.schema_diff import schema_diff_payload
 
@@ -67,7 +68,7 @@ def config(
     if diff:
         try:
             payload = schema_diff_payload(config_path)
-        except (ValueError, FileNotFoundError) as exc:
+        except (ValueError, FileNotFoundError, PublicationIntegrityError) as exc:
             from toolkit.cli.common import echo_json
 
             echo_json({"error": str(exc)})
@@ -152,7 +153,7 @@ def config(
             mart_index=mart_index,
             mart_name=mart_name,
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, PublicationIntegrityError) as exc:
         if json_output:
             from toolkit.cli.common import echo_json
 

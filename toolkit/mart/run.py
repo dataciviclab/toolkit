@@ -8,6 +8,7 @@ from lab_connectors.duckdb import safe_connect
 
 from toolkit.core.constants import CLEAN_INPUT_VIEW
 from toolkit.core.config import ensure_dict
+from toolkit.core.duckdb_config import duckdb_config_for_limit
 from toolkit.core.layer_profile import (
     compare_layer_profiles,
     profile_relation,
@@ -93,6 +94,7 @@ def _validate_multi_year_tables(
     root: str | Path | None,
     multi_year_tables: list[dict[str, Any]],
     reported_dir: Path | None = None,
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
     """Valida le tabelle multi-year prodotte a livello dataset (issue #445).
 
@@ -122,6 +124,7 @@ def _validate_multi_year_tables(
         table_rules=multi_year_rules,
         declared_tables=list(multi_year_names),
         reported_dir=reported_dir,
+        memory_limit=memory_limit,
     )
 
     return {
@@ -151,6 +154,7 @@ def run_mart_multi_year(
     support_cfg: list[dict[str, Any]] | None = None,
     source_id: str | None = None,
     smoke: bool = False,
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
     """Run multi-year MART tables (tables with explicit ``years`` in config).
 
@@ -193,7 +197,7 @@ def run_mart_multi_year(
         total_rows = 0
         input_files: set[Path] = set()
 
-        with safe_connect() as con:
+        with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
             for i, table in enumerate(multi_year_tables, start=1):
                 name = table.get("name")
                 sql_rel = table.get("sql")
@@ -252,6 +256,7 @@ def run_mart_multi_year(
             root=root_dir,
             multi_year_tables=multi_year_tables,
             reported_dir=final_dir,
+            memory_limit=memory_limit,
         )
         if not validation_result["passed"]:
             discard_staging(staged)
@@ -470,6 +475,7 @@ def _run_mart_impl(
     run_id: str | None = None,
     work_dir: Path | None = None,
     logical_dir: Path | None = None,
+    memory_limit: str | None = None,
 ):
     mart_cfg = ensure_dict(mart_cfg)
     clean_cfg = ensure_dict(clean_cfg)
@@ -491,9 +497,11 @@ def _run_mart_impl(
         clean_files = list(clean_dir.glob("*.parquet"))
         if not clean_files:
             raise FileNotFoundError(f"No CLEAN parquet found in {clean_dir}")
-    clean_input_profile = profile_parquet_files(clean_files) if clean_files else None
+    clean_input_profile = (
+        profile_parquet_files(clean_files, memory_limit=memory_limit) if clean_files else None
+    )
 
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         if clean_files:
             # clean_input view
             if len(clean_files) == 1:
@@ -688,6 +696,7 @@ def run_mart(
     run_id: str | None = None,
     stage_dir: Path | None = None,
     publish: bool = True,
+    memory_limit: str | None = None,
 ):
     own_staging = stage_dir is None
     if stage_dir is None:
@@ -710,6 +719,7 @@ def run_mart(
             run_id=run_id,
             work_dir=staged.stage_dir,
             logical_dir=staged.final_dir,
+            memory_limit=memory_limit,
         )
     except BaseException:
         if own_staging:

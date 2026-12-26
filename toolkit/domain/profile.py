@@ -11,11 +11,17 @@ from typing import Any
 from lab_connectors.duckdb import safe_connect
 
 from toolkit.core.csv_read import csv_read_option_strings, robust_preset
+from toolkit.core.duckdb_config import duckdb_config_for_limit
 from toolkit.core.sql_utils import sql_str
 from toolkit.profile.raw import profile_with_read_cfg, sniff_source_file
 
 
-def csv_preview(csv_path: str, limit: int = 20) -> dict[str, Any]:
+def csv_preview(
+    csv_path: str,
+    limit: int = 20,
+    *,
+    memory_limit: str | None = None,
+) -> dict[str, Any]:
     """Sniffa encoding/delim/colonne di un CSV e restituisce schema + preview.
 
     Stessa pipeline di ``sniff_source_file`` + ``profile_with_read_cfg``
@@ -47,7 +53,9 @@ def csv_preview(csv_path: str, limit: int = 20) -> dict[str, Any]:
         "header": True,
     }
 
-    runtime_result = profile_with_read_cfg(path, sniff_hints, effective_read_cfg)
+    runtime_result = profile_with_read_cfg(
+        path, sniff_hints, effective_read_cfg, memory_limit=memory_limit
+    )
     mapping_suggestions = runtime_result["mapping_suggestions"]
     robust_read_suggested = runtime_result["robust_read_suggested"]
 
@@ -60,7 +68,7 @@ def csv_preview(csv_path: str, limit: int = 20) -> dict[str, Any]:
     read_opts = csv_read_option_strings(preview_cfg, include_header_skip=True)
     opt_sql = f"union_by_name=true, {', '.join(read_opts)}"
 
-    with safe_connect() as conn:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as conn:
         conn.execute(
             f"CREATE VIEW csv_preview AS SELECT * FROM read_csv('{sql_str(str(path))}', {opt_sql})"
         )

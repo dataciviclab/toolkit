@@ -506,6 +506,7 @@ def run_year(
                 clean_cfg=ensure_dict(cfg.clean),
                 sample_bytes=sample_bytes,
                 source_id=source_id,
+                memory_limit=cfg.duckdb.memory_limit if cfg.duckdb else None,
                 sample_mode=sample_mode,
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,
@@ -591,6 +592,7 @@ def run_year(
                 support_cfg=ensure_dict(cfg.support),
                 source_id=source_id,
                 smoke=sampling_active,
+                memory_limit=cfg.duckdb.memory_limit if cfg.duckdb else None,
                 sample_mode=sample_mode,
                 fail_on_error=fail_on_error,
                 validation_mode=validation_mode,
@@ -709,6 +711,7 @@ def maybe_run_multi_year_mart(
             support_cfg=ensure_dict(cfg.support),
             source_id=cfg.source_id,
             smoke=sampling_active,
+            memory_limit=cfg.duckdb.memory_limit if cfg.duckdb else None,
         )
     except ValidationGateError:
         raise

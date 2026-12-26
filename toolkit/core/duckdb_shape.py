@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from lab_connectors.duckdb import gcs_connect
+from toolkit.core._duckdb_gcs import parquet_connect
 from toolkit.core.publication import assert_published_file
 from toolkit.core.sql_utils import sql_literal
 
@@ -33,13 +33,13 @@ def _is_s3_path(path: str | Path) -> bool:
 
 
 @contextmanager
-def _parquet_connect(path: Path) -> Generator[Any, None, None]:
-    """Context manager DuckDB per GCS S3 o path locale.
-
-    Delega a ``lab_connectors.duckdb.gcs_connect()`` che decide
-    automaticamente la config in base al path.
-    """
-    with gcs_connect(path) as con:
+def _parquet_connect(
+    path: Path,
+    *,
+    memory_limit: str | None = None,
+) -> Generator[Any, None, None]:
+    """Context manager DuckDB per path locale/HTTPS/GCS-S3 (adapter interno)."""
+    with parquet_connect(path, memory_limit=memory_limit) as con:
         yield con
 
 
@@ -68,7 +68,7 @@ def _rel(path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-def parquet_schema(path: Path) -> list[dict[str, str]]:
+def parquet_schema(path: Path, *, memory_limit: str | None = None) -> list[dict[str, str]]:
     """Legge lo schema di un file Parquet (nomi colonne + tipo DuckDB).
 
     Supporta path locali e ``s3://`` (bucket GCS pubblici).
@@ -81,14 +81,14 @@ def parquet_schema(path: Path) -> list[dict[str, str]]:
         return []
     assert_published_file(path)
     try:
-        with _parquet_connect(path) as con:
+        with _parquet_connect(path, memory_limit=memory_limit) as con:
             rows = con.execute(f"DESCRIBE SELECT * FROM {_rel(path)}").fetchall()
             return [{"name": str(r[0]), "type": str(r[1])} for r in rows]
     except Exception:
         return []
 
 
-def parquet_row_count(path: Path) -> int | None:
+def parquet_row_count(path: Path, *, memory_limit: str | None = None) -> int | None:
     """Conta le righe di un file Parquet.
 
     Supporta path locali e ``s3://`` (bucket GCS pubblici).
@@ -100,14 +100,18 @@ def parquet_row_count(path: Path) -> int | None:
         return None
     assert_published_file(path)
     try:
-        with _parquet_connect(path) as con:
+        with _parquet_connect(path, memory_limit=memory_limit) as con:
             result = con.execute(f"SELECT COUNT(*) FROM {_rel(path)}").fetchone()
             return int(result[0]) if result else None
     except Exception:
         return None
 
 
-def parquet_row_counts(paths: list[Path]) -> list[int | None]:
+def parquet_row_counts(
+    paths: list[Path],
+    *,
+    memory_limit: str | None = None,
+) -> list[int | None]:
     """Righe di più file Parquet con UNA sola connessione.
 
     Aprire una connessione per file costa ~30 ms contro ~5 ms di query:
@@ -118,7 +122,7 @@ def parquet_row_counts(paths: list[Path]) -> list[int | None]:
     if not paths:
         return []
     counts: list[int | None] = []
-    with _parquet_connect(paths[0]) as con:
+    with _parquet_connect(paths[0], memory_limit=memory_limit) as con:
         for path in paths:
             if not _is_s3_path(path) and not path.exists():
                 counts.append(None)
@@ -136,6 +140,8 @@ def parquet_preview(
     path: Path,
     limit: int = 10,
     sql: str | None = None,
+    *,
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
     """Schema + conteggio + preview righe di un file Parquet.
 
@@ -179,7 +185,7 @@ def parquet_preview(
 
     assert_published_file(path)
     try:
-        with _parquet_connect(path) as con:
+        with _parquet_connect(path, memory_limit=memory_limit) as con:
             if sql is not None:
                 # Registra il parquet come vista 'data' per query naturali
                 con.execute(f"CREATE OR REPLACE VIEW data AS SELECT * FROM {_rel(path)}")

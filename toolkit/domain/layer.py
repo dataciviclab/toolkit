@@ -20,6 +20,7 @@ from toolkit.core.duckdb_shape import parquet_preview
 from toolkit.core.io import read_json_or_none, read_yaml
 from toolkit.core.paths import RAW_PROFILE, RAW_SUGGESTED_READ
 from toolkit.domain.inspect_utils import _read_parquet_preview
+from toolkit.core.duckdb_config import duckdb_config_for_limit, memory_limit_for
 from toolkit.core.publication import assert_published_file
 from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
 
@@ -282,7 +283,7 @@ def clean_preview(
     else:
         raise ValueError(f"layer deve essere 'clean' o 'mart', non '{layer}'")
 
-    result = _read_parquet_preview(parquet_path, limit=limit)
+    result = _read_parquet_preview(parquet_path, limit=limit, memory_limit=memory_limit_for(cfg))
     result.update(
         {
             "dataset": paths.get("dataset"),
@@ -314,7 +315,7 @@ def raw_preview(config_path: str, year: int | None = None, limit: int = 20) -> d
     if suffix in (".csv", ".tsv", ".txt"):
         from toolkit.domain.profile import csv_preview as _csv_preview
 
-        return _csv_preview(str(raw_file), limit=limit)
+        return _csv_preview(str(raw_file), limit=limit, memory_limit=memory_limit_for(cfg))
     elif suffix in (".xlsx", ".xls", ".ods"):
         return {
             "path": str(raw_file),
@@ -407,6 +408,7 @@ def layer_sql(
     table: str | None = None,
     dry_run: bool = False,
     source: str = "all",
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
     """Esegue SQL arbitrario su uno o piu' dataset.
 
@@ -467,7 +469,7 @@ def layer_sql(
         # ── Dry run: EXPLAIN senza eseguire (contratto clean-query) ──
         if dry_run:
             try:
-                with safe_connect() as conn:
+                with safe_connect(config=duckdb_config_for_limit(memory_limit)) as conn:
                     plan = conn.execute(f"EXPLAIN {wrapped_sql}").fetchone()
                 plan_text = plan[1] if plan and len(plan) > 1 else (plan[0] if plan else None)
                 return {
@@ -478,7 +480,7 @@ def layer_sql(
             except Exception as exc:
                 return {"valid": False, "error": str(exc)[:300], "dry_run": True}
 
-        with safe_connect() as conn:
+        with safe_connect(config=duckdb_config_for_limit(memory_limit)) as conn:
             result = conn.execute(wrapped_sql).fetchall()
             columns = [d[0] for d in conn.description]
 
@@ -499,8 +501,9 @@ def layer_sql(
     if year is None:
         year = max(cfg.years) if cfg.years else 0
 
+    cfg_memory_limit = memory_limit if memory_limit is not None else memory_limit_for(cfg)
     if layer == "raw":
-        return _layer_sql_raw(config_path, cfg, year, sql, limit)
+        return _layer_sql_raw(config_path, cfg, year, sql, limit, memory_limit=cfg_memory_limit)
 
     if layer == "clean":
         parquet_path = _resolve_clean_path(cfg, year)
@@ -515,7 +518,7 @@ def layer_sql(
             f"Esegui 'toolkit run all -c {config_path}' per generarlo."
         )
 
-    preview = parquet_preview(parquet_path, limit=limit, sql=sql)
+    preview = parquet_preview(parquet_path, limit=limit, sql=sql, memory_limit=cfg_memory_limit)
     preview.update(
         {
             "dataset": cfg.dataset,
@@ -534,6 +537,8 @@ def _layer_sql_raw(
     year: int,
     sql: str,
     limit: int,
+    *,
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
     """Esegue SQL su layer raw (CSV). Estratta per chiarezza tipi."""
     raw_dir, paths = _resolve_raw_dir(cfg, year)
@@ -548,7 +553,7 @@ def _layer_sql_raw(
     from toolkit.core.sql_utils import sql_literal as _sq
 
     source = f"read_csv_auto('{_sq(str(raw_file))}')"
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         con.execute(f"CREATE OR REPLACE VIEW data AS SELECT * FROM {source}")
         rows = con.execute(f"SELECT * FROM ({sql}) AS q LIMIT {limit + 1}").fetchall()
         # connection.description riflette le colonne dell'SQL eseguito,

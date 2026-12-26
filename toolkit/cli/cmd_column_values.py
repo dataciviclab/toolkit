@@ -14,6 +14,7 @@ from pathlib import Path
 import typer
 
 from toolkit.core.config import load_config
+from toolkit.core.duckdb_config import memory_limit_for
 from toolkit.core.io import write_json_atomic
 from toolkit.core.paths import WORKSPACE_ROOT
 from toolkit.domain.column_values import (
@@ -88,12 +89,14 @@ def column_values(
         typer.echo(f"ERRORE: parquet clean non trovato: {parquet}", err=True)
         raise typer.Exit(code=1)
 
-    columns = parquet_columns(parquet, load_semantic_types())
+    columns = parquet_columns(parquet, load_semantic_types(), memory_limit=memory_limit_for(cfg))
     if not columns:
         typer.echo(f"ERRORE: nessuno schema leggibile da {parquet}", err=True)
         raise typer.Exit(code=1)
 
-    profile = build_column_values_profile(parquet, columns, top_n=top)
+    profile = build_column_values_profile(
+        parquet, columns, top_n=top, memory_limit=memory_limit_for(cfg)
+    )
     profile.update(
         {
             "schema_version": 1,

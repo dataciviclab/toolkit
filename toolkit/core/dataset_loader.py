@@ -8,6 +8,7 @@ le stesse regole di validità per costruire PipelineConfig.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,16 @@ def load_dataset_manifest(path: str | Path) -> dict[str, Any]:
     result["support"] = cfg.get("support") or ds.get("support") or []
 
     return result
+
+
+_MEMORY_LIMIT_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
+
+
+def _valid_memory_limit(value: Any) -> bool:
+    if not isinstance(value, str) or not _MEMORY_LIMIT_RE.match(value.strip()):
+        return False
+    number = re.match(r"^\d+(?:\.\d+)?", value.strip())
+    return bool(number and float(number.group(0)) > 0)
 
 
 _TOP_KNOWN = {
@@ -391,6 +402,22 @@ def validate_config_data(
                 raw_cfg = section_cfg
             elif section_name == "clean":
                 clean_cfg = section_cfg
+
+    duckdb_data = data.get("duckdb")
+    if duckdb_data is not None:
+        if not isinstance(duckdb_data, dict):
+            errors.append(_issue("schema.invalid_value", "duckdb deve essere una mappa", "duckdb"))
+        else:
+            memory_limit = duckdb_data.get("memory_limit")
+            if memory_limit is not None and not _valid_memory_limit(memory_limit):
+                errors.append(
+                    _issue(
+                        "schema.invalid_value",
+                        "duckdb.memory_limit deve essere una dimensione positiva "
+                        "(es. 512MB, 4GB, 2GiB)",
+                        "duckdb.memory_limit",
+                    )
+                )
 
     if raw_cfg is not None and not raw_cfg.enabled:
         clean_sql = clean_cfg.sql if clean_cfg is not None else clean_data.get("sql")

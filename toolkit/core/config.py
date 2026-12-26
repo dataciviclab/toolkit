@@ -643,25 +643,9 @@ class MartValidateConfig:
 
 
 @dataclass
-class HierarchyLevel:
-    level: str = ""
-    table: str = ""
-    grain: list[str] = field(default_factory=list)
-    source_table: str | None = None
-    exclude_metrics: list[str] = field(default_factory=list)
-
-
-@dataclass
-class HierarchyConfig:
-    axis: str = ""
-    levels: list[HierarchyLevel] = field(default_factory=list)
-
-
-@dataclass
 class MartConfig:
     tables: list[MartTableConfig] = field(default_factory=list)
     required_tables: list[str] = field(default_factory=list)
-    hierarchy: HierarchyConfig | None = None
     validate: MartValidateConfig | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -683,25 +667,17 @@ class MartConfig:
             if not isinstance(table, dict):
                 raise ValueError(f"mart.tables[{index}] must be a mapping")
             tables.append(MartTableConfig.from_dict(table))
+        if "hierarchy" in d:
+            raise ValueError("mart.hierarchy è stato rimosso: dichiarare le tabelle in mart.tables")
         req = ensure_str_list(d.get("required_tables", []), "mart.required_tables")
         if not req and tables:
             req = [t.name for t in tables]
-        hierarchy_raw = d.get("hierarchy")
-        hierarchy = None
-        if hierarchy_raw and isinstance(hierarchy_raw, dict):
-            levels = [
-                HierarchyLevel(**lvl)
-                for lvl in (hierarchy_raw.get("levels") or [])
-                if isinstance(lvl, dict)
-            ]
-            hierarchy = HierarchyConfig(axis=hierarchy_raw.get("axis", ""), levels=levels)
         validate = MartValidateConfig.from_dict(d.get("validate"))
-        known = {"tables", "required_tables", "hierarchy", "validate"}
+        known = {"tables", "required_tables", "validate"}
         extra = {k: v for k, v in d.items() if k not in known}
         return MartConfig(
             tables=tables,
             required_tables=req,
-            hierarchy=hierarchy,
             validate=validate,
             extra=extra,
         )
@@ -1013,10 +989,8 @@ class PipelineConfig:
 
     @property
     def has_single_year_mart(self) -> bool:
-        """``True`` se una tabella MART non ha years (per-year) o c'è hierarchy."""
-        has_single_year = any(not t.years for t in self.mart.tables)
-        has_hierarchy = self.mart.hierarchy is not None
-        return has_single_year or has_hierarchy
+        """``True`` se una tabella MART non ha years (per-year)."""
+        return any(not t.years for t in self.mart.tables)
 
 
 # Backward compat alias

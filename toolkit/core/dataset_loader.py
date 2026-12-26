@@ -121,7 +121,7 @@ _CLEAN_KNOWN = {
     "required_columns",
     "validate",
 }
-_MART_KNOWN = {"tables", "required_tables", "hierarchy", "validate"}
+_MART_KNOWN = {"tables", "required_tables", "validate"}
 
 
 def _issue(code: str, message: str, field: str | None = None) -> dict[str, Any]:
@@ -375,13 +375,23 @@ def validate_config_data(
         mart_data = {}
     else:
         mart_data = mart_data or {}
+    mart_validation_data = mart_data
+    if isinstance(mart_data, dict) and "hierarchy" in mart_data:
+        errors.append(
+            _issue(
+                "schema.removed_key",
+                "mart.hierarchy è stato rimosso: dichiarare le tabelle in mart.tables",
+                "mart.hierarchy",
+            )
+        )
+        mart_validation_data = {k: v for k, v in mart_data.items() if k != "hierarchy"}
 
     raw_cfg: Any = None
     clean_cfg: Any = None
     for section_name, validator, section_data in (
         ("raw", RawConfig.from_dict, raw_data),
         ("clean", CleanConfig.from_dict, clean_data),
-        ("mart", MartConfig.from_dict, mart_data),
+        ("mart", MartConfig.from_dict, mart_validation_data),
     ):
         try:
             section_cfg = validator(section_data)
@@ -608,7 +618,7 @@ def validate_config_data(
 
     warnings.extend(_unknown_key_warnings("", data, _TOP_KNOWN))
     warnings.extend(_unknown_key_warnings("clean", clean_data, _CLEAN_KNOWN))
-    warnings.extend(_unknown_key_warnings("mart", mart_data, _MART_KNOWN))
+    warnings.extend(_unknown_key_warnings("mart", mart_validation_data, _MART_KNOWN))
 
     return _config_report(
         slug=slug,

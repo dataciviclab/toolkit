@@ -11,6 +11,7 @@ from toolkit.cli.cmd_scout import register as register_scout
 from toolkit.cli.cmd_registry import register as register_registry
 from toolkit.cli.cmd_column_values import register as register_column_values
 from toolkit.cli.cmd_validate import register as register_validate
+from toolkit.cli.cmd_recover import register as register_recover
 from toolkit.cli.cmd_profile import register as register_profile
 from toolkit.version import __version__
 
@@ -40,6 +41,7 @@ register_scout(app)
 register_registry(app)
 register_column_values(app)
 register_validate(app)
+register_recover(app)
 register_profile(app)
 
 

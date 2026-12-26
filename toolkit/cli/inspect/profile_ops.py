@@ -12,6 +12,7 @@ from typing import Any
 
 from toolkit.clean.read_config import clean_cfg_with_year_read_override
 from toolkit.core.config import ToolkitConfig, ensure_dict
+from toolkit.core.duckdb_config import memory_limit_for
 from toolkit.core.paths import layer_year_dir
 from toolkit.profile.raw import profile_raw, write_raw_profile
 
@@ -33,6 +34,7 @@ def run_profile(cfg: ToolkitConfig, years: list[int], logger: Logger) -> None:
             read_cfg=year_clean_cfg.get("read"),
             read_mode=str(year_clean_cfg.get("read_mode") or "fallback"),
             root=cfg.root,
+            memory_limit=memory_limit_for(cfg),
         )
         paths = write_raw_profile(out_dir, prof)
         written_paths = list(paths.values())

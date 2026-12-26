@@ -21,6 +21,7 @@ from toolkit.domain.inspect_utils import (
 )
 from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
 from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.duckdb_config import memory_limit_for
 from toolkit.core.duckdb_shape import parquet_row_count
 from toolkit.profile.raw import profile_warning_messages
 
@@ -517,6 +518,7 @@ def _combine_publication_checks(
         return _not_applicable_publication()
     errors: list[str] = []
     warnings: list[str] = []
+    outputs: list[dict[str, Any]] = []
     checked = 0
     statuses: list[str] = []
     for check in checks:
@@ -524,6 +526,9 @@ def _combine_publication_checks(
         errors.extend(str(item) for item in check.get("errors") or [])
         warnings.extend(str(item) for item in check.get("warnings") or [])
         checked += int(check.get("checked") or 0)
+        for entry in check.get("outputs") or []:
+            if isinstance(entry, dict):
+                outputs.append(dict(entry))
     if "incoherent" in statuses:
         status = "incoherent"
     elif "valid" in statuses:
@@ -539,7 +544,7 @@ def _combine_publication_checks(
         "errors": errors,
         "warnings": warnings,
         "checked": checked,
-        "outputs": [],
+        "outputs": outputs,
     }
 
 
@@ -953,7 +958,7 @@ def review_readiness(
             and (clean.get("publication") or {}).get("status") != "incoherent"
         ):
             try:
-                clean_rows = parquet_row_count(clean_path)
+                clean_rows = parquet_row_count(clean_path, memory_limit=memory_limit_for(cfg))
             except PublicationIntegrityError:
                 clean_rows = None
     if not mart_only:
@@ -988,7 +993,7 @@ def review_readiness(
         # Fallback: leggi dal parquet se validation non disponibile
         if rows is None and o_path.exists():
             try:
-                rows = parquet_row_count(o_path)
+                rows = parquet_row_count(o_path, memory_limit=memory_limit_for(cfg))
             except PublicationIntegrityError:
                 rows = None
         mart_checks.append(

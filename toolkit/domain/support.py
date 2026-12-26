@@ -21,6 +21,7 @@ from lab_connectors.duckdb import safe_connect
 from lab_connectors.http import HttpClient
 
 from toolkit.core.config import ensure_dict
+from toolkit.core.duckdb_config import duckdb_config_for_limit, memory_limit_for
 from toolkit.core.exceptions import DownloadError
 from toolkit.core.io import read_json_or_none, write_json_atomic
 from toolkit.core.pipeline_run import (
@@ -47,7 +48,11 @@ from toolkit.raw.freshness import (
 
 
 def materialize_support(
-    entry: dict[str, Any], *, root: Path | None = None, smoke: bool = False
+    entry: dict[str, Any],
+    *,
+    root: Path | None = None,
+    smoke: bool = False,
+    memory_limit: str | None = None,
 ) -> Path | None:
     """Materializza un support non-dataset (codelist/file) sul disco.
 
@@ -69,7 +74,7 @@ def materialize_support(
     if stype == "codelist":
         if root is None:
             raise ValueError(f"support codelist '{name}' requires root (candidate)")
-        return materialize_codelist_to(entry, root, smoke=smoke)
+        return materialize_codelist_to(entry, root, smoke=smoke, memory_limit=memory_limit)
     _materialize_file(entry, name)
     return None
 
@@ -310,7 +315,13 @@ def _codelist_is_stale(entry: dict[str, Any], root: Path) -> bool:
     return age_days > max_age
 
 
-def materialize_codelist_to(entry: dict[str, Any], root: Path, *, smoke: bool = False) -> Path:
+def materialize_codelist_to(
+    entry: dict[str, Any],
+    root: Path,
+    *,
+    smoke: bool = False,
+    memory_limit: str | None = None,
+) -> Path:
     """Fetch codelist (SDMX) e scrive il parquet canonico nel support layer."""
     from toolkit.plugins.sdmx import SdmxSource
 
@@ -328,7 +339,7 @@ def materialize_codelist_to(entry: dict[str, Any], root: Path, *, smoke: bool = 
 
     target = _codelist_output_path(root, name)
     target.parent.mkdir(parents=True, exist_ok=True)
-    _write_codelist_parquet(result, target)
+    _write_codelist_parquet(result, target, memory_limit=memory_limit)
     write_json_atomic(
         _codelist_metadata_path(entry, root),
         {
@@ -344,7 +355,12 @@ def materialize_codelist_to(entry: dict[str, Any], root: Path, *, smoke: bool = 
     return target
 
 
-def _write_codelist_parquet(result: dict[str, object], target: Path) -> None:
+def _write_codelist_parquet(
+    result: dict[str, object],
+    target: Path,
+    *,
+    memory_limit: str | None = None,
+) -> None:
     """Serializza {codes, annotations} in parquet: code, label_en + annotation types."""
     codes = cast(dict[str, str], result.get("codes") or {})
     annotations = cast(dict[str, dict[str, str]], result.get("annotations") or {})
@@ -376,7 +392,7 @@ def _write_codelist_parquet(result: dict[str, object], target: Path) -> None:
         # connessione globale condivisa lasciando in sospeso il risultato del
         # COPY, e il chiamante successivo riceve `ResourceInUseException:
         # connection has an unfinished result`. Il fetch consuma la relazione.
-        with safe_connect() as con:
+        with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
             con.execute(
                 f"COPY (SELECT * FROM read_csv('{tmp_csv}', auto_detect=true, all_varchar=true)) "
                 f"TO '{target}' (FORMAT PARQUET)"
@@ -619,7 +635,12 @@ def resolve_and_run_support(
             # codelist / file: materializza (fetch / command) — output verificato mancante
             logger.info("Support: materializing %s (%s)", entry.name, stype)
             try:
-                materialize_support(entry_dict, root=cfg.root, smoke=smoke)
+                materialize_support(
+                    entry_dict,
+                    root=cfg.root,
+                    smoke=smoke,
+                    memory_limit=memory_limit_for(cfg),
+                )
             except Exception as exc:
                 logger.error("Support materialization failed: %s — %s", entry.name, exc)
                 return "failed"

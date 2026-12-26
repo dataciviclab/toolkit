@@ -27,6 +27,7 @@ from toolkit.core.paths import (
     layer_year_dir,
     to_root_relative,
 )
+from toolkit.core.duckdb_config import duckdb_config_for_limit, memory_limit_for
 from toolkit.core.publication import verify_publication
 from toolkit.core.validation import (
     ValidationResult,
@@ -106,6 +107,7 @@ def validate_clean(
     max_null_pct: dict[str, float] | None = None,
     min_rows: int | None = None,
     display_path: str | Path | None = None,
+    memory_limit: str | None = None,
 ) -> ValidationResult:
     """
     Validate CLEAN parquet output with optional rule-based checks.
@@ -150,7 +152,7 @@ def validate_clean(
             summary={"path": path_value},
         )
 
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         con.execute(f"CREATE VIEW t AS SELECT * FROM read_parquet('{sql_path(p)}')")
 
         cols_raw = con.execute("DESCRIBE t").fetchall()
@@ -212,6 +214,7 @@ def validate_promotion(
     transition: TransitionConfig | None = None,
     logger=None,
     logical_clean_dir: str | Path | None = None,
+    memory_limit: str | None = None,
 ) -> ValidationResult:
     raw_path = Path(raw_dir)
     clean_path = Path(clean_dir)
@@ -294,7 +297,9 @@ def validate_promotion(
             import logging as _logging
 
             logger = _logging.getLogger(__name__)
-        raw_profile = _profile_raw_input(input_files, read_cfg, read_mode, logger)
+        raw_profile = _profile_raw_input(
+            input_files, read_cfg, read_mode, logger, memory_limit=memory_limit
+        )
     transition_profile = compare_layer_profiles(
         raw_profile,
         clean_profile,
@@ -339,6 +344,7 @@ def run_clean_validation(
     reported_dir = Path(logical_dir) if logical_dir is not None else final_dir
     parquet = out_dir / f"{cfg.dataset}_{year}_clean.parquet"
     display_parquet = reported_dir / f"{cfg.dataset}_{year}_clean.parquet"
+    memory_limit = memory_limit_for(cfg)
 
     validate_rules = cfg.clean.validate.to_dict() if cfg.clean.validate else {}
     spec = CleanValidationSpec.from_dict(
@@ -363,7 +369,7 @@ def run_clean_validation(
     _profile_path = raw_dir / "_profile" / RAW_PROFILE
     if spec.infer_not_null and _profile_path.exists():
         try:
-            with safe_connect() as _pre_con:
+            with safe_connect(config=duckdb_config_for_limit(memory_limit)) as _pre_con:
                 if parquet.exists():
                     _pre_cols_raw = _pre_con.execute(
                         f"DESCRIBE SELECT * FROM read_parquet('{sql_path(parquet)}')"
@@ -422,6 +428,7 @@ def run_clean_validation(
         max_null_pct=spec.max_null_pct,
         min_rows=spec.min_rows,
         display_path=display_parquet,
+        memory_limit=memory_limit,
     )
 
     # column type sanity check (non bloccante, solo warning)
@@ -470,6 +477,7 @@ def run_clean_validation(
             transition=transition,
             logger=logger,
             logical_clean_dir=reported_dir,
+            memory_limit=memory_limit,
         )
     publication = verify_publication(out_dir)
     merged_errors = result.errors + promotion_result.errors + list(publication.errors)
@@ -554,7 +562,7 @@ def run_clean_validation(
                 break
         if _raw_file is not None:
             try:
-                with safe_connect() as _con:
+                with safe_connect(config=duckdb_config_for_limit(memory_limit)) as _con:
                     if _raw_file.suffix == ".parquet":
                         _query = f"DESCRIBE SELECT * FROM read_parquet('{sql_path(_raw_file)}')"
                     else:

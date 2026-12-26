@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from lab_connectors.duckdb import safe_connect
+from toolkit.core.duckdb_config import duckdb_config_for_limit, memory_limit_for
 from toolkit.core.io import write_json_atomic
 from toolkit.core.publication import assert_published_file
 from toolkit.core.sql_utils import q_ident, sql_path
@@ -72,6 +73,7 @@ def build_column_values_profile(
     columns: list[dict[str, Any]],
     *,
     top_n: int = 20,
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
     """Aggregati di valore per le colonne dimensionali di un parquet clean.
 
@@ -99,7 +101,7 @@ def build_column_values_profile(
     assert_published_file(parquet)
 
     summary_sql = _build_summary_sql(parquet, dims)
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         summary = con.execute(summary_sql).fetchone()
         summary_names = [d[0] for d in con.description]
 
@@ -235,11 +237,14 @@ def generate_workspace_column_values(
                     result.skipped.append(f"{slug}:{year} (no clean locale)")
                     continue
                 try:
-                    columns = parquet_columns(parquet, alias_map)
+                    limit = memory_limit_for(manifest.cfg)
+                    columns = parquet_columns(parquet, alias_map, memory_limit=limit)
                     if not columns:
                         result.skipped.append(f"{slug}:{year} (schema non leggibile)")
                         continue
-                    profile = build_column_values_profile(parquet, columns, top_n=top_n)
+                    profile = build_column_values_profile(
+                        parquet, columns, top_n=top_n, memory_limit=limit
+                    )
                     profile.update(
                         {
                             "schema_version": 1,

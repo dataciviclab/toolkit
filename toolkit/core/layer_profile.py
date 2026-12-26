@@ -13,6 +13,8 @@ import duckdb
 from lab_connectors.duckdb import gcs_connect, safe_connect
 from lab_connectors.gcs.paths import public_url
 
+from toolkit.core._duckdb_gcs import parquet_connect
+from toolkit.core.duckdb_config import duckdb_config_for_limit
 from toolkit.core.publication import assert_published_file
 from toolkit.core.sql_utils import q_ident, sql_literal, sql_path
 
@@ -59,13 +61,17 @@ def profile_relation(con: duckdb.DuckDBPyConnection, relation_name: str) -> dict
     }
 
 
-def profile_parquet_files(files: list[Path]) -> dict[str, Any]:
+def profile_parquet_files(
+    files: list[Path],
+    *,
+    memory_limit: str | None = None,
+) -> dict[str, Any]:
     if not files:
         raise ValueError("Cannot profile empty parquet file list")
     for path in files:
         assert_published_file(path)
 
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         if len(files) == 1:
             con.execute(
                 f"CREATE VIEW profiled_input AS SELECT * FROM read_parquet('{sql_path(files[0])}')"
@@ -1036,6 +1042,7 @@ def profile_parquet(
     year: int | None = None,
     table: str | None = None,
     source: dict[str, Any] | None = None,
+    memory_limit: str | None = None,
 ) -> TableProfile:
     """Profila un file Parquet locale o remoto (``gs://``/``s3://``/``https://``).
 
@@ -1046,6 +1053,20 @@ def profile_parquet(
     raw_path = str(path)
     if raw_path.startswith(("gs://", "s3://")):
         read_url = public_url(raw_path)
+        if memory_limit is not None:
+            with parquet_connect(read_url, memory_limit=memory_limit) as con:
+                return _profile_parquet_on(
+                    con,
+                    path_expr=f"read_parquet('{sql_literal(read_url)}')",
+                    source_path=raw_path,
+                    options=options,
+                    columns=columns,
+                    layer=layer,
+                    dataset=dataset,
+                    year=year,
+                    table=table,
+                    source=source,
+                )
         with gcs_connect(read_url) as con:
             return _profile_parquet_on(
                 con,
@@ -1060,6 +1081,20 @@ def profile_parquet(
                 source=source,
             )
     if raw_path.startswith(("https://", "http://")):
+        if memory_limit is not None:
+            with parquet_connect(raw_path, memory_limit=memory_limit) as con:
+                return _profile_parquet_on(
+                    con,
+                    path_expr=f"read_parquet('{sql_literal(raw_path)}')",
+                    source_path=raw_path,
+                    options=options,
+                    columns=columns,
+                    layer=layer,
+                    dataset=dataset,
+                    year=year,
+                    table=table,
+                    source=source,
+                )
         with gcs_connect(raw_path) as con:
             return _profile_parquet_on(
                 con,
@@ -1075,7 +1110,7 @@ def profile_parquet(
             )
     parquet_path = Path(path)
     assert_published_file(path)
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         return _profile_parquet_on(
             con,
             path_expr=f"read_parquet('{sql_path(parquet_path)}')",

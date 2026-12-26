@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from toolkit.core.duckdb_config import memory_limit_for
 from toolkit.core.duckdb_shape import parquet_schema
 from toolkit.core.publication import PublicationIntegrityError
 from toolkit.domain.path_resolver import payload_for_year
@@ -130,6 +131,8 @@ def clean_parquet_path(cfg: Any, year: int) -> Path | None:
 def parquet_columns(
     parquet_path: Path | None,
     alias_map: dict[str, str] | None = None,
+    *,
+    memory_limit: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Schema del parquet (via reader runtime) → colonne del catalogo.
 
@@ -142,7 +145,7 @@ def parquet_columns(
         return None
     alias_map = alias_map or {}
     try:
-        rows = parquet_schema(parquet_path)
+        rows = parquet_schema(parquet_path, memory_limit=memory_limit)
     except PublicationIntegrityError:
         raise
     except Exception:
@@ -191,7 +194,7 @@ def clean_partition_rows(manifest: DatasetManifest) -> dict[int, int]:
             years.append(year)
             paths.append(path)
 
-    counts = parquet_row_counts(paths)
+    counts = parquet_row_counts(paths, memory_limit=memory_limit_for(manifest.cfg))
     return {year: count for year, count in zip(years, counts, strict=False) if count is not None}
 
 
@@ -209,7 +212,14 @@ def latest_clean_columns(
     for year in sorted(manifest.years, reverse=True):
         parquet = clean_parquet_path(manifest.cfg, year)
         if parquet is not None:
-            return parquet_columns(parquet, alias_map), year
+            return (
+                parquet_columns(
+                    parquet,
+                    alias_map,
+                    memory_limit=memory_limit_for(manifest.cfg),
+                ),
+                year,
+            )
     return None, None
 
 
@@ -246,7 +256,11 @@ def latest_mart_columns(
                 return None
             path = layer_year_dir(root, "mart", dataset, max(manifest.years)) / f"{name}.parquet"
         if path.is_file():
-            columns = parquet_columns(path, alias_map)
+            columns = parquet_columns(
+                path,
+                alias_map,
+                memory_limit=memory_limit_for(manifest.cfg),
+            )
             if columns:
                 return columns
     return None

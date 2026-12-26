@@ -915,14 +915,19 @@ Campi supportati:
 ## duckdb
 
 Configurazione del motore DuckDB per il dataset (opzionale). Il valore viene
-passato a `safe_connect` nel layer clean. Gerarchia: default lab `2GB` →
-`duckdb.memory_limit` (per-dataset) → env `DUCKDB_MEMORY_LIMIT` (per ambiente).
+passato a `safe_connect(config=...)` per tutte le operazioni dataset-scoped:
+CLEAN, MART annuale/multi-anno, validazione, SQL validation/dry-run, profiling,
+column-values, query/preview, support codelist. Precedenza effettiva:
+**dataset (`duckdb.memory_limit`) > env (`DUCKDB_MEMORY_LIMIT`) > default Lab
+(`2GB`)**. Il limite vale per connessione DuckDB, non è un budget globale del
+processo. Formato accettato: dimensione positiva con unità KB/MB/GB/TB o
+KiB/MiB/GiB/TiB (es. `512MB`, `4GB`, `2GiB`).
 
 | Campo | Tipo | Default |
 |---|---|---|
-| `duckdb.memory_limit` | `string` | `None` (default lab `2GB`) |
+| `duckdb.memory_limit` | `string` | `None` (usa env o default lab `2GB`) |
 
-Esempio — dataset con join pesanti nel clean (OOM con il default):
+Esempio — dataset con join pesanti nel clean/MART (OOM con il default):
 
 ```yaml
 duckdb:

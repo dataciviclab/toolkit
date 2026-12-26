@@ -24,6 +24,7 @@ from toolkit.core.constants import RAW_INPUT_VIEW
 from toolkit.core.csv_read import (
     normalize_read_cfg,
 )
+from toolkit.core.duckdb_config import duckdb_config_for_limit
 from toolkit.core.duckdb_read import ReadInfo, read_raw_to_relation
 from toolkit.core.input_file import RawInputFile
 from toolkit.core.logging import get_logger
@@ -695,6 +696,7 @@ def profile_with_read_cfg(
     *,
     read_mode: str = "fallback",
     logger=None,
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
     """Profile the RAW relation the CLEAN layer will read.
 
@@ -748,7 +750,7 @@ def profile_with_read_cfg(
     read_health: dict[str, Any] = {}
 
     try:
-        with safe_connect() as con:
+        with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
             info = create_profile_relation(
                 con, files, effective_read_cfg, read_mode=read_mode, logger=logger
             )
@@ -1034,6 +1036,7 @@ def profile_raw(
     source_files: list[Path] | None = None,
     root: str | Path | None = None,
     logger=None,
+    memory_limit: str | None = None,
 ) -> RawProfile:
     """Profile a RAW directory.
 
@@ -1190,6 +1193,7 @@ def profile_raw(
         effective_read_cfg,
         read_mode=read_mode,
         logger=logger,
+        memory_limit=memory_limit,
     )
     # row_count arriva dal profilo: la view è già stata scansionata una volta,
     # non serve una seconda connessione che rilegge il file da capo.

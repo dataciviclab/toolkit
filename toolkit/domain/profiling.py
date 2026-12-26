@@ -16,6 +16,7 @@ from lab_connectors.duckdb import safe_connect
 
 from toolkit.clean.read_config import clean_cfg_with_year_read_override
 from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.duckdb_config import duckdb_config_for, memory_limit_for
 from toolkit.core.constants import RAW_INPUT_VIEW
 from toolkit.core.layer_profile import (
     ColumnSpec,
@@ -97,7 +98,7 @@ def _profile_raw_layer(
     logger = get_logger(level="WARNING")
 
     started = time.perf_counter()
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for(cfg)) as con:
         selected, _effective_cfg, info = create_raw_relation_for_profile(
             con,
             raw_dir,
@@ -165,6 +166,7 @@ def _profile_clean_layer(
         year=year,
         table=None,
         source=source,
+        memory_limit=memory_limit_for(cfg),
     )
     finished = time.perf_counter()
     timings = {
@@ -223,6 +225,7 @@ def _profile_mart_layer(
         year=year,
         table=table_name,
         source=source,
+        memory_limit=memory_limit_for(cfg),
     )
     finished = time.perf_counter()
     timings = {

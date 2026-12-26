@@ -24,7 +24,11 @@ from toolkit.core.paths import (
     serialize_metadata_path,
 )
 from toolkit.core.logging import short_path
-from toolkit.core.support import resolve_support_payloads
+from toolkit.core.support import (
+    canonical_external_uri,
+    external_uri_generation,
+    resolve_support_payloads,
+)
 from toolkit.core.template import (
     _strip_sql_comments,
     build_runtime_template_ctx,
@@ -83,11 +87,13 @@ def _support_input_records(
 ) -> list[dict[str, Any]]:
     """Input del CLEAN di un compose: i support, con origine e checksum.
 
-    ``external``: ``file`` + ``origin`` (URL), senza ``sha256`` (non viene
-    scaricato). ``dataset``/``file``/``codelist``: path locale con lo
-    ``sha256`` preso dal metadata del support quando c'è, altrimenti
-    calcolato. Senza questa voce la provenienza del compose si fermerebbe al
-    clean, con ``inputs`` vuoto.
+    ``external``: ``file`` + ``origin`` (per GCS l'URI canonico
+    ``gs://bucket/key``, anche se l'URL effettivo è firmato; per le altre fonti
+    l'URL completo) e ``generation`` quando l'URL GCS la specifica, senza
+    ``sha256`` se non materializzato.
+    ``dataset``/``file``/``codelist``: path locale con lo ``sha256`` preso dal
+    metadata del support quando c'è, altrimenti calcolato. Senza questa voce la
+    provenienza del compose si fermerebbe al clean, con ``inputs`` vuoto.
     """
     if not support_cfg:
         return []
@@ -101,17 +107,23 @@ def _support_input_records(
             remote = list(payload.get("remote_outputs") or payload.get("outputs") or [])
             local = list(payload.get("outputs") or [])
             for index, uri in enumerate(remote):
+                origin = canonical_external_uri(str(uri))
+                generation = external_uri_generation(str(uri))
                 local_path = local[index] if index < len(local) else uri
-                # `origin` resta l'URL della fonte; `file` è il nome del file
+                # `origin` resta l'URI canonico della fonte (`gs://bucket/key`
+                # anche se l'URL effettivo è firmato); `file` è il nome del file
                 # locale quando la cache lo ha materializzato (portabile), con
-                # lo sha256 e i byte dal sidecar. Senza cache: URL, niente sha.
+                # lo sha256 e i byte dal sidecar. Senza cache: URI canonico,
+                # niente sha.
                 record: dict[str, Any] = {
                     "support": name,
-                    "file": str(uri),
-                    "origin": str(uri),
+                    "file": origin,
+                    "origin": origin,
                     "sha256": None,
                     "bytes": None,
                 }
+                if generation is not None:
+                    record["generation"] = generation
                 if local_path != uri:
                     local_file = Path(local_path)
                     state = read_layer_metadata(local_file.parent)

@@ -947,6 +947,7 @@ Le forme seguenti non sono piu supportate. Non generano warning legacy: fallisco
 | `clean.read.csv.*` | `clean.read.*` |
 | `clean.sql_path` | `clean.sql` |
 | `mart.sql_dir` | `mart.tables[].sql` |
+| `mart.hierarchy` | `mart.tables` (feature rimossa, errore `schema.removed_key`) |
 | `bq` | rimuovere il campo |
 
 ## Esempi minimi

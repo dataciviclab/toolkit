@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import typer
 
+from toolkit.core.publication import PublicationIntegrityError
+
 
 def register(app: typer.Typer) -> None:
     """Register ``toolkit inspect`` e subcomandi."""
@@ -41,7 +43,7 @@ def register(app: typer.Typer) -> None:
                 latest=True,
                 as_json=json_output,
             )
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, ValueError, PublicationIntegrityError) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1)
 
@@ -93,14 +95,18 @@ def register(app: typer.Typer) -> None:
             None, "--year", "-y", help="Dataset year (default: latest)"
         ),
         run_id: str | None = typer.Option(None, "--run-id", help="Specific run id"),
+        pipeline_run_id: str | None = typer.Option(
+            None, "--pipeline-run-id", help="Specific PipelineRun id"
+        ),
         limit: int = typer.Option(10, "--limit", help="Max runs"),
         json_output: bool = typer.Option(False, "--json", help="Output JSON"),
     ):
-        """Mostra storico run o dettaglio di un run."""
+        """Mostra storico run (annuali + pipeline) o dettaglio di un run."""
         _runs(
             config=config,
             year=year,
             run_id=run_id,
+            pipeline_run_id=pipeline_run_id,
             limit=limit,
             json_output=json_output,
         )

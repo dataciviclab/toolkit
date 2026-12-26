@@ -84,6 +84,9 @@ Regole del builder:
   (CI per-dataset) sono preservate dal registry committato (il locale vince).
 - `last_run`: record con `started_at` massimo su **tutte** le partizioni
   (non l'anno più alto: per i dataset previsionali l'anno massimo è nel futuro).
+- `last_pipeline_run`: blocco additivo con `pipeline_run_id`, `at`, `status`
+  (padre autorevole, non derivato dai figli) e `years` dei child; assente se
+  non esistono PipelineRun.
 - `clean_rows` non sta nel file: è `sum(partitions.values())`, calcolata a valle.
 - `period`: copertura dichiarata (`time_coverage`), non le partizioni.
 - Campi vuoti non scritti (regola `_omit_empty`).

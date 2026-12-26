@@ -179,11 +179,17 @@ def registry_build(
         except json.JSONDecodeError:
             typer.echo("WARN: registry.json esistente illeggibile — riparto da zero", err=True)
 
-    result = build_registry(
-        layout,
-        path_contract=contract,
-        existing=existing,
-    )
+    from toolkit.core.publication import PublicationIntegrityError
+
+    try:
+        result = build_registry(
+            layout,
+            path_contract=contract,
+            existing=existing,
+        )
+    except PublicationIntegrityError as exc:
+        typer.echo(f"ERRORE: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
     all_warnings: list[str] = []
     all_real: list[str] = []

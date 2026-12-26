@@ -15,8 +15,11 @@ dell'anno più alto: per i dataset previsionali l'anno massimo è nel futuro).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from toolkit.core.config import load_config
+from toolkit.core.pipeline_run import list_pipeline_runs
 from toolkit.domain.readiness import run_state
 
 
@@ -48,4 +51,52 @@ def last_run(run_record: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"at": at, "year": year, "status": status}
 
 
-__all__ = ["last_run", "latest_run_record"]
+def latest_pipeline_run_record(cfg_or_path: Any) -> dict[str, Any] | None:
+    """Ultimo PipelineRun del dataset (padre autorevole), o None.
+
+    Accetta una ``PipelineConfig`` già caricata oppure un path a ``dataset.yml``.
+    """
+    try:
+        cfg = load_config(str(cfg_or_path)) if isinstance(cfg_or_path, (str, Path)) else cfg_or_path
+        runs = list_pipeline_runs(cfg.root, cfg.dataset, limit=1)
+    except Exception:
+        return None
+    return runs[0] if runs else None
+
+
+def last_pipeline_run(pipeline_record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Proietta un PipelineRun nel blocco additivo ``last_pipeline_run``.
+
+    Il padre è autorevole: non si deduce l'esito dai figli. ``years`` elenca
+    gli anni dei child dichiarati nel record.
+    """
+    if not pipeline_record:
+        return None
+    pipeline_run_id = pipeline_record.get("pipeline_run_id")
+    status = pipeline_record.get("status")
+    at = pipeline_record.get("started_at") or pipeline_record.get("finished_at")
+    if not pipeline_run_id or not status or not at:
+        return None
+    children = pipeline_record.get("children")
+    years: list[int] = []
+    if isinstance(children, list):
+        for child in children:
+            if not isinstance(child, dict):
+                continue
+            year = child.get("year")
+            if isinstance(year, int) and not isinstance(year, bool):
+                years.append(year)
+    return {
+        "pipeline_run_id": str(pipeline_run_id),
+        "at": at,
+        "status": status,
+        "years": sorted(set(years)),
+    }
+
+
+__all__ = [
+    "last_pipeline_run",
+    "last_run",
+    "latest_pipeline_run_record",
+    "latest_run_record",
+]

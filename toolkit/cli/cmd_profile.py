@@ -12,6 +12,8 @@ from typing import Any, Literal, cast
 
 import typer
 
+from toolkit.core.publication import PublicationIntegrityError
+
 
 def _split_columns(value: str | None) -> tuple[str, ...] | None:
     if value is None:
@@ -198,7 +200,7 @@ def profile_config(
             table=table,
             options=options,
         )
-    except (FileNotFoundError, TypeError, ValueError) as exc:
+    except (FileNotFoundError, TypeError, ValueError, PublicationIntegrityError) as exc:
         if json_output:
             echo_json({"error": str(exc)})
         else:

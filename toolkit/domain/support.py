@@ -98,8 +98,9 @@ def materialize_external(
 
     Riusa la logica di freschezza del RAW (ADR-007): una HEAD legge i
     validatori, il file locale si riusa se coincidono, altrimenti si scarica
-    una volta. La chiave è l'URL: due compose dello stesso repo che leggono lo
-    stesso artefatto condividono un file solo.
+    una volta. La chiave è l'URI canonico (``gs://bucket/key`` per GCS, l'URL
+    completo per le altre fonti): due compose dello stesso repo che leggono lo
+    stesso artefatto condividono un file solo, anche con URL firmati diversi.
 
     Non è un layer: la directory non viene sincronizzata su GCS (il workflow
     pubblica solo clean/ e mart/) e ``--refresh-support`` forza il download.

@@ -70,8 +70,10 @@ Il CLEAN di un compose registra i `support` in `metadata.inputs` (`origin` per
 gli external, `sha256` per i file locali): `toolkit inspect provenance` mostra
 le fonti invece di fermarsi al clean con `inputs` vuoto. Gli external restano
 senza `sha256` finché non vengono materializzati; con la cache il clean metadata
-registra `origin` = URL della fonte e `sha256` = checksum del sidecar, quindi la
-provenienza non pubblica path locali. Con `clean.read` presente il toolkit
+registra `origin` = URL della fonte (per gli external GCS l'**URI canonico**
+`gs://bucket/key`, stabile anche se l'URL effettivo è firmato) e `sha256` =
+checksum del sidecar, quindi la provenienza non pubblica path locali né URL
+firmati effimeri. Con `clean.read` presente il toolkit
 avvisa che è ignorato (non c'è `raw_input` da leggere). `materialize` è solo
 per `type: external`.
 
@@ -761,15 +763,18 @@ al template SQL come placeholder `{support.NAME.*}` (vedi ADR-005).
 **Cache degli external in locale (`materialize`).** Un compose in loop locale
 rilegge gli stessi parquet a ogni run. Con `materialize: true` (o il default di
 dataset `support_cache: true`) il toolkit scarica l'artefatto **una volta** in
-`out/data/support/_external/<hash(url)>/` e lo riusa finché la fonte non cambia:
+`out/data/support/_external/<hash(URI canonico)>/` (per GCS `gs://bucket/key`,
+non l'URL effimero/firmato) e lo riusa finché la fonte non cambia:
 
 - una **HEAD** per oggetto legge i validatori (`ETag`/`Last-Modified`/`Content-Length`);
 - se coincidono col sidecar `metadata.json` accanto al file, **zero byte** di dato;
 - altrimenti un download, scrittura atomica e sidecar aggiornato;
 - `--refresh-support` forza il download, anche sui comandi `run clean`/`run mart`; `smoke`/`--sample-*` non aggiornano la cache.
 
-La chiave è l'URL, non il nome support: due compose dello stesso repo che leggono
-lo stesso artefatto condividono un file. La cache **non è un layer**: vive fuori
+La chiave è l'URI canonico (`gs://bucket/key` per GCS, l'URL completo per le
+altre fonti), non il nome support né l'URL firmato: due compose dello stesso repo
+che leggono lo stesso artefatto condividono un file e due URL firmati diversi
+dello stesso oggetto riusano la stessa cache. La cache **non è un layer**: vive fuori
 da `clean/` e `mart/`, non entra nel registry e non viene sincronizzata su GCS.
 Riusa la decisione del RAW (ADR-007) tramite `toolkit/raw/freshness.py`.
 

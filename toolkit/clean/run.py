@@ -83,11 +83,12 @@ def _support_input_records(
 ) -> list[dict[str, Any]]:
     """Input del CLEAN di un compose: i support, con origine e checksum.
 
-    ``external``: ``file`` + ``origin`` (URL), senza ``sha256`` (non viene
-    scaricato). ``dataset``/``file``/``codelist``: path locale con lo
-    ``sha256`` preso dal metadata del support quando c'è, altrimenti
-    calcolato. Senza questa voce la provenienza del compose si fermerebbe al
-    clean, con ``inputs`` vuoto.
+    ``external``: ``file`` + ``origin`` (per GCS l'URI canonico
+    ``gs://bucket/key``, anche se l'URL effettivo è firmato; per le altre fonti
+    l'URL completo), senza ``sha256`` se non materializzato.
+    ``dataset``/``file``/``codelist``: path locale con lo ``sha256`` preso dal
+    metadata del support quando c'è, altrimenti calcolato. Senza questa voce la
+    provenienza del compose si fermerebbe al clean, con ``inputs`` vuoto.
     """
     if not support_cfg:
         return []

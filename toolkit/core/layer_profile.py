@@ -335,21 +335,40 @@ class TableProfile:
         )
 
 
+_CONTAINER_TYPE_BASES = {"LIST", "STRUCT", "MAP", "UNION", "ARRAY"}
+
+
 def _base_type(duckdb_type: str) -> str:
     return str(duckdb_type).strip().upper().split("(", 1)[0].strip()
 
 
+def _is_container_type(duckdb_type: str) -> bool:
+    raw = str(duckdb_type).strip().upper()
+    if not raw:
+        return False
+    if raw.endswith("]"):
+        return True
+    base = _base_type(raw)
+    return base in _CONTAINER_TYPE_BASES or base.endswith("[]")
+
+
 def _is_numeric_type(duckdb_type: str) -> bool:
+    if _is_container_type(duckdb_type):
+        return False
     base = _base_type(duckdb_type)
     return base.startswith(_NUMERIC_TYPE_PREFIXES)
 
 
 def _is_string_type(duckdb_type: str) -> bool:
+    if _is_container_type(duckdb_type):
+        return False
     base = _base_type(duckdb_type)
     return base in _STRING_TYPE_BASES or base.startswith("VARCHAR")
 
 
 def _is_temporal_type(duckdb_type: str) -> bool:
+    if _is_container_type(duckdb_type):
+        return False
     base = _base_type(duckdb_type)
     return base in {"DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ"} or base.startswith("TIMESTAMP")
 
@@ -781,6 +800,7 @@ def profile_table(
         role = str(role_decision["role"] or "unknown")
         column_groups[role].append(spec.name)
         skipped: dict[str, str] = {}
+        is_container = _is_container_type(spec.duckdb_type)
 
         completeness: dict[str, Any] = {
             "n_rows": row_count,
@@ -792,7 +812,9 @@ def profile_table(
             ),
         }
         if metrics["n_empty"] is None:
-            skipped["completeness.empty_strings"] = "not_string"
+            skipped["completeness.empty_strings"] = (
+                "unsupported_type" if is_container else "not_string"
+            )
         if row_count == 0:
             skipped["completeness.null_pct"] = "empty_table"
             if metrics["n_empty"] is not None:
@@ -814,7 +836,9 @@ def profile_table(
 
         # --- Numeric ---
         numeric: dict[str, Any] | None = None
-        if _is_numeric_type(spec.duckdb_type):
+        if is_container:
+            skipped["numeric"] = "unsupported_type"
+        elif _is_numeric_type(spec.duckdb_type):
             numeric = {
                 "min": _json_value(metrics["min"]),
                 "max": _json_value(metrics["max"]),
@@ -848,7 +872,9 @@ def profile_table(
 
         # --- Temporal (solo min/max: niente missing periods senza contratto) ---
         temporal: dict[str, Any] | None = None
-        if _is_temporal_type(spec.duckdb_type):
+        if is_container:
+            skipped["temporal"] = "unsupported_type"
+        elif _is_temporal_type(spec.duckdb_type):
             temporal = {
                 "min": _json_value(metrics["min"]),
                 "max": _json_value(metrics["max"]),
@@ -865,11 +891,14 @@ def profile_table(
         # --- Categorical / top-N ---
         categorical: dict[str, Any] | None = None
         is_categorical = (
-            not _is_numeric_type(spec.duckdb_type)
+            not is_container
+            and not _is_numeric_type(spec.duckdb_type)
             and not _is_temporal_type(spec.duckdb_type)
             and role != "metric"
         )
-        if not is_categorical:
+        if is_container:
+            skipped["categorical.top_values"] = "unsupported_type"
+        elif not is_categorical:
             skipped["categorical.top_values"] = "metric" if role == "metric" else "temporal"
         elif row_count == 0:
             categorical = {"top_values": [], "truncated": False}

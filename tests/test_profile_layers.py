@@ -233,3 +233,72 @@ def test_profile_layer_errors_for_disabled_raw_and_missing_outputs(tmp_path: Pat
         profile_layer(cfg_path, "other", year=2022)
     with pytest.raises(ValueError, match="Year 2023 is not configured"):
         profile_layer(cfg_path, "clean", year=2023)
+
+
+def test_profile_layer_container_types_are_skipped_without_cast(tmp_path: Path) -> None:
+    """Tipi container (array/list/struct/map) non vanno castati a DOUBLE."""
+    project = tmp_path / "project"
+    project.mkdir()
+    write_text(project / "sql" / "clean.sql", "select 1 as x")
+    write_text(project / "sql" / "mart_x.sql", "select * from clean_input")
+    _parquet(
+        project / "out" / "data" / "clean" / "demo" / "2022" / "demo_2022_clean.parquet",
+        """
+        CREATE TABLE t AS
+        SELECT
+          1 AS id,
+          CAST([1, 2] AS BIGINT[]) AS numeri,
+          CAST(['a', 'b'] AS VARCHAR[]) AS tags,
+          CAST({'a': 1} AS STRUCT(a INTEGER)) AS payload,
+          5.0 AS valore
+        UNION ALL
+        SELECT
+          2 AS id,
+          CAST([3] AS BIGINT[]) AS numeri,
+          CAST(['c'] AS VARCHAR[]) AS tags,
+          CAST({'a': 2} AS STRUCT(a INTEGER)) AS payload,
+          7.0 AS valore
+        """,
+    )
+    cfg_path = project / "dataset.yml"
+    write_text(
+        cfg_path,
+        """
+        root: "out"
+        dataset:
+          name: demo
+          years: [2022]
+        raw:
+          sources:
+            - type: local_file
+              args:
+                path: "unused.csv"
+        clean:
+          sql: "sql/clean.sql"
+        mart:
+          tables:
+            - name: mart_x
+              sql: "sql/mart_x.sql"
+        """,
+    )
+
+    profile = profile_layer(
+        cfg_path,
+        "clean",
+        options=ProfileOptions(depth="deep", deep_columns=("numeri", "valore")),
+    )
+    data = profile.to_dict()
+
+    for column in ("numeri", "tags", "payload"):
+        info = data["columns"][column]
+        assert info["numeric"] is None
+        assert info["temporal"] is None
+        assert info["categorical"] is None
+        assert info["role"] == "dimension"
+        assert info["skipped"]["numeric"] == "unsupported_type"
+        assert info["skipped"]["temporal"] == "unsupported_type"
+        assert info["skipped"]["categorical.top_values"] == "unsupported_type"
+        assert info["skipped"]["completeness.empty_strings"] == "unsupported_type"
+
+    assert data["columns"]["valore"]["numeric"]["mean"] == pytest.approx(6.0)
+    assert data["columns"]["valore"]["role"] == "metric"

@@ -277,3 +277,38 @@ def test_profile_cli_raw_timings_and_deep_options(tmp_path: Path) -> None:
     )
     assert bad.exit_code == 1
     assert "non trovate" in json.loads(bad.output)["error"]
+
+
+def test_profile_cli_container_columns_no_traceback(tmp_path: Path) -> None:
+    project, cfg_path = _project(tmp_path)
+    _parquet(
+        project / "out" / "data" / "clean" / "demo" / "2022" / "demo_2022_clean.parquet",
+        """
+        CREATE TABLE t AS
+        SELECT 1 AS id, CAST([1, 2] AS BIGINT[]) AS numeri, 5.0 AS valore
+        UNION ALL
+        SELECT 2 AS id, CAST([3] AS BIGINT[]) AS numeri, 7.0 AS valore
+        """,
+    )
+    result = runner.invoke(
+        app,
+        [
+            "profile",
+            "config",
+            "-c",
+            str(cfg_path),
+            "--layer",
+            "clean",
+            "--year",
+            "2022",
+            "--depth",
+            "deep",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Traceback" not in result.output
+    payload = json.loads(result.output)
+    assert payload["columns"]["numeri"]["numeric"] is None
+    assert payload["columns"]["numeri"]["skipped"]["numeric"] == "unsupported_type"
+    assert payload["columns"]["valore"]["numeric"]["mean"] == pytest.approx(6.0)

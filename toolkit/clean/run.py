@@ -24,7 +24,11 @@ from toolkit.core.paths import (
     serialize_metadata_path,
 )
 from toolkit.core.logging import short_path
-from toolkit.core.support import canonical_external_uri, resolve_support_payloads
+from toolkit.core.support import (
+    canonical_external_uri,
+    external_uri_generation,
+    resolve_support_payloads,
+)
 from toolkit.core.template import (
     _strip_sql_comments,
     build_runtime_template_ctx,
@@ -85,7 +89,8 @@ def _support_input_records(
 
     ``external``: ``file`` + ``origin`` (per GCS l'URI canonico
     ``gs://bucket/key``, anche se l'URL effettivo è firmato; per le altre fonti
-    l'URL completo), senza ``sha256`` se non materializzato.
+    l'URL completo) e ``generation`` quando l'URL GCS la specifica, senza
+    ``sha256`` se non materializzato.
     ``dataset``/``file``/``codelist``: path locale con lo ``sha256`` preso dal
     metadata del support quando c'è, altrimenti calcolato. Senza questa voce la
     provenienza del compose si fermerebbe al clean, con ``inputs`` vuoto.
@@ -103,6 +108,7 @@ def _support_input_records(
             local = list(payload.get("outputs") or [])
             for index, uri in enumerate(remote):
                 origin = canonical_external_uri(str(uri))
+                generation = external_uri_generation(str(uri))
                 local_path = local[index] if index < len(local) else uri
                 # `origin` resta l'URI canonico della fonte (`gs://bucket/key`
                 # anche se l'URL effettivo è firmato); `file` è il nome del file
@@ -116,6 +122,8 @@ def _support_input_records(
                     "sha256": None,
                     "bytes": None,
                 }
+                if generation is not None:
+                    record["generation"] = generation
                 if local_path != uri:
                     local_file = Path(local_path)
                     state = read_layer_metadata(local_file.parent)

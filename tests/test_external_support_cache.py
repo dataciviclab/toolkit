@@ -21,6 +21,7 @@ import pytest
 
 from toolkit.cli.app import app
 from toolkit.core.config import load_config
+from toolkit.core.exceptions import DownloadError
 from toolkit.clean.run import run_clean
 from toolkit.core.support import (
     canonical_external_uri,
@@ -92,6 +93,7 @@ def test_first_run_downloads_once_and_writes_state(served, tmp_path: Path) -> No
     assert target.is_file()
     assert _CountingHandler.get_count == 1
     state = json.loads(external_cache_state_path(root, url).read_text())
+    assert state["origin"] == url
     assert state["probe"]["url"] == url
     assert state["status"] == "fetched"
     assert state["content_sha256"]
@@ -358,6 +360,28 @@ def test_smoke_skips_materialization(served, tmp_path: Path) -> None:
             "https://raw.githubusercontent.com/dataciviclab/repo/main/file.parquet",
             "https://raw.githubusercontent.com/dataciviclab/repo/main/file.parquet",
         ),
+        (
+            "https://storage.googleapis.com/dataciviclab-clean/demo/a%20b.parquet",
+            "gs://dataciviclab-clean/demo/a b.parquet",
+        ),
+        (
+            "https://storage.googleapis.com/dataciviclab-clean/demo/a%23b.parquet",
+            "gs://dataciviclab-clean/demo/a#b.parquet",
+        ),
+        (
+            "https://storage.googleapis.com/dataciviclab-clean/demo/a%3Fb.parquet",
+            "gs://dataciviclab-clean/demo/a?b.parquet",
+        ),
+        (
+            "https://storage.googleapis.com/storage/v1/b/dataciviclab-clean/o/"
+            "demo%2Ffile.parquet?alt=media",
+            "https://storage.googleapis.com/storage/v1/b/dataciviclab-clean/o/"
+            "demo%2Ffile.parquet?alt=media",
+        ),
+        (
+            "https://example.com/file.parquet?token=abc",
+            "https://example.com/file.parquet?token=abc",
+        ),
     ],
 )
 def test_canonical_external_uri(url: str, expected: str) -> None:
@@ -412,6 +436,8 @@ def test_url_firmati_diversi_stesso_oggetto_riusano_cache(monkeypatch, tmp_path:
     assert downloads == [signed_1]
     assert probes == [signed_1, signed_2]
     assert external_cache_path(root, signed_1) == external_cache_path(root, signed_2)
+    assert state_1["origin"] == base
+    assert state_1["status"] == "fetched"
     assert state_2["origin"] == base
     assert state_2["probe"]["url"] == base
     assert state_2["probe"]["final_url"] == base
@@ -476,3 +502,142 @@ def test_clean_metadata_con_url_firmato_usa_origine_canonica(monkeypatch, tmp_pa
     assert support_input["sha256"] == hashlib.sha256(data).hexdigest()
     assert support_input["bytes"] == len(data)
     assert_no_absolute_paths(metadata, root)
+
+
+@pytest.mark.contract
+def test_generazioni_diverse_stesso_oggetto_hanno_cache_distinte(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """``generation`` diversa non deve sovrascrivere la cache né la provenienza."""
+    root = tmp_path / "out"
+    url_1 = (
+        "https://storage.googleapis.com/dataciviclab-clean/demo/g.parquet"
+        "?generation=1&X-Goog-Signature=aaa"
+    )
+    url_2 = (
+        "https://storage.googleapis.com/dataciviclab-clean/demo/g.parquet"
+        "?generation=2&X-Goog-Signature=bbb"
+    )
+    url_1_alt = (
+        "https://storage.googleapis.com/dataciviclab-clean/demo/g.parquet"
+        "?generation=1&X-Goog-Signature=ccc"
+    )
+    downloads: list[str] = []
+
+    def fake_probe(_stype, _client, args, **_kwargs):
+        return {
+            "url": args["url"],
+            "final_url": args["url"],
+            "status_code": 200,
+            "content_length": 4,
+            "etag": '"etag-1"',
+            "last_modified": None,
+        }
+
+    def fake_download(url: str, target: Path) -> tuple[str, int]:
+        downloads.append(url)
+        data = b"gen1" if "generation=1" in url else b"gen2"
+        target.write_bytes(data)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+    monkeypatch.setattr("toolkit.domain.support.probe_fingerprint", fake_probe)
+    monkeypatch.setattr("toolkit.domain.support._download_to_file", fake_download)
+
+    entry_1 = {"name": "src", "type": "external", "uri": url_1, "materialize": True}
+    out_1 = _materialize(entry_1, root)
+    out_2 = _materialize({**entry_1, "uri": url_2}, root)
+    out_1_alt = _materialize({**entry_1, "uri": url_1_alt}, root)
+
+    assert downloads == [url_1, url_2]
+    assert out_1 == out_1_alt
+    assert out_1 != out_2
+    assert out_1[0].read_bytes() == b"gen1"
+    assert out_2[0].read_bytes() == b"gen2"
+    state_1 = json.loads(external_cache_state_path(root, url_1).read_text())
+    state_2 = json.loads(external_cache_state_path(root, url_2).read_text())
+    assert state_1["origin"] == state_2["origin"] == ("gs://dataciviclab-clean/demo/g.parquet")
+    assert state_1["generation"] == "1"
+    assert state_2["generation"] == "2"
+    assert state_1["source_hash"] != state_2["source_hash"]
+
+
+@pytest.mark.contract
+def test_oggetto_con_cancelletto_o_punto_interrogativo_non_collide(tmp_path: Path) -> None:
+    root = tmp_path / "out"
+    hash_url = "https://storage.googleapis.com/dataciviclab-clean/demo/g%231.parquet"
+    question_url = "https://storage.googleapis.com/dataciviclab-clean/demo/k%3F1.parquet"
+    gen_url = "https://storage.googleapis.com/dataciviclab-clean/demo/g.parquet?generation=1"
+    assert canonical_external_uri(hash_url) == "gs://dataciviclab-clean/demo/g#1.parquet"
+    assert canonical_external_uri(question_url) == "gs://dataciviclab-clean/demo/k?1.parquet"
+    assert canonical_external_uri(gen_url) == "gs://dataciviclab-clean/demo/g.parquet"
+    assert external_cache_path(root, hash_url) != external_cache_path(root, gen_url)
+    assert external_cache_path(root, hash_url).name == "g#1.parquet"
+    assert external_cache_path(root, question_url).name == "k?1.parquet"
+
+
+@pytest.mark.contract
+def test_clean_metadata_non_materializzato_usa_uri_canonico(tmp_path: Path) -> None:
+    base = "gs://dataciviclab-clean/src/2026/artifact.parquet"
+    signed = (
+        "https://storage.googleapis.com/dataciviclab-clean/src/2026/artifact.parquet"
+        "?generation=7&X-Goog-Signature=segreta"
+    )
+    root = tmp_path / "out"
+    sql = tmp_path / "clean.sql"
+    sql.write_text("SELECT 1 AS id", encoding="utf-8")
+    entry = {"name": "src", "type": "external", "uri": signed, "materialize": False}
+
+    run_clean(
+        "compose_cache",
+        2026,
+        str(root),
+        {"sql": str(sql)},
+        NoopLogger(),
+        base_dir=tmp_path,
+        support_cfg=[entry],
+        raw_enabled=False,
+    )
+    text = (root / "data" / "clean" / "compose_cache" / "2026" / "metadata.json").read_text()
+    metadata = json.loads(text)
+    support_input = metadata["inputs"][0]
+    assert support_input["origin"] == base
+    assert support_input["file"] == base
+    assert support_input["generation"] == "7"
+    assert support_input["sha256"] is None
+    assert "X-Goog-Signature" not in text
+    assert "segreta" not in text
+    assert_no_absolute_paths(metadata, root)
+
+
+@pytest.mark.policy
+def test_errore_download_non_espone_la_firma(monkeypatch, tmp_path: Path) -> None:
+    class _Response:
+        status_code = 403
+        content = b""
+
+    class _Result:
+        is_ok = False
+        response = _Response()
+
+    class _FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def get(self, url: str, *, stream: bool = False) -> _Result:
+            return _Result()
+
+    monkeypatch.setattr("toolkit.domain.support.probe_fingerprint", lambda *a, **k: None)
+    monkeypatch.setattr("toolkit.domain.support.HttpClient", _FakeClient)
+    url = (
+        "https://storage.googleapis.com/dataciviclab-clean/demo/file.parquet"
+        "?X-Goog-Signature=segretissima&X-Goog-Date=20261226T100000Z"
+    )
+    entry = {"name": "src", "type": "external", "uri": url, "materialize": True}
+
+    with pytest.raises(DownloadError) as info:
+        _materialize(entry, tmp_path / "out")
+
+    message = str(info.value)
+    assert "segretissima" not in message
+    assert "X-Goog" not in message
+    assert "file.parquet" in message

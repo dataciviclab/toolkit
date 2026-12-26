@@ -774,7 +774,10 @@ non l'URL effimero/firmato) e lo riusa finché la fonte non cambia:
 La chiave è l'URI canonico (`gs://bucket/key` per GCS, l'URL completo per le
 altre fonti), non il nome support né l'URL firmato: due compose dello stesso repo
 che leggono lo stesso artefatto condividono un file e due URL firmati diversi
-dello stesso oggetto riusano la stessa cache. La cache **non è un layer**: vive fuori
+dello stesso oggetto riusano la stessa cache. Per gli oggetti versionati la
+`generation` resta un campo separato (chiave cache, sidecar, metadata clean):
+generazioni diverse dello stesso oggetto non si sovrascrivono e l'oggetto con
+`#`/`?` nel nome non collide con la generazione. La cache **non è un layer**: vive fuori
 da `clean/` e `mart/`, non entra nel registry e non viene sincronizzata su GCS.
 Riusa la decisione del RAW (ADR-007) tramite `toolkit/raw/freshness.py`.
 

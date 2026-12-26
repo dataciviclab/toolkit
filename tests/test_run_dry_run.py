@@ -749,6 +749,7 @@ def test_probe_parallel_execution(monkeypatch) -> None:
     )
 
 
+@pytest.mark.policy
 def test_run_dry_run_json_stdout_is_only_json(tmp_path: Path, runner) -> None:
     """F2: run --dry-run --json deve produrre un solo documento JSON."""
     make_standard_sql(tmp_path)

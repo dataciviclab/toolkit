@@ -9,11 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Any
-
-import yaml
-
-from toolkit.core.discovery import resolve_config_path
+from typing import Any, NamedTuple
 
 
 class _DictNS(dict):
@@ -428,6 +424,10 @@ class CleanReadConfig:
 
     @staticmethod
     def from_dict(d: dict | None) -> CleanReadConfig | None:
+        if d is None:
+            return None
+        if not isinstance(d, dict):
+            raise ValueError("clean.read must be a mapping")
         if not d:
             return None
         return CleanReadConfig(**d)
@@ -448,6 +448,10 @@ class CleanValidateConfig:
 
     @staticmethod
     def from_dict(d: dict | None) -> CleanValidateConfig | None:
+        if d is None:
+            return None
+        if not isinstance(d, dict):
+            raise ValueError("clean.validate must be a mapping")
         if not d:
             return None
         ranges = {}
@@ -513,6 +517,10 @@ class CleanConfig:
 
     @staticmethod
     def from_dict(d: dict | None) -> CleanConfig:
+        if d is None:
+            return CleanConfig()
+        if not isinstance(d, dict):
+            raise ValueError("clean must be a mapping")
         if not d:
             return CleanConfig()
         validate = CleanValidateConfig.from_dict(d.get("validate"))
@@ -520,6 +528,8 @@ class CleanConfig:
         raw_by_year = d.get("read_by_year")
         if raw_by_year is not None and not isinstance(raw_by_year, dict):
             raise ValueError("clean.read_by_year must be a mapping year -> read options")
+        if raw_by_year and any(not isinstance(v, dict) for v in raw_by_year.values()):
+            raise ValueError("clean.read_by_year values must be mappings of read options")
         read_by_year = {str(k): dict(v) for k, v in raw_by_year.items()} if raw_by_year else None
         if read_by_year:
             from toolkit.core.csv_read import ALLOWED_READ_CSV_KEYS
@@ -598,10 +608,17 @@ class MartValidateConfig:
 
     @staticmethod
     def from_dict(d: dict | None) -> MartValidateConfig | None:
+        if d is None:
+            return None
+        if not isinstance(d, dict):
+            raise ValueError("mart.validate must be a mapping")
         if not d:
             return None
         rules = {}
-        for k, v in (d.get("table_rules") or {}).items():
+        rules_raw = d.get("table_rules") or {}
+        if not isinstance(rules_raw, dict):
+            raise ValueError("mart.validate.table_rules must be a mapping")
+        for k, v in rules_raw.items():
             if isinstance(v, dict):
                 rules[k] = MartTableRuleConfig.from_dict(v) or MartTableRuleConfig()
             else:
@@ -650,11 +667,22 @@ class MartConfig:
 
     @staticmethod
     def from_dict(d: dict | None) -> MartConfig:
+        if d is None:
+            return MartConfig()
+        if not isinstance(d, dict):
+            raise ValueError("mart must be a mapping")
         if not d:
             return MartConfig()
-        tables = [
-            MartTableConfig.from_dict(t) for t in (d.get("tables") or []) if isinstance(t, dict)
-        ]
+        tables_raw = d.get("tables")
+        if tables_raw is None:
+            tables_raw = []
+        if not isinstance(tables_raw, list):
+            raise ValueError("mart.tables must be a list")
+        tables: list[MartTableConfig] = []
+        for index, table in enumerate(tables_raw):
+            if not isinstance(table, dict):
+                raise ValueError(f"mart.tables[{index}] must be a mapping")
+            tables.append(MartTableConfig.from_dict(table))
         req = ensure_str_list(d.get("required_tables", []), "mart.required_tables")
         if not req and tables:
             req = [t.name for t in tables]
@@ -874,13 +902,22 @@ class RawConfig:
 
     @staticmethod
     def from_dict(d: dict | None) -> RawConfig:
+        if d is None:
+            return RawConfig()
+        if not isinstance(d, dict):
+            raise ValueError("raw must be a mapping")
         if not d:
             return RawConfig()
-        sources = [
-            RawSourceConfig.from_dict(s, f"raw.sources[{i}]")
-            for i, s in enumerate(d.get("sources") or [])
-            if isinstance(s, dict)
-        ]
+        sources_raw = d.get("sources")
+        if sources_raw is None:
+            sources_raw = []
+        if not isinstance(sources_raw, list):
+            raise ValueError("raw.sources must be a list")
+        sources: list[RawSourceConfig] = []
+        for i, source in enumerate(sources_raw):
+            if not isinstance(source, dict):
+                raise ValueError(f"raw.sources[{i}] must be a mapping")
+            sources.append(RawSourceConfig.from_dict(source, f"raw.sources[{i}]"))
         known = {"sources", "output_policy", "extractor", "enabled"}
         extra = {k: v for k, v in d.items() if k not in known}
         enabled = parse_bool(d.get("enabled", True), "raw.enabled")
@@ -1029,6 +1066,8 @@ def _normalize_paths(data: dict, base_dir: Path) -> None:
         if isinstance(section_data, dict):
             _normalize_section_paths(section_data, base_dir)
     support = data.get("support")
+    if support is None and isinstance(data.get("dataset"), dict):
+        support = data["dataset"].get("support")
     if isinstance(support, list):
         for item in support:
             if isinstance(item, dict):
@@ -1073,38 +1112,32 @@ def _normalize_section_paths(section: dict, base_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def load_config(
-    path: str | Path | None = None,
-    *,
-    repo_root: str | Path | None = None,
-    root_override: str | Path | None = None,
-) -> PipelineConfig:
-    """Load and normalize toolkit config from dataset.yml.
+class ConfigLoadResult(NamedTuple):
+    """Risultato del caricamento canonico: cfg + ConfigReport dallo stesso parse."""
 
-    Returns a PipelineConfig dataclass with all fields populated.
+    cfg: PipelineConfig | None
+    report: dict[str, Any]
+    data: dict[str, Any] | None
+    config_path: Path | None
+    dataset_name: str | None
+    root: Path | None
 
-    Args:
-        path: Path to dataset.yml. Può essere:
-            - Un path esplicito (``-c dataset.yml``)
-            - Uno slug risolto automaticamente
-            - ``None``: auto-detect da CWD o risalita directory
-        repo_root: Optional guardrail to enforce root stays within repo
-        root_override: Optional override for output root
-    """
-    resolved = resolve_config_path(path)
-    p = Path(resolved)
-    base_dir = p.parent.resolve()
 
-    try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise ValueError(f"Cannot read YAML: {e}") from e
+def _support_block(data: dict[str, Any], dataset_block: Any) -> Any:
+    if "support" in data and data.get("support") is not None:
+        return data.get("support")
+    if isinstance(dataset_block, dict) and "support" in dataset_block:
+        return dataset_block.get("support")
+    return []
 
-    if not isinstance(data, dict):
-        raise ValueError("dataset.yml must be a YAML mapping.")
 
-    # Root resolution — root_source labels match old test expectations
-    root_source: str
+def _resolve_root_config(
+    data: dict[str, Any],
+    base_dir: Path,
+    root_override: str | Path | None,
+    repo_root: str | Path | None,
+) -> tuple[Path, str]:
+    """Risolve root e root_source (stessa semantica storica di load_config)."""
     root_raw = data.get("root")
     if root_raw:
         root = Path(str(root_raw))
@@ -1128,7 +1161,6 @@ def load_config(
         root = Path(root_override).expanduser().resolve()
         root_source = "--root"
 
-    # Repo root guardrail
     if repo_root is not None:
         repo_root_path = Path(repo_root).expanduser().resolve()
         if not repo_root_path.is_dir():
@@ -1139,92 +1171,52 @@ def load_config(
             raise ValueError(
                 f"Resolved root {root} is not within repo_root {repo_root_path}"
             ) from None
+    return root, root_source
 
-    # Dataset block
-    dataset_block = data.get("dataset", {})
-    if not isinstance(dataset_block, dict):
-        raise ValueError("dataset must be a mapping.")
 
-    # Check only for missing keys (empty values like '' or [] are validated later)
-    if "name" not in dataset_block:
-        raise ValueError("Required field missing or invalid: dataset.name (string).")
-    name = dataset_block["name"]
-
-    if "years" not in dataset_block:
-        raise ValueError("dataset.years must be a non-empty list, e.g. [2022, 2023].")
-    years_raw = dataset_block["years"]
-    try:
-        years = [int(y) for y in years_raw]
-    except (TypeError, ValueError):
-        raise ValueError("dataset.years must contain integers.")
-
+def _build_pipeline_config(
+    data: dict[str, Any],
+    base_dir: Path,
+    root: Path,
+    root_source: str,
+) -> PipelineConfig:
+    """Costruisce PipelineConfig dai dati già validati (nessuna rilettura)."""
     # Path normalization: convert relative paths in raw/clean/mart/support to absolute
     _normalize_paths(data, base_dir)
 
-    # Support validation
-    support = data.get("support", [])
-    if isinstance(support, list):
-        support_names: list[str] = [
-            str(s["name"])
-            for s in support
-            if isinstance(s, dict) and isinstance(s.get("name"), str)
-        ]
-        duplicates = sorted({n for n in support_names if support_names.count(n) > 1})
-        if duplicates:
-            raise ValueError("support[].name values must be unique: " + ", ".join(duplicates))
+    dataset_block = data["dataset"]
+    support = _support_block(data, dataset_block)
+    if not isinstance(support, list):
+        support = []
 
-        # ADR-005: validazione del tipo e dei campi richiesti per tipo
-        from toolkit.core.support import SUPPORT_TYPES
-
-        # `support_cache` (default false) = materializza gli external in
-        # out/data/support/ e riusali finché la fonte non cambia. Un'entry può
-        # override con `materialize: true|false`.
-        support_cache_default = parse_bool(data.get("support_cache", False), "support_cache")
-
-        for i, s in enumerate(support):
-            if not isinstance(s, dict):
-                continue
-            stype = str(s.get("type") or "dataset")
-            if stype not in SUPPORT_TYPES:
-                raise ValueError(
-                    f"support[].type must be one of {SUPPORT_TYPES}, got {stype!r} "
-                    f"for support '{s.get('name')}'"
+    # `support_cache` (default false) = materializza gli external in
+    # out/data/support/ e riusali finché la fonte non cambia. Un'entry può
+    # override con `materialize: true|false`.
+    support_cache_default = parse_bool(data.get("support_cache", False), "support_cache")
+    for index, entry in enumerate(support):
+        if not isinstance(entry, dict):
+            continue
+        stype = str(entry.get("type") or "dataset")
+        if stype == "external":
+            if "materialize" in entry:
+                entry["materialize"] = parse_bool(
+                    entry["materialize"], f"support[{index}].materialize"
                 )
-            if stype == "dataset" and "config" not in s:
-                raise ValueError(f"support dataset '{s.get('name')}' requires 'config'")
-            if stype == "codelist" and not s.get("id"):
-                raise ValueError(f"support codelist '{s.get('name')}' requires 'id'")
-            if stype == "file" and not s.get("path"):
-                raise ValueError(f"support file '{s.get('name')}' requires 'path'")
-            if stype == "external":
-                if "materialize" in s:
-                    s["materialize"] = parse_bool(s["materialize"], f"support[{i}].materialize")
-                else:
-                    s["materialize"] = support_cache_default
-            elif "materialize" in s:
-                raise ValueError(
-                    f"support[{i}].materialize è solo per type: external "
-                    f"(support '{s.get('name')}')"
-                )
+            else:
+                entry["materialize"] = support_cache_default
 
     # Convert support entries to dict-like objects with attribute access
     support_objects = [_dict2ns(s) if isinstance(s, dict) else s for s in support]
 
     raw_cfg = RawConfig.from_dict(data.get("raw"))
     clean_cfg = CleanConfig.from_dict(data.get("clean"))
-    if not raw_cfg.enabled and not clean_cfg.sql:
-        raise ValueError(
-            "raw.enabled=false richiede clean.sql: il compose senza RAW "
-            "integra i `support` in un layer CLEAN, non salta direttamente al MART."
-        )
-
     return PipelineConfig(
         root=root,
         base_dir=base_dir,
         root_source=root_source,
-        dataset=name,
+        dataset=dataset_block["name"],
         source_id=dataset_block.get("source_id"),
-        years=years,
+        years=[int(y) for y in dataset_block["years"]],
         tags=ensure_str_list(dataset_block.get("tags", []), "dataset.tags"),
         category=dataset_block.get("category"),
         raw=raw_cfg,
@@ -1235,3 +1227,99 @@ def load_config(
         validation=data.get("validation", {"fail_on_error": True, "mode": "strict"}),
         output=data.get("output", {"artifacts": "standard"}),
     )
+
+
+def load_config_with_report(
+    path: str | Path | None = None,
+    *,
+    repo_root: str | Path | None = None,
+    root_override: str | Path | None = None,
+) -> ConfigLoadResult:
+    """Parsa una volta, valida (ConfigReport) e carica la stessa snapshot."""
+    from toolkit.core.dataset_loader import parse_and_validate_config
+
+    resolved, data, report = parse_and_validate_config(path)
+    if resolved is None or not isinstance(data, dict):
+        return ConfigLoadResult(
+            cfg=None,
+            report=report,
+            data=None,
+            config_path=resolved,
+            dataset_name=report.get("slug") or "?",
+            root=None,
+        )
+
+    base_dir = resolved.parent.resolve()
+    dataset_block = data.get("dataset")
+    dataset_name: str | None = None
+    if isinstance(dataset_block, dict):
+        raw_name = dataset_block.get("name")
+        if isinstance(raw_name, str) and raw_name:
+            dataset_name = raw_name
+    root, root_source = _resolve_root_config(data, base_dir, root_override, repo_root)
+    if not report["ok"]:
+        return ConfigLoadResult(
+            cfg=None,
+            report=report,
+            data=data,
+            config_path=resolved,
+            dataset_name=dataset_name,
+            root=root,
+        )
+
+    cfg = _build_pipeline_config(data, base_dir, root, root_source)
+    return ConfigLoadResult(
+        cfg=cfg,
+        report=report,
+        data=data,
+        config_path=resolved,
+        dataset_name=dataset_name or cfg.dataset,
+        root=root,
+    )
+
+
+def load_config(
+    path: str | Path | None = None,
+    *,
+    repo_root: str | Path | None = None,
+    root_override: str | Path | None = None,
+) -> PipelineConfig:
+    """Load and normalize toolkit config from dataset.yml.
+
+    Returns a PipelineConfig dataclass with all fields populated.
+
+    Args:
+        path: Path to dataset.yml. Può essere:
+            - Un path esplicito (``-c dataset.yml``)
+            - Uno slug risolto automaticamente
+            - ``None``: auto-detect da CWD o risalita directory
+        repo_root: Optional guardrail to enforce root stays within repo
+        root_override: Optional override for output root
+    """
+    result = load_config_with_report(
+        path,
+        repo_root=repo_root,
+        root_override=root_override,
+    )
+    if result.cfg is not None:
+        return result.cfg
+
+    errors = result.report.get("errors", [])
+    if any(
+        isinstance(issue, dict) and issue.get("code") == "parse.config_not_found"
+        for issue in errors
+    ):
+        message = next(
+            (
+                str(issue.get("message", issue))
+                for issue in errors
+                if isinstance(issue, dict) and issue.get("code") == "parse.config_not_found"
+            ),
+            "dataset.yml non trovato",
+        )
+        raise FileNotFoundError(message)
+    message = "; ".join(
+        str(issue.get("message", issue)) if isinstance(issue, dict) else str(issue)
+        for issue in errors
+    )
+    raise ValueError(message or "Config non valida")

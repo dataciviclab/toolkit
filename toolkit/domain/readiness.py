@@ -52,7 +52,9 @@ def _run_file_started_at(path: Path) -> datetime | None:
 # ---------------------------------------------------------------------------
 
 
-def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
+def run_state(
+    config_path: str, year: int | None = None, *, _cfg: Any | None = None
+) -> dict[str, Any]:
     """Stato della run directory: file presenti, latest run, anni visti.
 
     Returns:
@@ -61,7 +63,7 @@ def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
     Raises:
         FileNotFoundError: config o directory non trovata.
     """
-    cfg = load_config(config_path)
+    cfg = _cfg if _cfg is not None else load_config(config_path)
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
     paths = _payload_for_year(cfg, _target_year)
 
@@ -471,7 +473,9 @@ def _raw_output_state(
     return "full" if has_files else "none"
 
 
-def summary(config_path: str | None = None, year: int | None = None) -> dict[str, Any]:
+def summary(
+    config_path: str | None = None, year: int | None = None, *, _cfg: Any | None = None
+) -> dict[str, Any]:
     """Layer-level overview with existence checks.
 
     Restituisce una panoramica dei layer raw/clean/mart: path, esistenza,
@@ -483,7 +487,7 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     Raises:
         FileNotFoundError: config non trovata.
     """
-    cfg = load_config(config_path)
+    cfg = _cfg if _cfg is not None else load_config(config_path)
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
     paths = _payload_for_year(cfg, _target_year)
 
@@ -773,7 +777,9 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
 # ---------------------------------------------------------------------------
 
 
-def review_readiness(config_path: str | None = None, year: int | None = None) -> dict[str, Any]:
+def review_readiness(
+    config_path: str | None = None, year: int | None = None, *, _cfg: Any | None = None
+) -> dict[str, Any]:
     """Check minimale di readiness per review di intake/run candidate.
 
     Verifica:
@@ -788,7 +794,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     Raises:
         FileNotFoundError: config non trovata.
     """
-    cfg = load_config(config_path)
+    cfg = _cfg if _cfg is not None else load_config(config_path)
 
     years = list(cfg.years or [])
     target_year = year if year is not None else (max(years) if years else None)
@@ -819,7 +825,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     )
 
     # --- Raw layer ---
-    s = summary(str(config_path), target_year)
+    s = summary(str(config_path), target_year, _cfg=cfg)
     raw = s.get("layers", {}).get("raw", {})
     if not mart_only and not raw_disabled:
         raw_state = raw.get("state")
@@ -909,7 +915,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     )
 
     # --- Run record coherence ---
-    rs = run_state(str(config_path), target_year)
+    rs = run_state(str(config_path), target_year, _cfg=cfg)
     run_record = rs.get("latest_run_record")
     coherence_hints = _check_run_record_coherence(run_record, s.get("layers", {}))
     run_coherent = len(coherence_hints) == 0

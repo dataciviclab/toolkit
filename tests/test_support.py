@@ -67,6 +67,7 @@ def _make_support_dataset(
         f"  name: {name}\n"
         f"  years: [{years_str}]\n"
         f"{clean_yml}"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         f"mart:\n"
         f"  tables:\n"
         f"{tables_yml}\n"
@@ -1078,6 +1079,11 @@ class TestSupportMultiYearMart:
 dataset:
   name: support_ds
   years: [2022, 2023]
+raw:
+  sources:
+    - type: local_file
+      args:
+        path: unused.csv
 clean:
   sql: sql/clean.sql
 mart:

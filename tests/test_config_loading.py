@@ -16,7 +16,14 @@ from toolkit.core.config import RawSourceConfig, load_config
 YAML_BASE = {
     "root": None,
     "dataset": {"name": "demo", "years": [2022]},
-    "raw": {},
+    "raw": {
+        "sources": [
+            {
+                "type": "local_file",
+                "args": {"path": "unused.csv"},
+            }
+        ]
+    },
     "clean": {},
     "mart": {},
 }
@@ -64,7 +71,7 @@ def _yml_str(path: Path, body: str) -> Path:
 @pytest.mark.contract
 def test_load_config_ok(tmp_path: Path):
     yml = tmp_path / "dataset.yml"
-    _yml(yml, years=[2022, "2023"])
+    _yml(yml, years=[2022, 2023])
 
     cfg = load_config(yml)
     assert cfg.dataset == "demo"
@@ -179,7 +186,7 @@ def test_load_config_missing_dataset_name(tmp_path: Path):
     yml = tmp_path / "dataset.yml"
     _yml_str(
         yml,
-        "dataset:\n  years: [2022]\nraw: {}\nclean: {}\nmart: {}",
+        "dataset:\n  years: [2022]\nraw: {sources: [{type: local_file, args: {path: unused.csv}}]}\nclean: {}\nmart: {}",
     )
 
     with pytest.raises(ValueError) as e:
@@ -197,7 +204,7 @@ def test_load_config_rejects_duplicate_support_names(tmp_path: Path):
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}\n"
         "support:\n"
@@ -281,7 +288,7 @@ def test_load_config_resolves_support_config_paths_from_dataset_dir(tmp_path: Pa
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}\n"
         "support:\n"
@@ -312,7 +319,7 @@ def test_load_config_does_not_normalize_external_repo_path(tmp_path: Path):
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}\n"
         "support:\n"
@@ -501,7 +508,7 @@ def test_load_config_resolves_repo_out_for_dataset_incubator_layouts(
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}",
     )
@@ -525,7 +532,7 @@ def test_load_config_accepts_absolute_root_within_repo_when_repo_root_is_provide
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}",
     )
@@ -549,7 +556,7 @@ def test_load_config_rejects_root_outside_repo_when_repo_root_is_provided(tmp_pa
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}",
     )
@@ -574,7 +581,7 @@ def test_load_config_allows_root_outside_repo_without_repo_root_guard(tmp_path: 
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}",
     )
@@ -635,7 +642,7 @@ def test_mart_required_tables_auto_filled_from_tables(tmp_path: Path):
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart:\n"
         "  tables:\n"
@@ -662,7 +669,7 @@ def test_mart_required_tables_explicit_empty_auto_fills(tmp_path: Path):
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart:\n"
         "  tables:\n"
@@ -686,7 +693,7 @@ def test_mart_required_tables_explicit_subset(tmp_path: Path):
         "dataset:\n"
         "  name: demo\n"
         "  years: [2022]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart:\n"
         "  tables:\n"
@@ -721,7 +728,7 @@ def test_dataset_tags_parsed(tmp_path: Path):
         "  name: demo\n"
         "  years: [2024]\n"
         "  tags: [sanità, farmaceutica, spesa-pubblica]\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}",
     )
@@ -744,7 +751,7 @@ def test_dataset_category_parsed(tmp_path: Path):
     yml = tmp_path / "dataset.yml"
     _yml_str(
         yml,
-        "dataset:\n  name: demo\n  years: [2024]\n  category: sanità\nraw: {}\nclean: {}\nmart: {}",
+        "dataset:\n  name: demo\n  years: [2024]\n  category: sanità\nraw: {sources: [{type: local_file, args: {path: unused.csv}}]}\nclean: {}\nmart: {}",
     )
     cfg = load_config(yml)
     assert cfg.category == "sanità"
@@ -762,7 +769,7 @@ def test_dataset_tags_and_category_with_source_id(tmp_path: Path):
         "  source_id: test_source\n"
         "  tags: [tag1, tag2]\n"
         "  category: test-category\n"
-        "raw: {}\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean: {}\n"
         "mart: {}",
     )

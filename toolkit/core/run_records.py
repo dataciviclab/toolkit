@@ -106,9 +106,13 @@ def list_runs(
 
     all_records: list[dict[str, Any]] = []
     # dataset-level run_dir (data/_runs/{dataset}): need rglob to find JSON in
-    # year subdirectories
+    # year subdirectories; la dir _pipeline/ contiene PipelineRun separati e
+    # non deve comparire tra i run annuali legacy.
     pattern = "**/*.json" if _is_dataset_level_run_dir(run_dir) else "*.json"
-    for path in sorted(run_dir.glob(pattern)):
+    paths = sorted(run_dir.glob(pattern))
+    if run_dir.name != "_pipeline":
+        paths = [path for path in paths if "_pipeline" not in path.relative_to(run_dir).parts]
+    for path in paths:
         try:
             record = _load_run_record(path)
         except Exception:

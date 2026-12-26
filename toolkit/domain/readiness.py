@@ -12,6 +12,7 @@ from typing import Any
 from toolkit.core.io import read_json_or_none
 from toolkit.core.metadata import operational_config_hash, sha256_file
 from toolkit.core.paths import METADATA, layer_dataset_dir
+from toolkit.core.publication import PublicationIntegrityError, verify_publication
 from toolkit.core.run_records import get_run_dir, list_runs
 
 from toolkit.domain.inspect_utils import (
@@ -65,7 +66,7 @@ def run_state(
     """
     cfg = _cfg if _cfg is not None else load_config(config_path)
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
-    paths = _payload_for_year(cfg, _target_year)
+    paths = _payload_for_year(cfg, _target_year, include_publication=False)
 
     run_dir = Path(paths["paths"]["run_dir"])
     run_files = sorted(run_dir.glob("*.json")) if run_dir.exists() else []
@@ -195,6 +196,7 @@ def _effective_layer_state(
     current_operational_hash: str | None,
     upstream_problem: str | None = None,
     config_problem: str | None = None,
+    publication: dict[str, Any] | None = None,
 ) -> tuple[str, str | None]:
     """Stato effettivo = esito esecuzione ∩ output presenti su disco.
 
@@ -216,6 +218,11 @@ def _effective_layer_state(
         return "missing", "output atteso assente"
     if output_state == "partial":
         return "partial", "output atteso parziale"
+
+    if publication and publication.get("status") == "incoherent":
+        errors = publication.get("errors") or []
+        reason = str(errors[0]) if errors else "pubblicazione incoerente (hash/bytes)"
+        return "incoherent", reason
 
     if config_problem:
         return "stale", config_problem
@@ -473,6 +480,69 @@ def _raw_output_state(
     return "full" if has_files else "none"
 
 
+def _not_applicable_publication() -> dict[str, Any]:
+    return {
+        "status": "not_applicable",
+        "errors": [],
+        "warnings": [],
+        "checked": 0,
+        "outputs": [],
+    }
+
+
+def _publication_check(layer_dir: Path, *, applicable: bool = True) -> dict[str, Any]:
+    if not applicable:
+        return _not_applicable_publication()
+    return verify_publication(layer_dir).to_dict()
+
+
+def _publication_from_payload(
+    paths: dict[str, Any],
+    *,
+    applicable: bool,
+    layer_dir: Path,
+) -> dict[str, Any]:
+    if not applicable:
+        return _not_applicable_publication()
+    publication = paths.get("publication")
+    if isinstance(publication, dict):
+        return publication
+    return _publication_check(layer_dir)
+
+
+def _combine_publication_checks(
+    checks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not checks:
+        return _not_applicable_publication()
+    errors: list[str] = []
+    warnings: list[str] = []
+    checked = 0
+    statuses: list[str] = []
+    for check in checks:
+        statuses.append(str(check.get("status") or ""))
+        errors.extend(str(item) for item in check.get("errors") or [])
+        warnings.extend(str(item) for item in check.get("warnings") or [])
+        checked += int(check.get("checked") or 0)
+    if "incoherent" in statuses:
+        status = "incoherent"
+    elif "valid" in statuses:
+        status = "valid"
+    elif "legacy" in statuses:
+        status = "legacy"
+    elif "missing_metadata" in statuses:
+        status = "missing_metadata"
+    else:
+        return _not_applicable_publication()
+    return {
+        "status": status,
+        "errors": errors,
+        "warnings": warnings,
+        "checked": checked,
+        "outputs": [],
+    }
+
+
 def summary(
     config_path: str | None = None, year: int | None = None, *, _cfg: Any | None = None
 ) -> dict[str, Any]:
@@ -574,6 +644,16 @@ def summary(
     else:
         mart_metadata = per_year_mart_metadata or flat_mart_metadata
 
+    raw_publication = _publication_from_payload(
+        raw_paths, applicable=raw_applicable, layer_dir=raw_dir
+    )
+    clean_publication = _publication_from_payload(
+        clean_paths, applicable=clean_applicable, layer_dir=clean_dir
+    )
+    mart_publication = _publication_from_payload(
+        mart_paths, applicable=mart_applicable, layer_dir=mart_dir
+    )
+
     warnings: list[str] = []
     if raw_applicable and primary_output_file and not _exists(primary_output_path):
         warnings.append("raw_output_missing")
@@ -581,6 +661,12 @@ def summary(
         warnings.append("clean_output_missing")
     if mart_applicable and missing_mart_outputs:
         warnings.append("mart_outputs_missing")
+    if raw_publication.get("status") == "incoherent":
+        warnings.append("raw_publication_incoherent")
+    if clean_publication.get("status") == "incoherent":
+        warnings.append("clean_publication_incoherent")
+    if mart_publication.get("status") == "incoherent":
+        warnings.append("mart_publication_incoherent")
     if latest_run_path and not _exists(latest_run_path):
         warnings.append("latest_run_record_missing")
 
@@ -618,6 +704,7 @@ def summary(
     raw_freshness = {
         "config": _config_freshness(raw_metadata, raw_operational_hash, applicable=raw_applicable),
         "upstream": {"status": "not_applicable", "reason": None, "checked": 0, "unchecked": 0},
+        "publication": raw_publication,
     }
     raw_state, raw_state_reason = _effective_layer_state(
         applicable=raw_applicable,
@@ -625,6 +712,7 @@ def summary(
         execution=layer_run_statuses.get("raw"),
         metadata=raw_metadata,
         current_operational_hash=raw_operational_hash,
+        publication=raw_publication,
     )
 
     clean_upstream_problem: str | None = None
@@ -656,6 +744,7 @@ def summary(
             clean_metadata, clean_operational_hash, applicable=clean_applicable
         ),
         "upstream": clean_upstream_check,
+        "publication": clean_publication,
     }
     clean_state, clean_state_reason = _effective_layer_state(
         applicable=clean_applicable,
@@ -664,6 +753,7 @@ def summary(
         metadata=clean_metadata,
         current_operational_hash=clean_operational_hash,
         upstream_problem=clean_upstream_problem,
+        publication=clean_publication,
     )
 
     mart_upstream_problem: str | None = None
@@ -691,6 +781,7 @@ def summary(
     mart_freshness = {
         "config": mart_config_freshness,
         "upstream": mart_upstream_check,
+        "publication": mart_publication,
     }
     mart_state, mart_state_reason = _effective_layer_state(
         applicable=mart_applicable,
@@ -700,6 +791,7 @@ def summary(
         current_operational_hash=None,
         upstream_problem=mart_upstream_problem,
         config_problem=mart_config_problem,
+        publication=mart_publication,
     )
 
     return {
@@ -715,6 +807,7 @@ def summary(
                 "dir": str(raw_dir),
                 "dir_exists": raw_dir.exists(),
                 "metadata_exists": _exists(raw_paths.get("metadata")),
+                "publication": raw_publication,
                 "primary_output_file": primary_output_file,
                 "primary_output_exists": _exists(primary_output_path),
                 "suggested_read_exists": raw_hints.get("suggested_read_exists"),
@@ -739,6 +832,7 @@ def summary(
                 "output": clean_paths.get("output"),
                 "output_exists": _exists(clean_paths.get("output")),
                 "metadata_exists": _exists(clean_paths.get("metadata")),
+                "publication": clean_publication,
                 "run_status": layer_run_statuses.get("clean"),
                 "validation": layer_validations.get("clean"),
             },
@@ -755,6 +849,7 @@ def summary(
                 "missing_outputs": missing_mart_outputs,
                 "metadata_exists": _exists(mart_paths.get("metadata"))
                 or _exists(str(layer_dataset_dir(cfg.root, "mart", cfg.dataset) / METADATA)),
+                "publication": mart_publication,
                 "run_status": layer_run_statuses.get("mart"),
                 "validation": layer_validations.get("mart"),
             },
@@ -832,7 +927,7 @@ def review_readiness(
         raw_ok = raw_state == "present"
         if raw_ok:
             raw_detail = f"primary_output={raw.get('primary_output_file', 'unknown')}"
-        elif raw_state in {"failed", "missing", "partial", "stale"}:
+        elif raw_state in {"failed", "missing", "partial", "stale", "incoherent"}:
             raw_detail = f"{raw_state}: {raw.get('state_reason') or 'raw output non valido'}"
         else:
             raw_detail = "raw output mancante"
@@ -852,8 +947,15 @@ def review_readiness(
     if clean_rows is None:
         clean_path_str = clean.get("output")
         clean_path = Path(clean_path_str) if clean_path_str else None
-        if clean_path and clean_path.exists():
-            clean_rows = parquet_row_count(clean_path)
+        if (
+            clean_path
+            and clean_path.exists()
+            and (clean.get("publication") or {}).get("status") != "incoherent"
+        ):
+            try:
+                clean_rows = parquet_row_count(clean_path)
+            except PublicationIntegrityError:
+                clean_rows = None
     if not mart_only:
         clean_state = clean.get("state")
         clean_ok = (
@@ -861,7 +963,7 @@ def review_readiness(
         )
         if clean_ok:
             clean_detail = f"{clean_rows} rows"
-        elif clean_state in {"failed", "missing", "partial", "stale"}:
+        elif clean_state in {"failed", "missing", "partial", "stale", "incoherent"}:
             clean_detail = (
                 f"{clean_state}: {clean.get('state_reason') or 'clean output non valido'}"
             )
@@ -885,7 +987,10 @@ def review_readiness(
         rows = _val_field(mart_val, "row_count") if o_path.exists() else None
         # Fallback: leggi dal parquet se validation non disponibile
         if rows is None and o_path.exists():
-            rows = parquet_row_count(o_path)
+            try:
+                rows = parquet_row_count(o_path)
+            except PublicationIntegrityError:
+                rows = None
         mart_checks.append(
             {
                 "name": o_path.name,
@@ -902,7 +1007,7 @@ def review_readiness(
     )
     if mart_ok:
         mart_detail: Any = mart_checks
-    elif mart_state in {"failed", "missing", "partial", "stale", "not_applicable"}:
+    elif mart_state in {"failed", "missing", "partial", "stale", "incoherent", "not_applicable"}:
         mart_detail = f"{mart_state}: {mart.get('state_reason') or 'mart output non valido'}"
     else:
         mart_detail = mart_checks
@@ -1105,11 +1210,13 @@ def review_readiness(
                 "profile": raw_profile_hints,
                 "profile_warnings": raw_profile_warnings,
                 "primary_output": raw.get("primary_output_file"),
+                "publication": raw.get("publication"),
             },
             "clean": {
                 "validation": clean_val,
                 "validation_msgs": clean_msgs,
                 "output": clean.get("output"),
+                "publication": clean.get("publication"),
                 "row_count": clean_rows,
                 "columns": _val_field(clean_val, "columns") or clean.get("columns"),
                 "rules": _val_field(clean_val, "rules") or clean.get("rules"),
@@ -1126,6 +1233,7 @@ def review_readiness(
                 "validation": mart_val,
                 "validation_msgs": mart_msgs,
                 "tables": mart_checks,
+                "publication": mart.get("publication"),
             },
         },
     }

@@ -16,6 +16,7 @@ from typing import Any
 
 from lab_connectors.duckdb import safe_connect
 from toolkit.core.io import write_json_atomic
+from toolkit.core.publication import assert_published_file
 from toolkit.core.sql_utils import q_ident, sql_path
 
 
@@ -95,6 +96,7 @@ def build_column_values_profile(
 
     if not dims:
         return result
+    assert_published_file(parquet)
 
     summary_sql = _build_summary_sql(parquet, dims)
     with safe_connect() as con:

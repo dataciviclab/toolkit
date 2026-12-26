@@ -16,10 +16,17 @@ from toolkit.core.input_file import RawInputFile, enrich_input_files
 from toolkit.core.metadata import (
     config_hash_for_year,
     file_record,
-    merge_layer_manifest,
     operational_config_hash,
     read_layer_metadata,
     write_metadata,
+)
+from toolkit.core.publication import (
+    PUBLICATION_SCHEMA_VERSION,
+    StagedLayer,
+    discard_staging,
+    prepare_staging,
+    publish_staged,
+    staged_from_dir,
 )
 from toolkit.core.paths import (
     layer_year_dir,
@@ -377,7 +384,7 @@ def _clean_metadata_payload(
     return metadata_payload
 
 
-def run_clean(
+def _run_clean_impl(
     dataset: str,
     year: int,
     root: str | None,
@@ -394,6 +401,8 @@ def run_clean(
     raw_enabled: bool = True,
     memory_limit: str | None = None,
     run_id: str | None = None,
+    work_dir: Path | None = None,
+    logical_dir: Path | None = None,
 ):
     clean_cfg = ensure_dict(clean_cfg)
     operational_hash = operational_config_hash(
@@ -412,7 +421,8 @@ def run_clean(
     output_cfg = ensure_dict(output_cfg)
     root_dir = resolve_root(root)
     raw_dir = layer_year_dir(root, "raw", dataset, year)
-    out_dir = layer_year_dir(root, "clean", dataset, year)
+    out_dir = work_dir or layer_year_dir(root, "clean", dataset, year)
+    logical_out_dir = logical_dir or layer_year_dir(root, "clean", dataset, year)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     support_inputs: list[dict[str, Any]] | None = None
@@ -453,7 +463,7 @@ def run_clean(
         support_cfg=support_cfg,
         smoke=smoke,
     )
-    rendered_sql_path = _write_rendered_sql(
+    _write_rendered_sql(
         out_dir,
         sql,
         output_cfg=output_cfg,
@@ -502,7 +512,7 @@ def run_clean(
         root_dir=root_dir,
         clean_cfg=clean_cfg,
         sql_path_obj=sql_path_obj,
-        rendered_sql_path=rendered_sql_path,
+        rendered_sql_path=logical_out_dir / "_run" / "clean_rendered.sql",
         template_ctx=template_ctx,
         read_mode=read_mode,
         read_params_source=read_params_source,
@@ -516,20 +526,13 @@ def run_clean(
         operational_hash=operational_hash,
     )
     metadata_payload["output_profile"] = output_profile
-    metadata_path = write_metadata(
-        out_dir,
-        metadata_payload,
-    )
-    merge_layer_manifest(
-        out_dir,
-        metadata_path=metadata_path.name,
-        outputs=outputs,
-    )
+    metadata_payload["publication_schema_version"] = PUBLICATION_SCHEMA_VERSION
+    write_metadata(out_dir, metadata_payload)
     output_rows = int(output_profile.get("row_count") or 0)
     col_count = len(output_profile.get("columns") or [])
     logger.info(
         "CLEAN -> %s (%d rows, %d cols)",
-        short_path(output_path, root),
+        short_path(logical_out_dir / output_path.name, root),
         output_rows,
         col_count or 0,
     )
@@ -538,3 +541,60 @@ def run_clean(
         "output_bytes": output_bytes,
         "col_count": col_count or None,
     }
+
+
+def run_clean(
+    dataset: str,
+    year: int,
+    root: str | None,
+    clean_cfg: dict,
+    logger,
+    *,
+    base_dir: Path | None = None,
+    output_cfg: dict[str, Any] | None = None,
+    sample_rows: int | None = None,
+    source_id: str | None = None,
+    support_cfg: list[dict[str, Any]] | None = None,
+    smoke: bool = False,
+    raw_sources: list[dict[str, Any]] | None = None,
+    raw_enabled: bool = True,
+    memory_limit: str | None = None,
+    run_id: str | None = None,
+    stage_dir: Path | None = None,
+    publish: bool = True,
+):
+    # `run_clean` diretto (API/test) scrive in staging e pubblica in modo
+    # atomico; il runtime passa una staging esplicita con `publish=False` per
+    # validare prima del commit.
+    own_staging = stage_dir is None
+    if stage_dir is None:
+        staged: StagedLayer = prepare_staging(root, "clean", dataset, year, stage_id=run_id)
+    else:
+        staged = staged_from_dir(root, "clean", dataset, year, Path(stage_dir))
+    try:
+        result = _run_clean_impl(
+            dataset,
+            year,
+            root,
+            clean_cfg,
+            logger,
+            base_dir=base_dir,
+            output_cfg=output_cfg,
+            sample_rows=sample_rows,
+            source_id=source_id,
+            support_cfg=support_cfg,
+            smoke=smoke,
+            raw_sources=raw_sources,
+            raw_enabled=raw_enabled,
+            memory_limit=memory_limit,
+            run_id=run_id,
+            work_dir=staged.stage_dir,
+            logical_dir=staged.final_dir,
+        )
+    except BaseException:
+        if own_staging:
+            discard_staging(staged)
+        raise
+    if own_staging and publish:
+        publish_staged(staged, logger=logger)
+    return result

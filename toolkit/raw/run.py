@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -9,11 +10,18 @@ from toolkit.core.config import ensure_dict, parse_bool
 from toolkit.core.exceptions import DownloadError, EmptyResultError
 from toolkit.core.metadata import (
     config_hash_for_year,
-    merge_layer_manifest,
     operational_config_hash,
     read_layer_metadata,
     sha256_bytes,
     write_metadata,
+)
+from toolkit.core.publication import (
+    PUBLICATION_SCHEMA_VERSION,
+    StagedLayer,
+    discard_staging,
+    prepare_staging,
+    publish_staged,
+    staged_from_dir,
 )
 from toolkit.core.paths import RAW_PROFILE, layer_year_dir, to_root_relative
 from toolkit.core.logging import short_path
@@ -194,7 +202,7 @@ def _generate_profile(
     return profile_hints, profile_meta
 
 
-def run_raw(
+def _run_raw_impl(
     dataset: str,
     year: int,
     root: str | None,
@@ -207,6 +215,8 @@ def run_raw(
     clean_cfg: dict | None = None,
     sample_bytes: int | None = None,
     source_id: str | None = None,
+    work_dir: Path | None = None,
+    logical_dir: Path | None = None,
 ):
     """
     Supporta:
@@ -227,7 +237,8 @@ def run_raw(
 
     register_builtin_plugins()
 
-    out_dir = layer_year_dir(root, "raw", dataset, year)
+    final_dir = logical_dir or layer_year_dir(root, "raw", dataset, year)
+    out_dir = work_dir or final_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = run_id or _generate_run_id()
     config_hash = config_hash_for_year(base_dir, year)
@@ -237,7 +248,7 @@ def run_raw(
     # (lo stesso file che riscriviamo a fine run), quindi la lettura va qui.
     # Una config diversa (per anno) invalida lo stato: un cambio di args,
     # filename o extractor deve produrre un fetch nuovo.
-    previous_metadata = read_layer_metadata(out_dir)
+    previous_metadata = read_layer_metadata(final_dir)
     previous_fingerprints = previous_metadata.get("fingerprints")
     if not isinstance(previous_fingerprints, dict):
         previous_fingerprints = {}
@@ -298,7 +309,7 @@ def run_raw(
             baseline_name = _baseline_filename(
                 stype, name, _format_args(args, year), f"raw.sources[{i}]"
             )
-            baseline_path = out_dir / baseline_name
+            baseline_path = final_dir / baseline_name
             since_clause = build_since_clause(baseline_path, incremental)
 
         formatted_args = _format_args(args, year, extra={"since": since_clause})
@@ -322,7 +333,7 @@ def run_raw(
         previous_state = source_state(previous_fingerprints, name) if fingerprint_ok else None
         if previous_state is not None and previous_state.get("source_hash") != fingerprint_hash:
             previous_state = None
-        previous_files = reusable_files(previous_state, out_dir) if previous_state else None
+        previous_files = reusable_files(previous_state, final_dir) if previous_state else None
         probe = (
             probe_fingerprint(stype, client, formatted_args)
             if fingerprint_ok and source.get("freshness")
@@ -403,6 +414,11 @@ def run_raw(
             origin = str(state.get("origin") or formatted_args.get("url") or "")
             for entry in previous_files:
                 rel_file = str(entry["file"])
+                src = final_dir / rel_file
+                dst = out_dir / rel_file
+                if src.is_file():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
                 reused_file_paths.add(rel_file)
                 source_written.append(rel_file)
                 files_written.append(
@@ -488,9 +504,12 @@ def run_raw(
         # scrittura file
         source_file_records: list[dict] = []
         for fname, content in extracted.items():
-            fpath = _resolve_output_path(out_dir, fname, output_policy)
+            final_target = _resolve_output_path(final_dir, fname, output_policy)
+            rel_path = Path(to_root_relative(final_target, final_dir))
+            fpath = out_dir / rel_path
+            fpath.parent.mkdir(parents=True, exist_ok=True)
             fpath.write_bytes(content)
-            rel_file = to_root_relative(fpath, out_dir)
+            rel_file = rel_path.as_posix()
             source_written.append(rel_file)
 
             record = {
@@ -508,7 +527,7 @@ def run_raw(
                 }
             )
 
-            logger.info("RAW -> %s", short_path(fpath, root))
+            logger.info("RAW -> %s", short_path(final_dir / rel_path, root))
 
         fingerprints[name] = build_state(
             status="fetched",
@@ -547,14 +566,18 @@ def run_raw(
             previous_profile=previous_profile,
             previous_toolkit_version=previous_metadata.get("toolkit_version"),
             config_hash=config_hash,
-            profile_path=out_dir / "_profile" / RAW_PROFILE,
+            profile_path=final_dir / "_profile" / RAW_PROFILE,
         ):
             assert isinstance(previous_profile, dict)
+            previous_profile_path = final_dir / "_profile" / RAW_PROFILE
+            staged_profile_path = out_dir / "_profile" / RAW_PROFILE
+            staged_profile_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(previous_profile_path, staged_profile_path)
             profile_hints = previous_metadata.get("profile_hints")
             profile_meta = {**previous_profile, "reused": True}
             logger.info(
                 "RAW profile riusato: contenuto e config invariati (%s)",
-                short_path(primary_output_path, root),
+                short_path(final_dir / primary_output_file, root),
             )
         else:
             profile_hints, profile_meta = _generate_profile(
@@ -579,6 +602,12 @@ def run_raw(
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "config_hash": config_hash,
         "operational_config_hash": operational_hash,
+        "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
+        "primary_output_file": primary_output_file,
+        "sources": [
+            {"name": entry["name"], "output_file": entry["output_file"]}
+            for entry in manifest_sources
+        ],
         "inputs": inputs,
         "outputs": [
             {"file": f["file"], "sha256": f["sha256"], "bytes": f["bytes"]} for f in files_written
@@ -595,19 +624,6 @@ def run_raw(
     if source_provenance:
         metadata_payload["source_provenance"] = source_provenance
     write_metadata(out_dir, metadata_payload)
-
-    # Track output files in metadata (validation is done by run_raw_validation)
-    merge_layer_manifest(
-        out_dir,
-        outputs=[
-            {"file": f["file"], "sha256": f["sha256"], "bytes": f["bytes"]} for f in files_written
-        ],
-        primary_output_file=primary_output_file,
-        sources=[
-            {"name": entry["name"], "output_file": entry["output_file"]}
-            for entry in manifest_sources
-        ],
-    )
 
     output_bytes = sum(f.get("bytes", 0) for f in files_written) if files_written else None
     source_urls = list(
@@ -637,3 +653,49 @@ def run_raw(
         "skipped_sources": skipped_sources,
         "reused_sources": reused_sources,
     }
+
+
+def run_raw(
+    dataset: str,
+    year: int,
+    root: str | None,
+    raw_cfg: dict,
+    logger,
+    *,
+    base_dir: Path | None = None,
+    run_id: str | None = None,
+    output_cfg: dict | None = None,
+    clean_cfg: dict | None = None,
+    sample_bytes: int | None = None,
+    source_id: str | None = None,
+    stage_dir: Path | None = None,
+    publish: bool = True,
+):
+    own_staging = stage_dir is None
+    if stage_dir is None:
+        staged: StagedLayer = prepare_staging(root, "raw", dataset, year, stage_id=run_id)
+    else:
+        staged = staged_from_dir(root, "raw", dataset, year, Path(stage_dir))
+    try:
+        result = _run_raw_impl(
+            dataset,
+            year,
+            root,
+            raw_cfg,
+            logger,
+            base_dir=base_dir,
+            run_id=run_id,
+            output_cfg=output_cfg,
+            clean_cfg=clean_cfg,
+            sample_bytes=sample_bytes,
+            source_id=source_id,
+            work_dir=staged.stage_dir,
+            logical_dir=staged.final_dir,
+        )
+    except BaseException:
+        if own_staging:
+            discard_staging(staged)
+        raise
+    if own_staging and publish:
+        publish_staged(staged, logger=logger)
+    return result

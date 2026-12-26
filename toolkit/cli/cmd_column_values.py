@@ -79,7 +79,7 @@ def column_values(
     if year is None:
         year = max(cfg.years) if cfg.years else 0
 
-    payload = payload_for_year(cfg, year)
+    payload = payload_for_year(cfg, year, include_publication=False)
     clean_output = (payload.get("paths") or {}).get("clean", {}).get("output")
     if not clean_output:
         raise typer.BadParameter(f"Nessun output clean configurato per {cfg.dataset}/{year}")

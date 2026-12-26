@@ -145,7 +145,7 @@ def _profile_clean_layer(
     if getattr(cfg, "is_mart_only", False):
         raise ValueError("layer clean non applicabile alla configurazione (assente clean.sql)")
     started = time.perf_counter()
-    payload = payload_for_year(cfg, year)
+    payload = payload_for_year(cfg, year, include_publication=False)
     clean_output = (payload.get("paths") or {}).get("clean", {}).get("output")
     if not clean_output:
         raise FileNotFoundError(f"Nessun output CLEAN configurato per {cfg.dataset}/{year}")

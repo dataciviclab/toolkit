@@ -14,6 +14,7 @@ from toolkit.core.column_rules import (
 from toolkit.core.io import read_json_or_none
 from toolkit.core.config import MartTableRuleConfig, MartValidationSpec
 from toolkit.core.paths import METADATA, layer_dataset_dir, layer_year_dir, to_root_relative
+from toolkit.core.publication import verify_publication
 from toolkit.core.sql_utils import sql_path
 from toolkit.core.validation import (
     ValidationResult,
@@ -30,6 +31,7 @@ def validate_mart(
     root: str | Path | None = None,
     table_rules: dict[str, MartTableRuleConfig | dict[str, Any]] | None = None,
     declared_tables: list[str] | None = None,
+    reported_dir: str | Path | None = None,
 ) -> ValidationResult:
     """
     Validate MART folder with optional per-table rules.
@@ -62,7 +64,10 @@ def validate_mart(
     warnings: list[str] = []
 
     d = Path(mart_dir)
-    dir_value = to_root_relative(d, Path(root)) if root is not None else str(d)
+    displayed_dir = Path(reported_dir) if reported_dir is not None else d
+    dir_value = (
+        to_root_relative(displayed_dir, Path(root)) if root is not None else str(displayed_dir)
+    )
     if not d.exists():
         return ValidationResult(
             ok=False, errors=[f"Missing MART dir: {d}"], warnings=[], summary={"dir": dir_value}
@@ -228,8 +233,12 @@ def run_mart_validation(
     *,
     sample_mode: bool = False,
     validate_flat_multi_year: bool = False,
+    layer_dir: Path | None = None,
+    logical_dir: Path | None = None,
 ) -> dict[str, Any]:
-    mart_dir = layer_year_dir(cfg.root, "mart", cfg.dataset, year)
+    final_mart_dir = layer_year_dir(cfg.root, "mart", cfg.dataset, year)
+    mart_dir = Path(layer_dir) if layer_dir is not None else final_mart_dir
+    reported_mart_dir = Path(logical_dir) if logical_dir is not None else final_mart_dir
 
     validate_rules = cfg.mart.validate.to_dict() if cfg.mart.validate else {}
     # Le tabelle multi-year (mart.tables[].years) vengono eseguite da
@@ -272,6 +281,7 @@ def run_mart_validation(
             root=cfg.root,
             table_rules=per_year_rules,
             declared_tables=per_year_declared,
+            reported_dir=reported_mart_dir,
         )
     else:
         # Config con sole tabelle multi-year (o nessuna tabella annuale):
@@ -282,9 +292,9 @@ def run_mart_validation(
             warnings=[],
             summary={
                 "dir": (
-                    to_root_relative(mart_dir, Path(cfg.root))
+                    to_root_relative(reported_mart_dir, Path(cfg.root))
                     if cfg.root is not None
-                    else str(mart_dir)
+                    else str(reported_mart_dir)
                 ),
                 "tables": [],
                 "required_tables": [],
@@ -306,6 +316,15 @@ def run_mart_validation(
             table_rules=multi_year_rules,
             declared_tables=multi_year_declared,
         )
+        flat_publication = verify_publication(flat_mart_dir)
+        if flat_publication.errors:
+            flat_result = ValidationResult(
+                ok=False,
+                errors=[*flat_result.errors, *flat_publication.errors],
+                warnings=list(flat_result.warnings),
+                summary=flat_result.summary,
+                sections=flat_result.sections,
+            )
         merged_errors = result.errors + flat_result.errors
         merged_warnings = result.warnings + flat_result.warnings
         result = ValidationResult(
@@ -315,6 +334,17 @@ def run_mart_validation(
             summary=_merge_mart_summaries(result.summary, flat_result.summary),
             sections=result.sections,
         )
+
+    publication = verify_publication(mart_dir)
+    pub_summary = dict(result.summary or {})
+    pub_summary["publication"] = publication.to_dict()
+    result = ValidationResult(
+        ok=result.ok and not publication.errors,
+        errors=[*result.errors, *publication.errors],
+        warnings=list(result.warnings),
+        summary=pub_summary,
+        sections=result.sections,
+    )
 
     metadata = read_json_or_none(mart_dir / METADATA) or {}
     transition_report = check_transitions(

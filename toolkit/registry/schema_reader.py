@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.duckdb_shape import parquet_schema
+from toolkit.core.publication import PublicationIntegrityError
 from toolkit.domain.path_resolver import payload_for_year
 
 from toolkit.registry.layout import DatasetManifest
@@ -116,7 +117,7 @@ def clean_parquet_path(cfg: Any, year: int) -> Path | None:
         Path se il file esiste, altrimenti None.
     """
     try:
-        payload = payload_for_year(cfg, year)
+        payload = payload_for_year(cfg, year, include_publication=False)
         output = (payload.get("paths") or {}).get("clean", {}).get("output")
     except Exception:
         return None
@@ -142,6 +143,8 @@ def parquet_columns(
     alias_map = alias_map or {}
     try:
         rows = parquet_schema(parquet_path)
+    except PublicationIntegrityError:
+        raise
     except Exception:
         return None
     if not rows:

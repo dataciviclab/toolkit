@@ -14,6 +14,7 @@ from toolkit.core.column_rules import (
 from toolkit.core.io import read_json_or_none
 from toolkit.core.config import MartTableRuleConfig, MartValidationSpec
 from toolkit.core.paths import METADATA, layer_dataset_dir, layer_year_dir, to_root_relative
+from toolkit.core.duckdb_config import duckdb_config_for_limit, memory_limit_for
 from toolkit.core.publication import verify_publication
 from toolkit.core.sql_utils import sql_path
 from toolkit.core.validation import (
@@ -32,6 +33,7 @@ def validate_mart(
     table_rules: dict[str, MartTableRuleConfig | dict[str, Any]] | None = None,
     declared_tables: list[str] | None = None,
     reported_dir: str | Path | None = None,
+    memory_limit: str | None = None,
 ) -> ValidationResult:
     """
     Validate MART folder with optional per-table rules.
@@ -90,7 +92,7 @@ def validate_mart(
                 f"MART table_rules reference tables not declared in mart.tables: {orphan_rules}"
             )
 
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         row_counts: dict[str, int] = {}
         per_table: dict[str, Any] = {}
 
@@ -239,6 +241,7 @@ def run_mart_validation(
     final_mart_dir = layer_year_dir(cfg.root, "mart", cfg.dataset, year)
     mart_dir = Path(layer_dir) if layer_dir is not None else final_mart_dir
     reported_mart_dir = Path(logical_dir) if logical_dir is not None else final_mart_dir
+    memory_limit = memory_limit_for(cfg)
 
     validate_rules = cfg.mart.validate.to_dict() if cfg.mart.validate else {}
     # Le tabelle multi-year (mart.tables[].years) vengono eseguite da
@@ -282,6 +285,7 @@ def run_mart_validation(
             table_rules=per_year_rules,
             declared_tables=per_year_declared,
             reported_dir=reported_mart_dir,
+            memory_limit=memory_limit,
         )
     else:
         # Config con sole tabelle multi-year (o nessuna tabella annuale):
@@ -315,6 +319,7 @@ def run_mart_validation(
             root=cfg.root,
             table_rules=multi_year_rules,
             declared_tables=multi_year_declared,
+            memory_limit=memory_limit,
         )
         flat_publication = verify_publication(flat_mart_dir)
         if flat_publication.errors:

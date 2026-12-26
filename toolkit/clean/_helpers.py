@@ -11,6 +11,7 @@ from typing import Any
 from lab_connectors.duckdb import safe_connect
 
 from toolkit.core.constants import RAW_INPUT_VIEW
+from toolkit.core.duckdb_config import duckdb_config_for_limit
 from toolkit.core.duckdb_read import read_raw_to_relation
 from toolkit.core.layer_profile import profile_relation
 
@@ -25,7 +26,9 @@ def _profile_raw_input(
     read_cfg: dict[str, Any],
     read_mode: str,
     logger,
+    *,
+    memory_limit: str | None = None,
 ) -> dict[str, Any]:
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for_limit(memory_limit)) as con:
         read_raw_to_relation(con, input_files, read_cfg, read_mode, logger)
         return profile_relation(con, RAW_INPUT_VIEW)

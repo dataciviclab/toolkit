@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.config import load_config
+from toolkit.core.duckdb_config import memory_limit_for
 from toolkit.domain.inspect_utils import (
     _raw_schema_payload,
     _schema_from_parquet,
@@ -57,13 +58,13 @@ def show_schema(config_path: str, layer: str = "clean", year: int | None = None)
         if not parquet_path_str:
             raise FileNotFoundError("Nessun output clean configurato")
         parquet_path = Path(parquet_path_str)
-        payload = _schema_from_parquet(parquet_path)
+        payload = _schema_from_parquet(parquet_path, memory_limit=memory_limit_for(cfg))
     else:
         outputs = paths["paths"]["mart"].get("outputs") or []
         if not outputs:
             raise FileNotFoundError("Nessun output mart risolto dal toolkit")
         parquet_path = Path(outputs[0])
-        payload = _schema_from_parquet(parquet_path)
+        payload = _schema_from_parquet(parquet_path, memory_limit=memory_limit_for(cfg))
         payload["available_outputs"] = outputs
         if len(outputs) > 1:
             payload["warning"] = (

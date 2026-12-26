@@ -21,6 +21,7 @@ from toolkit.domain.inspect_utils import (
 )
 from toolkit.domain.path_resolver import payload_for_year as _payload_for_year
 from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.duckdb_config import memory_limit_for
 from toolkit.core.duckdb_shape import parquet_row_count
 from toolkit.profile.raw import profile_warning_messages
 
@@ -953,7 +954,7 @@ def review_readiness(
             and (clean.get("publication") or {}).get("status") != "incoherent"
         ):
             try:
-                clean_rows = parquet_row_count(clean_path)
+                clean_rows = parquet_row_count(clean_path, memory_limit=memory_limit_for(cfg))
             except PublicationIntegrityError:
                 clean_rows = None
     if not mart_only:
@@ -988,7 +989,7 @@ def review_readiness(
         # Fallback: leggi dal parquet se validation non disponibile
         if rows is None and o_path.exists():
             try:
-                rows = parquet_row_count(o_path)
+                rows = parquet_row_count(o_path, memory_limit=memory_limit_for(cfg))
             except PublicationIntegrityError:
                 rows = None
         mart_checks.append(

@@ -149,6 +149,7 @@ def _generate_profile(
     files_written: list[dict],
     clean_cfg: dict,
     logger,
+    memory_limit: str | None = None,
 ) -> tuple[dict | None, dict[str, object] | None]:
     """Sniff + profilo del file primario → ``(profile_hints, profile_meta)``.
 
@@ -177,6 +178,7 @@ def _generate_profile(
             read_mode=str(year_clean_cfg.get("read_mode") or "fallback"),
             source_files=profile_source_files,
             logger=logger,
+            memory_limit=memory_limit,
         )
         write_raw_profile(out_dir / "_profile", raw_profile)
     except Exception as exc:
@@ -217,6 +219,7 @@ def _run_raw_impl(
     source_id: str | None = None,
     work_dir: Path | None = None,
     logical_dir: Path | None = None,
+    memory_limit: str | None = None,
 ):
     """
     Supporta:
@@ -588,6 +591,7 @@ def _run_raw_impl(
                 files_written=files_written,
                 clean_cfg=clean_cfg or {},
                 logger=logger,
+                memory_limit=memory_limit,
             )
             if profile_meta is not None:
                 # Chiave del riuso: il profilo dipende dal dataset.yml
@@ -670,6 +674,7 @@ def run_raw(
     source_id: str | None = None,
     stage_dir: Path | None = None,
     publish: bool = True,
+    memory_limit: str | None = None,
 ):
     own_staging = stage_dir is None
     if stage_dir is None:
@@ -691,6 +696,7 @@ def run_raw(
             source_id=source_id,
             work_dir=staged.stage_dir,
             logical_dir=staged.final_dir,
+            memory_limit=memory_limit,
         )
     except BaseException:
         if own_staging:

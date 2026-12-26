@@ -12,6 +12,7 @@ from toolkit.core.constants import RAW_INPUT_VIEW, CLEAN_INPUT_VIEW
 from toolkit.clean.run import _reject_raw_input_reference, load_clean_sql
 from toolkit.clean.sql_execute import _load_standard_macros
 from toolkit.core.config import ensure_dict
+from toolkit.core.duckdb_config import duckdb_config_for
 from toolkit.core.paths import resolve_sql_path as _resolve_mart_sql_path
 from toolkit.core.sql_utils import q_ident
 from toolkit.core.support import (
@@ -386,7 +387,7 @@ def validate_sql_syntax(cfg, *, layers: list[str]) -> dict[str, Any]:
         if isinstance(entry, dict) and entry.get("name")
     }
 
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for(cfg)) as con:
         for label, sql_ref in entries:
             item: dict[str, Any] = {"label": label, "path": None, "ok": True, "error": None}
             try:
@@ -534,7 +535,7 @@ def validate_sql_dry_run(
     # Il config check e' responsabilita' del chiamante (``toolkit run`` lo fa
     # prima del dry-run): qui il path del config non e' disponibile.
 
-    with safe_connect() as con:
+    with safe_connect(config=duckdb_config_for(cfg)) as con:
         _load_standard_macros(con, logger=None)
         preview_is_placeholder = False
         if cfg.clean.sql:

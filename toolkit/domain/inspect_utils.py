@@ -108,28 +108,41 @@ def _compare_schema_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any
     return comparisons
 
 
-def _schema_from_parquet(parquet_path: Path) -> dict[str, Any]:
+def _schema_from_parquet(
+    parquet_path: Path,
+    *,
+    memory_limit: str | None = None,
+) -> dict[str, Any]:
     if not parquet_path.exists():
         raise FileNotFoundError(f"Parquet non trovato: {parquet_path}")
-    cols = parquet_schema(parquet_path)
+    cols = parquet_schema(parquet_path, memory_limit=memory_limit)
     if not cols:
         raise RuntimeError(f"Lettura schema parquet fallita per {parquet_path}")
     return {"path": str(parquet_path), "column_count": len(cols), "columns": cols}
 
 
-def _read_parquet_row_count(parquet_path: Path | None) -> int | None:
+def _read_parquet_row_count(
+    parquet_path: Path | None,
+    *,
+    memory_limit: str | None = None,
+) -> int | None:
     if parquet_path is None:
         return None
-    return parquet_row_count(parquet_path)
+    return parquet_row_count(parquet_path, memory_limit=memory_limit)
 
 
-def _read_parquet_preview(parquet_path: Path, limit: int = 10) -> dict[str, Any]:
+def _read_parquet_preview(
+    parquet_path: Path,
+    limit: int = 10,
+    *,
+    memory_limit: str | None = None,
+) -> dict[str, Any]:
     """Legge schema + prime N righe da un parquet."""
     if not parquet_path.exists():
         raise FileNotFoundError(f"Parquet non trovato: {parquet_path}")
     if parquet_path.suffix not in (".parquet",):
         raise ValueError(f"Formato non supportato: {parquet_path.suffix}. Solo .parquet.")
-    result = parquet_preview(parquet_path, limit=limit)
+    result = parquet_preview(parquet_path, limit=limit, memory_limit=memory_limit)
     if not result["columns"]:
         raise RuntimeError(f"Lettura schema parquet fallita per {parquet_path}")
     result.pop("path", None)

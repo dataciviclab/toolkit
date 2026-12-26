@@ -747,3 +747,19 @@ def test_probe_parallel_execution(monkeypatch) -> None:
         f"Troppo lento ({elapsed:.2f}s): le probe sembrano sequenziali. "
         f"Atteso < 1.2s per 3 fonti da {DELAY}s ciascuna."
     )
+
+
+def test_run_dry_run_json_stdout_is_only_json(tmp_path: Path, runner) -> None:
+    """F2: run --dry-run --json deve produrre un solo documento JSON."""
+    make_standard_sql(tmp_path)
+    config_path = make_dataset_yml(
+        tmp_path / "dataset.yml",
+        mart_tables=[("mart_example", "sql/mart/mart_example.sql")],
+    )
+    result = runner.invoke(app, ["run", "--dry-run", "--config", str(config_path), "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, dict)
+    assert "status" in payload and "steps" in payload
+    assert "Execution Plan" not in result.stdout
+    assert result.stdout.lstrip().startswith("{")

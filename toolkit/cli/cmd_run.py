@@ -942,17 +942,20 @@ def _execute_pipeline(
     refresh_support: bool = False,
 ) -> None:
     """Wrapper CLI: esegue _run_pipeline e stampa output su stdout."""
-    results = _run_pipeline(
-        config,
-        years,
-        step="all",
-        smoke=smoke,
-        sample_rows=sample_rows,
-        sample_bytes=sample_bytes,
-        root=root,
-        dry_run=dry_run,
-        refresh_support=refresh_support,
-    )
+    # In --json qualunque stampa del runtime (es. Execution Plan del dry-run)
+    # viene isolata: stdout resta un solo documento JSON parsabile.
+    with stdout_guard(json_output):
+        results = _run_pipeline(
+            config,
+            years,
+            step="all",
+            smoke=smoke,
+            sample_rows=sample_rows,
+            sample_bytes=sample_bytes,
+            root=root,
+            dry_run=dry_run,
+            refresh_support=refresh_support,
+        )
 
     if json_output:
         from toolkit.cli.common import echo_json

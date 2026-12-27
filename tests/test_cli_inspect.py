@@ -286,12 +286,12 @@ class TestAutoDetect:
     def test_nonexistent_slug_fails(self, tmp_path, monkeypatch):
         """Slug inesistente deve fallire con errore chiaro.
 
-        Monkeypatch del WORKSPACE_ROOT importato in discovery: il resolver
+        Monkeypatch di resolve_workspace_root in discovery: il resolver
         non scansiona il workspace reale (~6s di filesystem walk).
         """
         import toolkit.core.discovery as disc
 
-        monkeypatch.setattr(disc, "WORKSPACE_ROOT", tmp_path)
+        monkeypatch.setattr(disc, "resolve_workspace_root", lambda: tmp_path)
         result = runner.invoke(app, ["inspect", "-c", "this-slug-definitely-does-not-exist"])
         assert result.exit_code != 0
         assert "Nessun dataset trovato" in result.output

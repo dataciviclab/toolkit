@@ -11,9 +11,51 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 # ---------------------------------------------------------------------------
 
 _TOOLKIT_ROOT = Path(__file__).resolve().parents[2]
-WORKSPACE_ROOT = Path(
-    os.environ.get("DATACIVICLAB_WORKSPACE", str(_TOOLKIT_ROOT.parent))
-).expanduser()
+_WORKSPACE_MARKER = Path("infra") / "dataciviclab" / "workspace" / "workspace.toml"
+
+
+def _workspace_root_from(start: Path) -> Path | None:
+    try:
+        resolved = start.resolve()
+    except OSError:
+        return None
+    for candidate in (resolved, *resolved.parents):
+        if (candidate / _WORKSPACE_MARKER).is_file():
+            return candidate
+    return None
+
+
+def resolve_workspace_root(workspace: str | os.PathLike[str] | None = None) -> Path:
+    """Risolve la root del workspace Lab indipendentemente dal layout del package.
+
+    Ordine di precedenza:
+    1. argomento esplicito;
+    2. ``DATACIVICLAB_WORKSPACE``;
+    3. marker del workspace (``infra/dataciviclab/workspace/workspace.toml``)
+       negli antenati della CWD, poi del package;
+    4. fallback storico ``_TOOLKIT_ROOT.parent`` (package dentro ``<ws>/toolkit``).
+    """
+    if workspace:
+        return Path(workspace).expanduser()
+    env_value = os.environ.get("DATACIVICLAB_WORKSPACE")
+    if env_value:
+        return Path(env_value).expanduser()
+    starts: list[Path] = []
+    try:
+        starts.append(Path.cwd())
+    except OSError:
+        pass
+    starts.append(_TOOLKIT_ROOT)
+    for start in starts:
+        found = _workspace_root_from(start)
+        if found is not None:
+            return found
+    return _TOOLKIT_ROOT.parent
+
+
+# Snapshot calcolato all'import per retrocompatibilità: i consumer runtime
+# devono chiamare resolve_workspace_root() per seguire CWD/env correnti.
+WORKSPACE_ROOT = resolve_workspace_root()
 TOOLKIT_ROOT = _TOOLKIT_ROOT
 
 

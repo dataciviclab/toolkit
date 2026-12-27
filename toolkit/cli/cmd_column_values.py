@@ -15,7 +15,7 @@ import typer
 
 from toolkit.core.config import load_config
 from toolkit.core.io import write_json_atomic
-from toolkit.core.paths import WORKSPACE_ROOT
+from toolkit.core.paths import resolve_workspace_root
 from toolkit.domain.column_values import (
     build_column_values_profile,
     generate_workspace_column_values,
@@ -49,13 +49,14 @@ def column_values(
     if all_datasets:
         if config:
             raise typer.BadParameter("--all non si combina con --config")
+        workspace_root = resolve_workspace_root()
         out_dir = (
             Path(out).resolve()
             if out
-            else WORKSPACE_ROOT / "_local" / "generated" / "column_values"
+            else workspace_root / "_local" / "generated" / "column_values"
         )
         result = generate_workspace_column_values(
-            WORKSPACE_ROOT,
+            workspace_root,
             out_dir,
             top_n=top,
             latest_year_only=True,
@@ -124,7 +125,9 @@ def column_values(
         )
 
     out_dir = (
-        Path(out).resolve() if out else WORKSPACE_ROOT / "_local" / "generated" / "column_values"
+        Path(out).resolve()
+        if out
+        else resolve_workspace_root() / "_local" / "generated" / "column_values"
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{cfg.dataset}__column_values.json"

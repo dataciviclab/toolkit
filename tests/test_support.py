@@ -1016,7 +1016,7 @@ class TestExternalDeclarative:
     def test_local_registry_preferred_over_network(self, tmp_path: Path, monkeypatch):
         """Il registry locale del workspace vince su GitHub."""
         _write_registry(tmp_path, "mio-repo", datasets=["locale_ds"])
-        monkeypatch.setattr("toolkit.core.paths.WORKSPACE_ROOT", tmp_path)
+        monkeypatch.setattr("toolkit.core.paths.resolve_workspace_root", lambda: tmp_path)
         monkeypatch.setattr(
             "lab_connectors.registry.client.load_registry_github",
             lambda repo, org="dataciviclab": (_ for _ in ()).throw(

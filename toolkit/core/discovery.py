@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from toolkit.core.paths import WORKSPACE_ROOT
+from toolkit.core.paths import resolve_workspace_root
 
 
 def resolve_config_path(
@@ -30,7 +30,7 @@ def resolve_config_path(
               corrente (``<cwd>/<section>/<slug>``) e poi nei repo del
               workspace (dataset-incubator candidates/compose/support_datasets,
               altri repo datasets/).
-        workspace: Workspace root (default: ``WORKSPACE_ROOT``).
+        workspace: Workspace root (default: ``resolve_workspace_root()``).
 
     Nota sull'ordine: il repo corrente precede il workspace. Se lo stesso slug
     esiste in due repo, vince quello da cui è partito il comando (è il
@@ -42,7 +42,7 @@ def resolve_config_path(
     Raises:
         FileNotFoundError: con suggerimenti.
     """
-    ws = (workspace or WORKSPACE_ROOT).resolve()
+    ws = (workspace or resolve_workspace_root()).resolve()
     cwd = Path.cwd().resolve()
 
     # ── Stage 1: nessun hint → CWD ────────────────────────────────────

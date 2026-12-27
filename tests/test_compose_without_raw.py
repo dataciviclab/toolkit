@@ -13,10 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from toolkit.clean.run import _support_input_records, run_clean
+from toolkit.clean.run import run_clean
+from toolkit.mart.run import run_mart
 from toolkit.cli.app import app
 from toolkit.cli.cmd_run import _validate_execution_plan
 from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.support import resolve_support_payloads, support_inputs_from_payloads
 from toolkit.domain.sql_validation import validate_sql_dry_run
 from tests.helpers import NoopLogger, write_parquet, write_text
 
@@ -219,19 +221,162 @@ def test_clean_reads_support_without_raw_dir(tmp_path: Path) -> None:
 
 
 @pytest.mark.contract
+def test_mart_only_compose_records_support_inputs(tmp_path: Path) -> None:
+    """Un compose mart-only (senza CLEAN) dichiara i support in ``inputs``.
+
+    Prima del fix ``metadata.inputs`` era ``[]`` e ``provenance`` usciva
+    ``full`` senza tracciare i support letti dallo SQL.
+    """
+    from toolkit.domain.provenance import FULL, build_chain
+
+    src = _support_file(tmp_path)
+    write_text(
+        tmp_path / "sql" / "mart_people.sql",
+        f"SELECT * FROM read_parquet('{src.as_posix()}')",
+    )
+    out = tmp_path / "out"
+    result = run_mart(
+        "compose_demo",
+        2026,
+        str(out),
+        {
+            "tables": [
+                {"name": "mart_people", "sql": "sql/mart_people.sql"},
+            ]
+        },
+        NoopLogger(),
+        base_dir=tmp_path,
+        clean_cfg={},
+        support_cfg=[{"name": "src", "type": "file", "path": str(src)}],
+    )
+    assert result["output_rows"] == 1
+    meta = json.loads(
+        (out / "data" / "mart" / "compose_demo" / "2026" / "metadata.json").read_text()
+    )
+    assert meta["inputs"]
+    support_input = meta["inputs"][0]
+    assert support_input["support"] == "src"
+    assert support_input["file"] == "src.parquet"
+    assert support_input["sha256"]
+
+    chain = build_chain(
+        slug="compose_demo",
+        layer="mart",
+        year=2026,
+        metadata=meta,
+        pipeline_run=None,
+    )
+    assert chain.completeness != FULL
+    assert any("non clean non seguiti" in item for item in chain.missing)
+
+
+@pytest.mark.contract
+def test_compose_invalid_support_is_not_swallowed(tmp_path: Path) -> None:
+    """Un support mal configurato non deve essere inghiottito dal run compose."""
+    write_text(tmp_path / "sql" / "clean.sql", "SELECT 1 AS id")
+    with pytest.raises(FileNotFoundError):
+        run_clean(
+            "compose_demo",
+            2026,
+            str(tmp_path / "out"),
+            {"sql": "sql/clean.sql"},
+            NoopLogger(),
+            base_dir=tmp_path,
+            support_cfg=[
+                {
+                    "name": "bad",
+                    "type": "dataset",
+                    "config": str(tmp_path / "missing.yml"),
+                }
+            ],
+            raw_enabled=False,
+        )
+
+
+@pytest.mark.contract
+def test_mart_only_compose_links_support_clean_parent(tmp_path: Path) -> None:
+    """Un compose mart-only con un clean di support traccia il parent e può essere full."""
+    from toolkit.core.metadata import file_record
+    from toolkit.domain.provenance import FULL, build_chain
+
+    src = tmp_path / "src_2026_clean.parquet"
+    write_parquet(src, "CREATE TABLE t AS SELECT 1 AS id")
+    write_text(tmp_path / "dataset.yml", "dataset:\n  name: compose_demo\n  years: [2026]\n")
+    write_text(
+        tmp_path / "sql" / "mart_people.sql",
+        f"SELECT * FROM read_parquet('{src.as_posix()}')",
+    )
+    out = tmp_path / "out"
+    run_mart(
+        "compose_demo",
+        2026,
+        str(out),
+        {
+            "tables": [
+                {"name": "mart_people", "sql": "sql/mart_people.sql"},
+            ]
+        },
+        NoopLogger(),
+        base_dir=tmp_path,
+        clean_cfg={},
+        support_cfg=[{"name": "src", "type": "file", "path": str(src)}],
+    )
+    meta = json.loads(
+        (out / "data" / "mart" / "compose_demo" / "2026" / "metadata.json").read_text()
+    )
+    output_record = file_record(src)
+    parent = build_chain(
+        slug="src",
+        layer="clean",
+        year=2026,
+        metadata={
+            "layer": "clean",
+            "dataset": "src",
+            "year": 2026,
+            "config_hash": "cfg-clean",
+            "inputs": [
+                {
+                    "file": "raw_input.csv",
+                    "sha256": "a" * 64,
+                    "bytes": 1,
+                    "origin": "https://example.test/src.csv",
+                }
+            ],
+            "outputs": [output_record],
+        },
+        pipeline_run=None,
+    )
+    chain = build_chain(
+        slug="compose_demo",
+        layer="mart",
+        year=2026,
+        metadata=meta,
+        pipeline_run=None,
+        parent=parent,
+    )
+    assert chain.parent is not None
+    assert chain.parent.slug == "src"
+    assert chain.parent_link_ok is True
+    assert chain.completeness == FULL
+    assert chain.missing == ()
+
+
+@pytest.mark.contract
 def test_support_input_records_external_origin(tmp_path: Path) -> None:
     """Un support external entra negli inputs con origin; senza sha (non scaricato)."""
-    records = _support_input_records(
-        [
-            {
-                "name": "ext",
-                "type": "external",
-                "uri": "https://storage.example/ext.parquet",
-            }
-        ],
-        root=tmp_path,
-        year=2026,
-        smoke=False,
+    records = support_inputs_from_payloads(
+        resolve_support_payloads(
+            [
+                {
+                    "name": "ext",
+                    "type": "external",
+                    "uri": "https://storage.example/ext.parquet",
+                }
+            ],
+            require_exists=False,
+            smoke=False,
+            root=tmp_path,
+        )
     )
 
     assert records == [
@@ -250,11 +395,13 @@ def test_provenance_sees_external_support_origin(tmp_path: Path) -> None:
     """La chain del clean compose non si ferma più a «source_urls assente»."""
     from toolkit.domain.provenance import build_chain
 
-    records = _support_input_records(
-        [{"name": "ext", "type": "external", "uri": "https://storage.example/ext.parquet"}],
-        root=tmp_path,
-        year=2026,
-        smoke=False,
+    records = support_inputs_from_payloads(
+        resolve_support_payloads(
+            [{"name": "ext", "type": "external", "uri": "https://storage.example/ext.parquet"}],
+            require_exists=False,
+            smoke=False,
+            root=tmp_path,
+        )
     )
     metadata = {
         "layer": "clean",

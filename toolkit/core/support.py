@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from toolkit.core.config import load_config
+from toolkit.core.metadata import file_record, read_layer_metadata
 from toolkit.core.paths import layer_dataset_dir, layer_year_dir
 
 # Tipi di support (ADR-005): dataset, codelist, file, external.
@@ -793,3 +794,85 @@ def flatten_support_template_ctx(
         if payload.get("path"):
             ctx[f"support.{name}.path"] = payload["path"]
     return ctx
+
+
+def support_inputs_from_payloads(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Record degli input di un compose dai support già risolti.
+
+    ``external``: ``file`` + ``origin`` (per GCS l'URI canonico
+    ``gs://bucket/key``, anche se l'URL effettivo è firmato; per le altre fonti
+    l'URL completo) e ``generation`` quando l'URL GCS la specifica, senza
+    ``sha256`` se non materializzato.
+    ``dataset``/``file``/``codelist``: path locale con lo ``sha256`` preso dal
+    metadata del support quando c'è, altrimenti calcolato.
+    """
+    records: list[dict[str, Any]] = []
+    for payload in payloads:
+        name = str(payload["name"])
+        stype = str(payload["type"])
+        if stype == "external":
+            remote = list(payload.get("remote_outputs") or payload.get("outputs") or [])
+            local = list(payload.get("outputs") or [])
+            for index, uri in enumerate(remote):
+                origin = canonical_external_uri(str(uri))
+                generation = external_uri_generation(str(uri))
+                local_path = local[index] if index < len(local) else uri
+                record: dict[str, Any] = {
+                    "support": name,
+                    "file": origin,
+                    "origin": origin,
+                    "sha256": None,
+                    "bytes": None,
+                }
+                if generation is not None:
+                    record["generation"] = generation
+                if local_path != uri:
+                    local_file = Path(local_path)
+                    state = read_layer_metadata(local_file.parent)
+                    sha = state.get("content_sha256")
+                    size = state.get("content_bytes")
+                    if not sha and local_file.is_file():
+                        fallback = file_record(local_file)
+                        sha, size = fallback["sha256"], fallback["bytes"]
+                    record["file"] = local_file.name
+                    record["sha256"] = sha
+                    record["bytes"] = size
+                records.append(record)
+            continue
+
+        paths: list[str] = []
+        if stype == "dataset":
+            paths = [
+                str(yp["clean"]) for yp in payload.get("years_resolved") or [] if yp.get("clean")
+            ]
+            if not paths:
+                # support mart-only: gli input sono i mart materializzati
+                paths = [str(p) for p in payload.get("existing_outputs") or []]
+        else:
+            declared_path = payload.get("path")
+            if declared_path:
+                paths = [str(declared_path)]
+
+        for raw_path in paths:
+            path = Path(raw_path)
+            record = _local_support_record(path)
+            record["support"] = name
+            records.append(record)
+    return records
+
+
+def _local_support_record(path: Path) -> dict[str, Any]:
+    """Record di un input locale: metadata del support, poi fallback file_record."""
+    meta = read_layer_metadata(path.parent)
+    for entry in meta.get("outputs") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("file")) == path.name and entry.get("sha256"):
+            return {
+                "file": path.name,
+                "sha256": entry["sha256"],
+                "bytes": entry.get("bytes"),
+            }
+    if path.is_file():
+        return file_record(path)
+    return {"file": path.name, "sha256": None, "bytes": None}

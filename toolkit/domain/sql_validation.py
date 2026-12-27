@@ -209,7 +209,7 @@ def _build_clean_preview(
         non sono note e il MART va saltato, non bocciato.
     """
     clean_cfg_ = ensure_dict(cfg.clean)
-    clean_sql_path, clean_sql, _ = load_clean_sql(
+    clean_sql_path, clean_sql, _, _ = load_clean_sql(
         clean_cfg_,
         dataset=cfg.dataset,
         year=year,

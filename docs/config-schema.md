@@ -66,9 +66,10 @@ support:
     table: "mart_persone"
 ```
 
-Il CLEAN di un compose registra i `support` in `metadata.inputs` (`origin` per
-gli external, `sha256` per i file locali): `toolkit inspect provenance` mostra
-le fonti invece di fermarsi al clean con `inputs` vuoto. Gli external restano
+Il CLEAN di un compose (e il MART di un compose mart-only) registra i `support`
+in `metadata.inputs` (`support`, `origin` per gli external, `sha256` per i file
+locali): `toolkit inspect provenance` mostra le fonti invece di fermarsi con
+`inputs` vuoto. Gli external restano
 senza `sha256` finché non vengono materializzati; con la cache il clean metadata
 registra `origin` = URL della fonte (per gli external GCS l'**URI canonico**
 `gs://bucket/key`, stabile anche se l'URL effettivo è firmato) e `sha256` =
@@ -587,6 +588,13 @@ L'altra forma di compose è `raw.enabled: false` + `clean.sql` (vedi sezione
 `raw`): in quel caso il CLEAN è un artefatto vero e il registry ne legge le
 colonne, quindi il dataset non è più "mart-only". Le due forme sono alternative;
 non esiste un default implicito tra le due.
+
+Un compose **mart-only** può dichiarare `support:` (senza `clean`/`raw`): i support
+risolti finiscono in `metadata.inputs` del MART con `support`, `sha256` e
+`origin` dove disponibili, così `toolkit inspect provenance` li espone e può
+seguirne il clean. Il multi-year mart-only con `support` non è supportato:
+`run_mart_multi_year` richiede file clean/mart del dataset compose; per un
+compose con support usare `raw.enabled: false` + `clean.sql`.
 
 `MartValidate`:
 

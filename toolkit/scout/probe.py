@@ -14,14 +14,14 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
-from lab_connectors.discovery.classify import (
+from lab_connectors.discovery import (
+    extract_candidate_links,
     is_file_like,
     is_html_content,
     is_sdmx_url,
     is_sparql_endpoint,
     resolve_preview_kind,
 )
-from lab_connectors.discovery.links import extract_candidate_links
 from toolkit.scout.http import (
     DEFAULT_TIMEOUT,
     DEFAULT_USER_AGENT,

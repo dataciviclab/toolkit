@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 
-from lab_connectors.http.sparql import execute_sparql
+from lab_connectors.http import execute_sparql
 
 log = logging.getLogger(__name__)
 

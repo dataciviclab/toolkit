@@ -14,7 +14,7 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
-from lab_connectors.discovery.classify import (  # noqa: F401
+from lab_connectors.discovery import (  # noqa: F401
     CANDIDATE_EXTENSIONS,
     EXTENDED_EXTENSIONS,
     PREVIEW_KINDS as _PREVIEW_KINDS,
@@ -120,7 +120,7 @@ def probe_url_headers(
     senza, una fonte che li richiede risponde 403 anche se il download
     funzionerebbe.
     """
-    from lab_connectors.http.probe import probe_url_headers as _probe
+    from lab_connectors.http import probe_url_headers as _probe
 
     if client is None:
         client = _mk_client(

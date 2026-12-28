@@ -19,8 +19,7 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-from lab_connectors.registry.client import load_registry_local, registry_to_dict
-from lab_connectors.registry.models import Registry
+from lab_connectors.registry import Registry, load_registry_local, registry_to_dict
 
 from toolkit.core.paths import WORKSPACE_ROOT
 
@@ -52,7 +51,7 @@ def _section_count(section: str, reg: Registry) -> int | None:
 def load_repo_registry(repo_dir: Path) -> dict[str, Any] | None:
     """Carica il registry unico del repo (registry.json), o None se assente.
 
-    Usa ``lab_connectors.registry.client.load_registry_local`` per il parsing
+    Usa ``lab_connectors.registry.load_registry_local`` per il parsing
     tipizzato, poi converte in dict per backward compat.
     """
     path = repo_dir / "registry" / "registry.json"

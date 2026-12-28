@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from lab_connectors.registry.locations import normalize_prefix
+from lab_connectors.registry import normalize_prefix
 
 from toolkit.registry.layout import DatasetManifest, RepoLayout, iter_manifests
 from toolkit.registry.paths import PathContract

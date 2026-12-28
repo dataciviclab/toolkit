@@ -105,7 +105,7 @@ def test_show_registry_nested_repo(tmp_path: Path) -> None:
 @pytest.mark.pure_unit
 def test_section_count_pure() -> None:
     """Conteggio entries per sezione del registry unico (pure_unit)."""
-    from lab_connectors.registry.models import Registry
+    from lab_connectors.registry import Registry
 
     from toolkit.registry.reader import _section_count
 

@@ -64,7 +64,7 @@ def test_locale_non_cade_sul_flat_per_il_clean(tmp_path):
 
 
 def test_remoto_cade_sul_sidecar_flat(monkeypatch):
-    from lab_connectors.gcs.paths import resolve
+    from lab_connectors.gcs import resolve
 
     try:
         resolve("metadata_json_flat", slug="ds")

@@ -15,8 +15,7 @@ import time
 import urllib.parse
 from typing import Any
 
-from lab_connectors.http import HttpClient
-from lab_connectors.http.sparql import curl_sparql as _curl_sparql
+from lab_connectors.http import HttpClient, curl_sparql as _curl_sparql
 
 from toolkit.core.exceptions import DownloadError, EmptyResultError
 from toolkit.plugins._http_utils import merge_headers
@@ -214,9 +213,9 @@ class SparqlSource:
 
         # XML SPARQL Results — parse via lab-connectors (content-type prima di prefer_json)
         if "sparql-results+xml" in ctype:
-            from lab_connectors.http.sparql import _parse_sparql_xml
+            from lab_connectors.http import parse_sparql_xml
 
-            return _bindings_to_csv(_parse_sparql_xml(text))
+            return _bindings_to_csv(parse_sparql_xml(text))
 
         # Pagina HTML (WAF/challenge o errore Virtuoso): non è JSON, non va
         # forzata nel parser solo perché la query chiedeva JSON.
@@ -553,7 +552,7 @@ class SparqlSource:
         Separato da _do_fetch per consentire ai test di mockare
         solo il recupero bindings senza toccare la logica CSV.
         """
-        from lab_connectors.http.sparql import execute_sparql
+        from lab_connectors.http import execute_sparql
 
         try:
             t = self._client.timeout

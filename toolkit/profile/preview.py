@@ -23,8 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from lab_connectors.discovery.classify import resolve_preview_kind
-from lab_connectors.discovery.infer import infer_granularity
+from lab_connectors.discovery import infer_granularity, resolve_preview_kind
 from lab_connectors.http import HttpClient
 
 from toolkit.core.csv_read import merge_read_cfg

@@ -6,7 +6,7 @@ consumer esistenti (SO, test, CLI). Il codice sorgente vive in LC.
 
 from __future__ import annotations
 
-from lab_connectors.discovery.links import (  # noqa: F401
+from lab_connectors.discovery import (  # noqa: F401
     DATA_EXTENSIONS,
     DataLink,
     LinkGroup,

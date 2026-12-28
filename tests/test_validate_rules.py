@@ -244,3 +244,12 @@ def test_validate_clean_missing_range_column_fails(tmp_path: Path) -> None:
     p = _boundary_write(tmp_path, "SELECT * FROM (VALUES (1.0)) v(x)")
     res = validate_clean(p, ranges={"missing": {"min": 0, "max": 1}})
     assert res.ok is False
+
+
+@pytest.mark.policy
+def test_max_null_pct_missing_column_is_error_on_empty_table() -> None:
+    """Anche con row_count=0 una regola su colonna inesistente deve fallire."""
+    con = _boundary_table("SELECT 1.0 AS x WHERE false")
+    errors, warnings = check_max_null_pct(con, "t", {"missing": 0.05}, ["x"], 0)
+    assert errors and "column missing" in errors[0]
+    assert warnings == []

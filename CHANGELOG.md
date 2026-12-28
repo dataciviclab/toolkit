@@ -66,6 +66,8 @@
 - **Catalogo unico tipi fonte** (PR #505): nuovo `toolkit/core/source_types.py` come single source of truth per registry plugin, dispatch fetch e contratto AI (`contracts._SOURCE_TYPES` generato). Eliminato `_fetch_fallback` (tipo sconosciuto → `ValueError` esplicito). Tipo `script` documentato nel contratto con nota di sicurezza.
 - **Run MART** (#426): i parquet non piu' dichiarati in `dataset.yml` vengono rimossi dal run (per-anno e multi-year), cosi' una tabella rinominata non lascia il vecchio file a inquinare il layer tool.
 
+- **Validazione CLEAN/MART: colonna assente nelle regole ora errore bloccante** (P0.1/P0.2): `not_null`, `primary_key`, `ranges`, `max_null_pct` mettono la colonna mancante in `errors` invece di `warnings`; un rename non disattiva più il gate in silenzio. `max_null_pct` controlla la presenza della colonna anche su tabella vuota (`row_count=0`, es. MART senza `min_rows`). Test: `tests/test_validate_rules.py` (14 casi nuovi su confini e colonna mancante).
+
 ### Fixed
 
 - **Profilo RAW: rimossi audit numerici/date automatici** — `numeric_audit`, `date_audit`, i warning `mixed_numeric_format`/`date_year_out_of_range` e il plumbing `coverage_bounds` (incluso `time_coverage` dal `PipelineConfig` runtime) non erano azionati dalla pipeline: comparivano in `validate raw`, `inspect` e readiness, ma nessun consumer li usava per decidere, e aggiungevano ~300 righe e scansioni complete sul RAW. La validazione di formati/date resta al CLEAN con regole esplicite; restano sniff/hint per il CLEAN, parità di lettura, header multiline/BOM e persistenza dei campi runtime. Cambio firma: `profile_raw`, `profile_with_read_cfg` e `profile_excel` non accettano più `coverage_bounds`.

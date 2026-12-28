@@ -79,7 +79,7 @@ Validazione per tipo:
 - `external` → una di: `repo`+`slug`+`layer` (risoluzione via registry del
   produttore: prefix GCS da `prefix_for_slug`, errore se lo slug non è
   dichiarato), `repo`+`path` (GitHub raw), `uri` (gs:// o https://), oppure
-  `bucket`+`pattern`+`slug` (usa `lab_connectors.gcs.paths.https_url()`).
+  `bucket`+`pattern`+`slug` (usa `lab_connectors.gcs.https_url()`).
   `years` opzionale per risoluzione per-anno con `{year}` nell'URI;
   `table` per layer mart (inferita se unica nel registry)
 

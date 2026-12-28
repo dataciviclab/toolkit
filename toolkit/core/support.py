@@ -461,7 +461,7 @@ def _resolve_external_entry(
        (locale workspace → fallback GitHub). Opzionale: ``table`` (mart),
        ``years``, ``registry`` (path esplicito al registry).
     4. ``bucket`` + ``pattern`` + ``slug`` (+ optional ``table``/``prefix``):
-       built via ``lab_connectors.gcs.paths.https_url()``. Con ``years`` multi
+       built via ``lab_connectors.gcs.https_url()``. Con ``years`` multi
        il template conserva ``{year}`` (equivale al modo ``uri``+``{year}``).
 
     Resolution after a URI template is built:

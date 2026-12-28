@@ -1,4 +1,4 @@
-"""Backward-compat shim — il codice è ora in ``lab_connectors.discovery.infer``.
+"""Backward-compat shim — il codice è ora in ``lab_connectors.discovery``.
 
 Questo modulo re-exporta tutto da LC per mantenere compatibilità con i
 consumer esistenti (SO, test, CLI). Il codice sorgente vive in LC.

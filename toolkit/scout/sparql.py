@@ -1,6 +1,6 @@
 """SPARQL scout — lightweight count probe su endpoint.
 
-Wrapper leggero su lab_connectors.http.sparql. Le funzioni di
+Wrapper leggero su lab_connectors.http. Le funzioni di
 routing/orchestrazione stanno in toolkit.scout.probe.
 """
 

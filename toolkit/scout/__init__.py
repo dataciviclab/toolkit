@@ -6,8 +6,8 @@ Strato indipendente dalla CLI, usabile da:
 
 Moduli:
   http           → HTTP transport: probe, fetch, CKAN/SDMX fetch
-  link_extractor → Shim: re-export da lab_connectors.discovery.links
-  sparql         → SPARQL scout: alias su lab_connectors.http.sparql
+  link_extractor → Shim: re-export da lab_connectors.discovery
+  sparql         → SPARQL scout: alias su lab_connectors.http
   infer          → Inferenze: re-export da LC + toolkit-specifiche (suggest_years, infer_topics)
   probe          → Orchestrazione: probe_url(), probe_url_routed()
 

@@ -853,7 +853,7 @@ support:
     years: [2024, 2025, 2026]
   - name: anac_cross
     type: external
-    bucket: clean                 # usa lab_connectors.gcs.paths.gs_url()
+    bucket: clean                 # usa lab_connectors.gcs.gs_url()
     pattern: clean_parquet
     slug: anac_cross
     years: [2026]

@@ -30,7 +30,7 @@ from lab_connectors.registry import (
 class PathContract:
     """Contratto di posizionamento GCS per un repo.
 
-    Delega a ``lab_connectors.gcs.paths.gs_url`` per la costruzione URL,
+    Delega a ``lab_connectors.gcs.gs_url`` per la costruzione URL,
     aggiungendo il toggle layout year/flat e le location dict.
 
     Args:

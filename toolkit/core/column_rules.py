@@ -66,7 +66,7 @@ def check_not_null(
     warnings: list[str] = []
     for c in columns:
         if c not in cols:
-            warnings.append(_prefixed(prefix, f"Not-null rule column missing in data: '{c}'"))
+            errors.append(_prefixed(prefix, f"Not-null rule column missing in data: '{c}'"))
             continue
         qc = q_ident(c)
         nnull = int(con.execute(f"SELECT COUNT(*) FROM {table} WHERE {qc} IS NULL").fetchone()[0])
@@ -88,7 +88,7 @@ def check_primary_key(
     if not pk:
         return errors, warnings
     if not all(c in cols for c in pk):
-        warnings.append(_prefixed(prefix, f"Primary key columns not all present: {pk}"))
+        errors.append(_prefixed(prefix, f"Primary key columns not all present: {pk}"))
     else:
         key_expr = ", ".join(q_ident(c) for c in pk)
         dup_groups = int(
@@ -122,7 +122,7 @@ def check_ranges(
     warnings: list[str] = []
     for c, rule in ranges.items():
         if c not in cols:
-            warnings.append(_prefixed(prefix, f"Range rule column missing in data: '{c}'"))
+            errors.append(_prefixed(prefix, f"Range rule column missing in data: '{c}'"))
             continue
 
         qc = q_ident(c)
@@ -160,11 +160,13 @@ def check_max_null_pct(
     """Check max null percentage constraints. Returns (errors, warnings)."""
     errors: list[str] = []
     warnings: list[str] = []
+    for c in max_null_pct:
+        if c not in cols:
+            errors.append(_prefixed(prefix, f"Null-pct rule column missing in data: '{c}'"))
     if row_count == 0:
         return errors, warnings
     for c, thr in max_null_pct.items():
         if c not in cols:
-            warnings.append(_prefixed(prefix, f"Null-pct rule column missing in data: '{c}'"))
             continue
         qc = q_ident(c)
         nnull = int(con.execute(f"SELECT COUNT(*) FROM {table} WHERE {qc} IS NULL").fetchone()[0])

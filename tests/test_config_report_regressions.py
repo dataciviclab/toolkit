@@ -66,7 +66,9 @@ def _write_config(
         (tmp_path / "data").mkdir(parents=True, exist_ok=True)
         (tmp_path / "data" / "input.csv").write_text("anno;valore\n2024;1\n", encoding="utf-8")
         (tmp_path / "sql").mkdir(parents=True, exist_ok=True)
-        (tmp_path / "sql" / "clean.sql").write_text("SELECT 1 AS uno", encoding="utf-8")
+        (tmp_path / "sql" / "clean.sql").write_text(
+            "SELECT 2024 AS anno, 1 AS uno", encoding="utf-8"
+        )
         (tmp_path / "sql" / "mart.sql").write_text("SELECT 1 AS uno", encoding="utf-8")
     path = tmp_path / filename
     path.write_text(

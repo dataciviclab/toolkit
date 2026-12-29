@@ -67,3 +67,57 @@ def test_inspect_paths_json_is_notebook_friendly(
     assert payload["dataset"] == "project_example"
     assert payload["year"] == 2022
     assert "layers" in payload
+
+
+def test_inspect_config_schema_mart_name_selects_table(
+    project_example: Path, runner, chdir_tmp: Path
+) -> None:
+    """``--mode schema --mart-name`` deve selezionare davvero la tabella scelta."""
+    config_path = project_example / "dataset.yml"
+    run_result = runner.invoke(app, ["run", "--config", str(config_path)])
+    assert run_result.exit_code == 0, run_result.output
+
+    for table in ("rd_by_regione", "rd_by_provincia"):
+        result = runner.invoke(
+            app,
+            [
+                "inspect",
+                "config",
+                "--config",
+                str(config_path),
+                "--layer",
+                "mart",
+                "--mode",
+                "schema",
+                "--mart-name",
+                table,
+                "--year",
+                "2022",
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert Path(payload["path"]).name == f"{table}.parquet"
+        assert "warning" not in payload
+
+    missing = runner.invoke(
+        app,
+        [
+            "inspect",
+            "config",
+            "--config",
+            str(config_path),
+            "--layer",
+            "mart",
+            "--mode",
+            "schema",
+            "--mart-name",
+            "inesistente",
+            "--year",
+            "2022",
+            "--json",
+        ],
+    )
+    assert missing.exit_code == 1, missing.output
+    assert "non dichiarata" in missing.stdout

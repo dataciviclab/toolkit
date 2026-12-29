@@ -656,7 +656,13 @@ def layer_query(
     if safe_mode == "schema":
         from toolkit.domain.schema import show_schema as _show_schema
 
-        return _show_schema(config_path, layer=safe_layer, year=year)
+        return _show_schema(
+            config_path,
+            layer=safe_layer,
+            year=year,
+            mart_index=mart_index,
+            mart_name=mart_name,
+        )
     if safe_mode == "profile":
         return raw_profile(config_path, year=year)
     if safe_mode == "preview":

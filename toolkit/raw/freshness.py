@@ -29,12 +29,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from lab_connectors.http.probe import PROBE_TIMEOUT
-
 from toolkit.core.source_types import supports_probe
 from toolkit.scout.http import probe_url_headers
 
 DEFAULT_USER_AGENT = "dataciviclab-toolkit/0.1"
+DEFAULT_PROBE_TIMEOUT = 30
 
 
 def _now_iso() -> str:
@@ -46,7 +45,7 @@ def probe_fingerprint(
     client: dict | None,
     formatted_args: dict,
     *,
-    timeout: int = PROBE_TIMEOUT,
+    timeout: int = DEFAULT_PROBE_TIMEOUT,
 ) -> dict[str, Any] | None:
     """Validatori HTTP della fonte, o ``None`` se non interrogabile.
 

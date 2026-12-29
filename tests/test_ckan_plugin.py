@@ -5,7 +5,7 @@ import logging
 import pytest
 
 from lab_connectors.http import HttpResult
-from lab_connectors.testing import FakeHttpClient, _FakeResponse, fake_response
+from lab_connectors.testing import FakeHttpClient, fake_response
 
 from toolkit.core.exceptions import DownloadError
 from toolkit.plugins.ckan import CkanSource
@@ -677,22 +677,34 @@ def test_fetch_all_first_resource_fails_fallback_correct():
     assert len(lines) == 3
 
 
-class _BinaryFakeResponse(_FakeResponse):
-    """Fake response with arbitrary bytes content (for ZIP, etc.).
-
-    ``_FakeResponse`` derives ``content`` from ``text`` via UTF-8,
-    which corrupts binary payloads. This subclass ensures ``content``
-    returns the exact bytes passed.
-    """
+class _BinaryFakeResponse:
+    """Minimal response stub with exact bytes content (for ZIP, etc.)."""
 
     def __init__(self, status_code: int, binary_content: bytes):
-        super().__init__(status_code=status_code)
+        self.status_code = status_code
+        self.headers: dict[str, str] = {}
+        self.url = ""
+        self.reason = ""
         self._binary_content = binary_content
-        self._text = binary_content.decode("latin-1")
 
     @property
     def content(self) -> bytes:
         return self._binary_content
+
+    @property
+    def text(self) -> str:
+        return self._binary_content.decode("latin-1")
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 300
+
+    def close(self) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int = 65536):
+        for i in range(0, len(self._binary_content), chunk_size):
+            yield self._binary_content[i : i + chunk_size]
 
 
 def test_fetch_all_zip_with_csv():

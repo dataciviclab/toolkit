@@ -1,4 +1,4 @@
-"""Backward-compat shim — il codice è ora in ``lab_connectors.discovery.infer``.
+"""Backward-compat shim — il codice è ora in ``lab_connectors.discovery``.
 
 Questo modulo re-exporta tutto da LC per mantenere compatibilità con i
 consumer esistenti (SO, test, CLI). Il codice sorgente vive in LC.
@@ -6,9 +6,8 @@ consumer esistenti (SO, test, CLI). Il codice sorgente vive in LC.
 
 from __future__ import annotations
 
-from lab_connectors.discovery.infer import (  # noqa: F401
+from lab_connectors.discovery import (  # noqa: F401
     YEAR_COLUMN_HINTS,
-    _expand_column_years,
     extract_years_from_columns,
     extract_years_from_filename,
     infer_granularity,

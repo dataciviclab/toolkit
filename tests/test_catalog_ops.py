@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from lab_connectors.gcs.paths import CLEAN_BUCKET, MART_BUCKET
+from lab_connectors.gcs import CLEAN_BUCKET, MART_BUCKET
 from toolkit.domain.catalog import (
     CatalogResolver,
     _parse_clean_filename,

@@ -1,7 +1,7 @@
 """HTTP transport layer per URL scout — probe, fetch, CKAN, SDMX.
 
 Le classificazioni pure (is_sdmx_url, resolve_preview_kind, etc.) sono
-ora in ``lab_connectors.discovery.classify``. Questo modulo mantiene le
+ora in ``lab_connectors.discovery``. Questo modulo mantiene le
 funzioni HTTP-specifiche che dipendono da toolkit.plugins.
 
 Condivisa tra CLI e SO.
@@ -14,7 +14,7 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
-from lab_connectors.discovery.classify import (  # noqa: F401
+from lab_connectors.discovery import (  # noqa: F401
     CANDIDATE_EXTENSIONS,
     EXTENDED_EXTENSIONS,
     PREVIEW_KINDS as _PREVIEW_KINDS,
@@ -115,12 +115,12 @@ def probe_url_headers(
 ) -> dict[str, Any]:
     """HEAD con retry, GET+Range fallback. Ritorna header info + reachability.
 
-    Implementato in ``lab_connectors.http.probe`` (evita doppio retry).
+    Implementato in ``lab_connectors.http`` (evita doppio retry).
     ``headers`` sono gli header di config della fonte (``client.headers``):
     senza, una fonte che li richiede risponde 403 anche se il download
     funzionerebbe.
     """
-    from lab_connectors.http.probe import probe_url_headers as _probe
+    from lab_connectors.http import probe_url_headers as _probe
 
     if client is None:
         client = _mk_client(

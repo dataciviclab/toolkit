@@ -461,7 +461,7 @@ def _resolve_external_entry(
        (locale workspace → fallback GitHub). Opzionale: ``table`` (mart),
        ``years``, ``registry`` (path esplicito al registry).
     4. ``bucket`` + ``pattern`` + ``slug`` (+ optional ``table``/``prefix``):
-       built via ``lab_connectors.gcs.paths.https_url()``. Con ``years`` multi
+       built via ``lab_connectors.gcs.https_url()``. Con ``years`` multi
        il template conserva ``{year}`` (equivale al modo ``uri``+``{year}``).
 
     Resolution after a URI template is built:
@@ -567,7 +567,7 @@ def _external_uri_template(entry: dict[str, Any], name: str) -> str:
     slug = entry.get("slug")
     if bucket and pattern and slug:
         try:
-            from lab_connectors.gcs.paths import https_url
+            from lab_connectors.gcs import https_url
 
             kwargs: dict[str, Any] = {"slug": slug}
             if entry.get("table"):
@@ -616,7 +616,7 @@ def _find_local_registry_path(repo: str) -> Path | None:
 
 def _load_producer_registry(repo: str, *, registry_path: str | None = None):
     """Carica il registry del repo produttore: path esplicito → locale → GitHub."""
-    from lab_connectors.registry.client import load_registry_github, load_registry_local
+    from lab_connectors.registry import load_registry_github, load_registry_local
 
     if registry_path:
         return load_registry_local(Path(registry_path))
@@ -654,7 +654,7 @@ def _external_registry_uri_template(entry: dict[str, Any], name: str) -> str:
 
     reg = _load_producer_registry(repo, registry_path=entry.get("registry"))
 
-    from lab_connectors.gcs.paths import https_url
+    from lab_connectors.gcs import https_url
 
     if layer == "clean":
         hit = next((ds for ds in reg.datasets if ds.slug == slug), None)

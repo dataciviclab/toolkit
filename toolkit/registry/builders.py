@@ -8,7 +8,7 @@ Il registry è un catalogo di discovery, non un report di esecuzione:
 - ``datasets``: cosa esiste (metadati, colonne, partizioni pubblicate con le
   righe clean, ultima esecuzione) — niente location per voce: il contratto
   GCS del repo (``gcs.prefix``/``gcs.clean``) e ``partitions`` permettono ai
-  consumer di derivare i path (``lab_connectors.registry.locations``);
+  consumer di derivare i path (``lab_connectors.registry``);
 - ``marts``: tabelle analitiche con il *come* sono partizionate (``layout``);
 - ``checks``: solo anomalie riproducibili dal config (clean.sql mancante,
   nessun mart) — vuoto quando è tutto a posto;
@@ -18,7 +18,7 @@ Il registry è un catalogo di discovery, non un report di esecuzione:
 
 Il contratto v1 (``location`` per voce, ``signals``, ``entities``, ``stage``)
 non è più prodotto. ``schema_version: 2``; il parsing di v1 e v2 è
-centralizzato in ``lab_connectors.registry.models``.
+centralizzato in ``lab_connectors.registry``.
 
 Derive-mode: locale. Schemi, partizioni e run records vengono dal workspace,
 nessuna lettura GCS.
@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from lab_connectors.registry.locations import normalize_prefix
+from lab_connectors.registry import normalize_prefix
 
 from toolkit.registry.layout import DatasetManifest, RepoLayout, iter_manifests
 from toolkit.registry.paths import PathContract

@@ -5,7 +5,7 @@ Schema canonico dell'artifact registry generato dal builder condiviso
 genera il proprio `registry.json` con questo contratto e lo committa.
 
 **Versione corrente: `schema_version: 2`.** Il reader accetta anche v1: la
-compatibilità è centralizzata in `lab_connectors.registry.models.Registry.from_dict`,
+compatibilità è centralizzata in `lab_connectors.registry.Registry.from_dict`,
 che sintetizza le `location` v2 dal contratto `gcs`.
 
 ## Il modello unico (fusion ADR)
@@ -56,7 +56,7 @@ Il contratto di pubblicazione vive nel blocco `gcs`:
 "gcs": {"prefix": "open-politica/", "clean": "year"}
 ```
 
-I path **non** sono scritti voce per voce: `lab_connectors.registry.locations`
+I path **non** sono scritti voce per voce: `lab_connectors.registry`
 li deriva da `gcs` + `partitions` + `marts[].layout`. Verificato su tutto il
 workspace: 544/544 clean e 1.197/1.197 mart identici al builder precedente.
 

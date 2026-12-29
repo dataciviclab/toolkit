@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from lab_connectors.gcs.paths import CLEAN_BUCKET, MART_BUCKET
+from lab_connectors.gcs import CLEAN_BUCKET, MART_BUCKET
 
 from toolkit.core.duckdb_shape import parquet_preview
 from toolkit.core.io import read_json_or_none, read_yaml

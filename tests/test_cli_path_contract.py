@@ -623,7 +623,7 @@ def test_path_contract_espone_metadata_json() -> None:
     (PR #112). Finché non è in `main`, il test si salta con il motivo
     esplicito — appena il pattern esiste, gira e verifica il path.
     """
-    from lab_connectors.gcs.paths import get_bucket, resolve
+    from lab_connectors.gcs import get_bucket, resolve
 
     try:
         resolve("metadata_json", slug="farmacie", year=2026)

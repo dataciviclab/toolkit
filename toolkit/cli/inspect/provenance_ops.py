@@ -25,7 +25,7 @@ from typing import Any, Callable, Mapping
 import typer
 
 from lab_connectors.formatters import fmt_num
-from lab_connectors.gcs.paths import https_url
+from lab_connectors.gcs import https_url
 from lab_connectors.http import HttpClient
 from toolkit.core.config import load_config
 from toolkit.core.io import read_json_or_none

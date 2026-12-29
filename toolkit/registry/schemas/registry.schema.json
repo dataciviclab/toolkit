@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "registry.schema.json",
   "title": "Lab Registry (v2)",
-  "description": "Artifact registry unico per repo (schema v2): catalogo di discovery del repo. `gcs` + `datasets[].partitions` + `marts[].layout` determinano i path pubblicati; lo stato operativo vive in `datasets[].last_run`; `checks` contiene solo anomalie. Le sezioni v1 (`signals`, `entities`) e i campi editoriali di esecuzione (`stage`, `source`) non sono più prodotti. La compatibilità v1/v2 è in lab_connectors.registry.models.",
+  "description": "Artifact registry unico per repo (schema v2): catalogo di discovery del repo. `gcs` + `datasets[].partitions` + `marts[].layout` determinano i path pubblicati; lo stato operativo vive in `datasets[].last_run`; `checks` contiene solo anomalie. Le sezioni v1 (`signals`, `entities`) e i campi editoriali di esecuzione (`stage`, `source`) non sono più prodotti. La compatibilità v1/v2 è in lab_connectors.registry.",
   "type": "object",
   "required": [
     "schema_version",

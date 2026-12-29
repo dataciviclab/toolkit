@@ -1018,7 +1018,7 @@ class TestExternalDeclarative:
         _write_registry(tmp_path, "mio-repo", datasets=["locale_ds"])
         monkeypatch.setattr("toolkit.core.paths.resolve_workspace_root", lambda: tmp_path)
         monkeypatch.setattr(
-            "lab_connectors.registry.client.load_registry_github",
+            "lab_connectors.registry.load_registry_github",
             lambda repo, org="dataciviclab": (_ for _ in ()).throw(
                 RuntimeError("rete non dovrebbe essere usata")
             ),
@@ -1046,7 +1046,7 @@ class TestExternalDeclarative:
         def _boom(repo, org="dataciviclab"):
             raise ConnectionError("no network")
 
-        monkeypatch.setattr("lab_connectors.registry.client.load_registry_github", _boom)
+        monkeypatch.setattr("lab_connectors.registry.load_registry_github", _boom)
         # entry with registry=None path → goes through _load_producer_registry
         from toolkit.core.support import _load_producer_registry
 
@@ -1055,7 +1055,7 @@ class TestExternalDeclarative:
 
 
 def _load_local(reg_path: Path):
-    from lab_connectors.registry.client import load_registry_local
+    from lab_connectors.registry import load_registry_local
 
     return load_registry_local(reg_path)
 

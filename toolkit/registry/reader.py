@@ -22,7 +22,7 @@ from typing import Any
 from lab_connectors.registry.client import load_registry_local, registry_to_dict
 from lab_connectors.registry.models import Registry
 
-from toolkit.core.paths import WORKSPACE_ROOT
+from toolkit.core.paths import resolve_workspace_root
 
 # Sezioni esposte (ordine stabile per list).
 SECTIONS = ("datasets", "marts", "checks", "codelists")
@@ -94,7 +94,7 @@ def _scan_repo(repo_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
-def list_registries(workspace: Path = WORKSPACE_ROOT) -> dict[str, Any]:
+def list_registries(workspace: Path | None = None) -> dict[str, Any]:
     """Elenca i registry committati nei repo del workspace.
 
     Usa ``workspace_repo_dirs()`` per includere repo annidati
@@ -106,6 +106,7 @@ def list_registries(workspace: Path = WORKSPACE_ROOT) -> dict[str, Any]:
     """
     from toolkit.registry.layout import workspace_repo_dirs
 
+    workspace = Path(workspace or resolve_workspace_root())
     repos: list[dict[str, Any]] = []
     if not workspace.is_dir():
         return {"repos": repos, "total_repos": 0}
@@ -122,7 +123,7 @@ def show_registry(
     repo: str,
     artifact: str,
     slug: str | None = None,
-    workspace: Path = WORKSPACE_ROOT,
+    workspace: Path | None = None,
 ) -> dict[str, Any]:
     """Mostra il registry (o una sezione) di un repo del workspace.
 
@@ -137,6 +138,7 @@ def show_registry(
     Raises:
         FileNotFoundError: se il repo/section non esiste nel workspace.
     """
+    workspace = Path(workspace or resolve_workspace_root())
     repo_dir = _resolve_repo_dir(repo, workspace)
     reg = load_repo_registry_typed(repo_dir) if repo_dir is not None else None
 

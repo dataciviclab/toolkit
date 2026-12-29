@@ -606,7 +606,7 @@ def _find_local_registry_path(repo: str) -> Path | None:
     from toolkit.core import paths as core_paths
     from toolkit.registry.layout import workspace_repo_dirs
 
-    for repo_dir in workspace_repo_dirs(core_paths.WORKSPACE_ROOT):
+    for repo_dir in workspace_repo_dirs(core_paths.resolve_workspace_root()):
         if repo_dir.name == repo:
             candidate = repo_dir / "registry" / "registry.json"
             if candidate.is_file():

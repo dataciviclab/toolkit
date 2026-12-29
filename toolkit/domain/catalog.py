@@ -21,7 +21,8 @@ from lab_connectors.gcs.paths import CLEAN_BUCKET, MART_BUCKET
 
 from toolkit.core.duckdb_shape import parquet_preview
 from toolkit.core.io import read_json_or_none, read_yaml
-from toolkit.core.paths import WORKSPACE_ROOT, parse_clean_filename as _parse_clean_filename
+from toolkit.core.paths import parse_clean_filename as _parse_clean_filename
+from toolkit.core.paths import resolve_workspace_root
 
 # ---------------------------------------------------------------------------
 # Costanti
@@ -79,7 +80,7 @@ def _find_latest_run_status(slug: str, runs_root: Path | None = None) -> str | N
     if runs_root is not None:
         runs_base = runs_root / "data" / "_runs" / slug
     else:
-        runs_base = WORKSPACE_ROOT / "out" / "data" / "_runs" / slug
+        runs_base = resolve_workspace_root() / "out" / "data" / "_runs" / slug
     if not runs_base.exists():
         return None
 
@@ -108,13 +109,14 @@ def _find_latest_run_status(slug: str, runs_root: Path | None = None) -> str | N
 # ---------------------------------------------------------------------------
 
 
-def _scan_workspace_parquets(workspace: Path = WORKSPACE_ROOT) -> list[dict[str, Any]]:
+def _scan_workspace_parquets(workspace: Path | None = None) -> list[dict[str, Any]]:
     """Scansiona il workspace per clean/mart parquet locali (solo repo dati).
 
     Ottimizzazione: invece di rglob sull'intero repo, scan solo le directory
     ``out/data/`` e ``data/`` dove i parquet vivono effettivamente. Evita
     di traversare directory massive (es. senato-akn con 13GB di dati raw).
     """
+    workspace = Path(workspace or resolve_workspace_root())
     if not workspace.is_dir():
         return []
 
@@ -210,7 +212,7 @@ def _scan_workspace_parquets(workspace: Path = WORKSPACE_ROOT) -> list[dict[str,
 
 
 def _scan_workspace_configs(
-    workspace: Path = WORKSPACE_ROOT,
+    workspace: Path | None = None,
     stage: str = "all",
 ) -> dict[str, dict[str, Any]]:
     """Scansiona dataset.yml nel workspace e restituisce metadata di pipeline.
@@ -227,6 +229,7 @@ def _scan_workspace_configs(
     """
     from toolkit.registry.layout import dataset_yml_slug, repo_dataset_dirs, workspace_repo_dirs
 
+    workspace = Path(workspace or resolve_workspace_root())
     # Nome dir DI → stage legacy (contratto pre-fusion).
     DI_STAGE = {"candidates": "candidates", "compose": "compose", "support_datasets": "support"}
 
@@ -302,7 +305,7 @@ def _scan_workspace_configs(
 
 
 def _scan_registries(
-    workspace: Path = WORKSPACE_ROOT,
+    workspace: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Scan unico dei registry: estrae GCS files + semantica in un solo pass.
 
@@ -314,6 +317,7 @@ def _scan_registries(
     from toolkit.registry.layout import workspace_repo_dirs
     from toolkit.registry.reader import load_repo_registry_typed
 
+    workspace = Path(workspace or resolve_workspace_root())
     gcs_files: list[dict[str, Any]] = []
     semantic: dict[str, dict[str, Any]] = {}
 
@@ -366,13 +370,13 @@ def _scan_registries(
     return gcs_files, semantic
 
 
-def _gcs_files_from_registry(workspace: Path = WORKSPACE_ROOT) -> list[dict[str, Any]]:
+def _gcs_files_from_registry(workspace: Path | None = None) -> list[dict[str, Any]]:
     """File GCS dai registry.json committati (wrapper per backward compat)."""
     gcs_files, _ = _scan_registries(workspace)
     return gcs_files
 
 
-def _scan_committed_catalogs(workspace: Path = WORKSPACE_ROOT) -> dict[str, dict[str, Any]]:
+def _scan_committed_catalogs(workspace: Path | None = None) -> dict[str, dict[str, Any]]:
     """Catalogo semantico committato (wrapper per backward compat)."""
     _, semantic = _scan_registries(workspace)
     return semantic
@@ -475,7 +479,7 @@ class CatalogResolver:
         # usato: il gcs_manifest.json è stato rimpiazzato dai registry.json
         # committati (fusion ADR — path GCS esatti per repo).
         self._manifest_url = manifest_url
-        self._workspace = Path(workspace or WORKSPACE_ROOT)
+        self._workspace = Path(workspace or resolve_workspace_root())
         self._include_local = include_local
         self._gcs_entries: list[dict[str, Any]] | None = None
         self._local_entries: list[dict[str, Any]] | None = None

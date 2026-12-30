@@ -48,6 +48,15 @@ def config_hash_for_year(base_dir: Path | None, year: int) -> str | None:
     return None
 
 
+def sha256_file(path: Path) -> str:
+    """SHA256 streaming di un file (senza caricarlo tutto in memoria)."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def write_metadata(
     folder: Path,
     data: dict[str, Any],

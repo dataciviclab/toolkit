@@ -4,7 +4,9 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.io import read_json_or_none
+from toolkit.core.metadata import sha256_bytes
 from toolkit.core.paths import METADATA, layer_year_dir
+from toolkit.core.publication import verify_publication
 from toolkit.core.validation import (
     ValidationResult,
     build_validation_summary,
@@ -82,6 +84,13 @@ def validate_raw_output(out_dir: Path, files_written: list[dict]) -> ValidationR
             errors.append(f"Cannot read file {fname}: {e}")
             continue
 
+        if isinstance(size, int) and size > 0 and len(content) != size:
+            errors.append(
+                f"Bytes mismatch for file: {fname} (declared={size}, actual={len(content)})"
+            )
+        if sha and sha256_bytes(content) != sha:
+            errors.append(f"sha256 mismatch for file: {fname}")
+
         if ext in TEXT_EXT:
             if not _looks_like_text(content):
                 errors.append(f"Expected text-like file but looks binary: {fname}")
@@ -103,12 +112,30 @@ def validate_raw_output(out_dir: Path, files_written: list[dict]) -> ValidationR
     return ValidationResult(ok=ok, errors=errors, warnings=warnings, summary=summary)
 
 
-def run_raw_validation(root: str | None, dataset: str, year: int, logger) -> dict[str, Any]:
-    out_dir = layer_year_dir(root, "raw", dataset, year)
+def run_raw_validation(
+    root: str | None,
+    dataset: str,
+    year: int,
+    logger,
+    *,
+    layer_dir: Path | None = None,
+) -> dict[str, Any]:
+    out_dir = (
+        Path(layer_dir) if layer_dir is not None else layer_year_dir(root, "raw", dataset, year)
+    )
     metadata = read_json_or_none(out_dir / METADATA) or {}
     files = metadata.get("files") or metadata.get("outputs") or []
 
     result = validate_raw_output(out_dir, files)
+    publication = verify_publication(out_dir)
+    if publication.status == "incoherent":
+        result = ValidationResult(
+            ok=False,
+            errors=[*result.errors, *publication.errors],
+            warnings=list(result.warnings),
+            summary=result.summary,
+            sections=result.sections,
+        )
 
     # Profilo RAW deludente ma run verde: il clean legge con hint ridotti e i
     # controlli a valle (scaffold, NOT NULL inferito, dateformat) si spengono.
@@ -130,6 +157,7 @@ def run_raw_validation(root: str | None, dataset: str, year: int, logger) -> dic
     enriched_summary = {
         "dataset": dataset,
         "year": year,
+        "publication": publication.to_dict(),
         **({"file": primary_file} if primary_file else {}),
         **({"encoding": hints["encoding_suggested"]} if hints.get("encoding_suggested") else {}),
         **({"delim": hints["delim_suggested"]} if hints.get("delim_suggested") else {}),

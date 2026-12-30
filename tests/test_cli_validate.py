@@ -76,6 +76,25 @@ def test_resolve_layers_mart_only():
 
 
 @pytest.mark.pure_unit
+def test_resolve_layers_raw_disabled():
+    import typer
+
+    from toolkit.cli.cmd_validate import _resolve_layers
+
+    class FakeCfg:
+        raw_disabled = True
+        is_mart_only = False
+
+        class mart:
+            tables = [1]
+
+    cfg = FakeCfg()
+    assert _resolve_layers(None, cfg) == ["clean", "mart"]
+    with pytest.raises(typer.BadParameter, match="raw.enabled: false"):
+        _resolve_layers("raw", cfg)
+
+
+@pytest.mark.pure_unit
 def test_run_layer_validation_unknown_raises():
     from toolkit.cli.cmd_validate import _run_layer_validation
 

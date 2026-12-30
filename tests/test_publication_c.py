@@ -707,3 +707,56 @@ def test_publish_false_discards_own_staging_for_raw_and_clean(tmp_path: Path) ->
     )
     assert not _staging_has_files(root)
     assert verify_publication(_layer_dir(root, "clean")).status == "valid"
+
+
+def test_standalone_validate_multi_year_flat(tmp_path: Path) -> None:
+    config_path, root = _write_project(
+        tmp_path,
+        years=[2024],
+        mart_tables=[{"name": "totale", "sql": "sql/mart.sql", "years": [2024]}],
+    )
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+
+    runner = CliRunner()
+    ok = runner.invoke(
+        app,
+        ["validate", "-c", str(config_path), "--year", "2024", "--layer", "mart", "--json"],
+    )
+    assert ok.exit_code == 0, ok.output
+    payload = json.loads(ok.output)
+    mart = payload["results"]["2024"]["mart"]
+    assert mart["passed"] is True
+    assert mart["summary"]["publication"]["status"] == "valid"
+
+    flat_file = root / "data" / "mart" / "demo" / "totale.parquet"
+    write_parquet(flat_file, "CREATE TABLE t AS SELECT 999 AS totale")
+    tampered = runner.invoke(
+        app,
+        ["validate", "-c", str(config_path), "--year", "2024", "--layer", "mart", "--json"],
+    )
+    assert tampered.exit_code != 0, tampered.output
+    payload = json.loads(tampered.output)
+    mart = payload["results"]["2024"]["mart"]
+    assert mart["passed"] is False
+    assert mart["summary"]["publication"]["status"] == "incoherent"
+    assert any("sha256" in error or "bytes diversi" in error for error in mart["errors"])
+
+
+def test_standalone_validate_clean_without_raw_warns_and_passes(tmp_path: Path) -> None:
+    import shutil
+
+    config_path, root = _write_project(tmp_path)
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+    shutil.rmtree(_layer_dir(root, "raw"))
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["validate", "-c", str(config_path), "--year", "2024", "--layer", "clean", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    clean = payload["results"]["2024"]["clean"]
+    assert clean["passed"] is True
+    assert any("Missing RAW dir" in warning for warning in clean["warnings"])
+    assert clean["summary"]["publication"]["status"] == "valid"

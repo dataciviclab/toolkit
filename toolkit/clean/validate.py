@@ -212,6 +212,7 @@ def validate_promotion(
     transition: TransitionConfig | None = None,
     logger=None,
     logical_clean_dir: str | Path | None = None,
+    require_raw: bool = True,
 ) -> ValidationResult:
     raw_path = Path(raw_dir)
     clean_path = Path(clean_dir)
@@ -227,8 +228,12 @@ def validate_promotion(
     warnings: list[str] = []
 
     clean_metadata_path = clean_path / METADATA
-    if not raw_path.exists():
-        errors.append(f"Missing RAW dir: {raw_path}")
+    raw_missing = not raw_path.exists()
+    if raw_missing:
+        if require_raw:
+            errors.append(f"Missing RAW dir: {raw_path}")
+        else:
+            warnings.append(f"Missing RAW dir: {raw_path} — controllo promozione RAW→CLEAN saltato")
     if not clean_metadata_path.exists():
         errors.append(f"Missing CLEAN metadata: {clean_metadata_path}")
     if errors:
@@ -240,14 +245,24 @@ def validate_promotion(
         )
 
     clean_metadata = read_json_or_none(clean_metadata_path) or {}
-    input_files = _input_files_from_clean_metadata(raw_path, clean_metadata)
-    missing_inputs = [path for path in input_files if not path.exists()]
-    if missing_inputs:
-        errors.append(f"Missing RAW input files used by CLEAN: {[p.name for p in missing_inputs]}")
-
     clean_profile = clean_metadata.get("output_profile")
     if not isinstance(clean_profile, dict):
         errors.append("CLEAN metadata missing output_profile")
+
+    input_files = (
+        _input_files_from_clean_metadata(raw_path, clean_metadata) if not raw_missing else []
+    )
+    missing_inputs = [path for path in input_files if not path.exists()]
+    if missing_inputs:
+        if require_raw:
+            errors.append(
+                f"Missing RAW input files used by CLEAN: {[p.name for p in missing_inputs]}"
+            )
+        else:
+            warnings.append(
+                "Missing RAW input files used by CLEAN: "
+                f"{[p.name for p in missing_inputs]} — controllo promozione RAW→CLEAN saltato"
+            )
 
     if errors:
         return ValidationResult(
@@ -255,6 +270,21 @@ def validate_promotion(
             errors=errors,
             warnings=warnings,
             summary={"raw_dir": raw_value, "clean_dir": clean_value},
+        )
+
+    if not require_raw and (raw_missing or missing_inputs):
+        skipped_reason = "raw_missing" if raw_missing else "raw_inputs_missing"
+        return ValidationResult(
+            ok=True,
+            errors=[],
+            warnings=warnings,
+            summary={
+                "raw_dir": raw_value,
+                "clean_dir": clean_value,
+                "clean_row_count": clean_profile.get("row_count"),
+                "skipped": skipped_reason,
+            },
+            sections={"transition": {"skipped": skipped_reason}},
         )
 
     read_cfg = _read_cfg_from_clean_metadata(clean_metadata)
@@ -333,6 +363,7 @@ def run_clean_validation(
     sample_mode: bool = False,
     layer_dir: Path | None = None,
     logical_dir: Path | None = None,
+    require_raw: bool = True,
 ) -> dict[str, Any]:
     final_dir = layer_year_dir(cfg.root, "clean", cfg.dataset, year)
     out_dir = Path(layer_dir) if layer_dir is not None else final_dir
@@ -470,6 +501,7 @@ def run_clean_validation(
             transition=transition,
             logger=logger,
             logical_clean_dir=reported_dir,
+            require_raw=require_raw,
         )
     publication = verify_publication(out_dir)
     merged_errors = result.errors + promotion_result.errors + list(publication.errors)

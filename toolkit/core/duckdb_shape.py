@@ -123,8 +123,8 @@ def parquet_row_counts(paths: list[Path]) -> list[int | None]:
             if not _is_s3_path(path) and not path.exists():
                 counts.append(None)
                 continue
+            assert_published_file(path)
             try:
-                assert_published_file(path)
                 result = con.execute(f"SELECT COUNT(*) FROM {_rel(path)}").fetchone()
                 counts.append(int(result[0]) if result else None)
             except Exception:

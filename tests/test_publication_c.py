@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from typer.testing import CliRunner
 
 from tests.helpers import write_parquet
 from toolkit.cli import cmd_run
-from toolkit.core.config import load_config
+from toolkit.core.config import ensure_dict, load_config
 from toolkit.cli.app import app
 from toolkit.core.publication import (
     PUBLICATION_MARKER,
@@ -117,7 +118,9 @@ def test_pipeline_success_publishes_atomically_and_single_metadata_write(
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         assert metadata.get("metadata_schema_version") == 1
         assert metadata.get(PUBLICATION_MARKER) == 1
-        assert verify_publication(directory).status == "valid"
+        check = verify_publication(directory)
+        assert check.status == "valid"
+        assert check.is_valid is True
         serialized = json.dumps(metadata, ensure_ascii=False)
         assert ".staging" not in serialized
         assert str(root) not in serialized
@@ -481,6 +484,7 @@ def test_remote_publications_are_explicitly_unverified() -> None:
             check = assert_published_file(source)
             assert check.status == REMOTE_UNVERIFIED_STATUS
             assert check.ok is True
+            assert check.is_valid is False
             assert any("solo locale" in warning for warning in check.warnings)
 
 
@@ -600,3 +604,106 @@ def test_partial_replace_crash_without_previous_metadata_is_never_valid(
     assert verify_publication(staged.final_dir).status == "missing_metadata"
     discard_staging(staged)
     assert not staged.final_dir.joinpath("metadata.json").exists()
+
+
+def test_parquet_row_counts_and_registry_propagate_integrity_error(tmp_path: Path) -> None:
+    from toolkit.core.duckdb_shape import parquet_row_counts
+    from toolkit.registry.layout import load_manifest
+    from toolkit.registry.schema_reader import clean_partition_rows
+
+    config_path, root = _write_project(tmp_path)
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+    clean_file = _layer_dir(root, "clean") / "demo_2024_clean.parquet"
+    write_parquet(clean_file, "CREATE TABLE t AS SELECT 999 AS valore")
+
+    manifest = load_manifest(config_path)
+    assert manifest is not None
+    with pytest.raises(PublicationIntegrityError):
+        parquet_row_counts([clean_file])
+    with pytest.raises(PublicationIntegrityError):
+        clean_partition_rows(manifest)
+
+
+def test_raw_validation_single_read_and_hash_pass(tmp_path: Path, monkeypatch) -> None:
+    import toolkit.core.publication as publication
+    import toolkit.raw.validate as raw_validate
+
+    config_path, root = _write_project(tmp_path)
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+
+    publication.clear_publication_cache()
+    read_calls: list[str] = []
+    real_read_bytes = Path.read_bytes
+
+    def _spy_read_bytes(self: Path) -> bytes:
+        read_calls.append(self.name)
+        return real_read_bytes(self)
+
+    hash_calls: list[int] = []
+    real_sha256_bytes = raw_validate.sha256_bytes
+
+    def _spy_sha256_bytes(payload: bytes) -> str:
+        hash_calls.append(len(payload))
+        return real_sha256_bytes(payload)
+
+    publication_hash_calls: list[str] = []
+    real_sha256_file = publication.sha256_file
+
+    def _spy_sha256_file(path: Path) -> str:
+        publication_hash_calls.append(Path(path).name)
+        return real_sha256_file(path)
+
+    monkeypatch.setattr(Path, "read_bytes", _spy_read_bytes)
+    monkeypatch.setattr(raw_validate, "sha256_bytes", _spy_sha256_bytes)
+    monkeypatch.setattr(publication, "sha256_file", _spy_sha256_file)
+
+    summary = raw_validate.run_raw_validation(
+        str(root),
+        "demo",
+        2024,
+        logging.getLogger("test.raw.single_pass"),
+    )
+    assert summary["passed"] is True
+    assert read_calls == ["input.csv"]
+    assert len(hash_calls) == 1
+    assert publication_hash_calls == []
+
+
+def test_publish_false_discards_own_staging_for_raw_and_clean(tmp_path: Path) -> None:
+    import toolkit.clean.run as clean_run
+    import toolkit.raw.run as raw_run
+
+    config_path, root = _write_project(tmp_path)
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    logger = logging.getLogger("test.publish.false")
+    config["raw"]["sources"][0]["args"]["path"] = str(tmp_path / "data" / "input.csv")
+
+    raw_run.run_raw(
+        "demo",
+        2024,
+        str(root),
+        config["raw"],
+        logger,
+        base_dir=tmp_path,
+        output_cfg=ensure_dict(config.get("output")),
+        clean_cfg=ensure_dict(config["clean"]),
+        publish=False,
+    )
+    assert not _staging_has_files(root)
+    assert not (_layer_dir(root, "raw") / "input.csv").exists()
+
+    assert cmd_run._run_pipeline(str(config_path), dry_run=False)["status"] == "passed"
+    clean_run.run_clean(
+        "demo",
+        2024,
+        str(root),
+        config["clean"],
+        logger,
+        base_dir=tmp_path,
+        output_cfg=ensure_dict(config.get("output")),
+        raw_sources=config["raw"].get("sources", []),
+        raw_enabled=True,
+        publish=False,
+    )
+    assert not _staging_has_files(root)
+    assert verify_publication(_layer_dir(root, "clean")).status == "valid"

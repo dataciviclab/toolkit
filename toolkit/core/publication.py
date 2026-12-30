@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -73,7 +74,18 @@ class PublicationCheck:
 
     @property
     def ok(self) -> bool:
+        """True se non c'è una contraddizione di integrità (``incoherent``).
+
+        Non implica che la pubblicazione sia valida: ``missing_metadata``,
+        ``legacy_unverified`` e ``remote_unverified`` sono leggibili ma non
+        verificate. Per la validità stretta usare ``is_valid``.
+        """
         return self.status != "incoherent"
+
+    @property
+    def is_valid(self) -> bool:
+        """True solo per una pubblicazione verificata strict (``valid``)."""
+        return self.status == "valid"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -321,6 +333,8 @@ def _verification_cache_key(
 def _verify_strict_outputs(
     directory: Path,
     raw_outputs: list[Any],
+    *,
+    file_digests: Mapping[str, tuple[str, int]] | None = None,
 ) -> tuple[PublicationCheck, frozenset[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -355,11 +369,15 @@ def _verify_strict_outputs(
                 f"dichiarati {normalized['bytes']}, trovati {actual_size}"
             )
             continue
-        try:
-            actual_sha = sha256_file(path)
-        except OSError as exc:
-            errors.append(f"output non leggibile: {normalized['file']} ({exc})")
-            continue
+        precomputed = file_digests.get(normalized["file"]) if file_digests else None
+        if precomputed is not None and precomputed[1] == actual_size:
+            actual_sha = precomputed[0]
+        else:
+            try:
+                actual_sha = sha256_file(path)
+            except OSError as exc:
+                errors.append(f"output non leggibile: {normalized['file']} ({exc})")
+                continue
         checked += 1
         if actual_sha != normalized["sha256"]:
             errors.append(
@@ -388,8 +406,15 @@ def verify_publication(
     layer_dir: str | Path,
     *,
     target_file: str | None = None,
+    file_digests: Mapping[str, tuple[str, int]] | None = None,
 ) -> PublicationCheck:
-    """Verifica coerenza di una pubblicazione (metadata + file + hash/bytes)."""
+    """Verifica coerenza di una pubblicazione (metadata + file + hash/bytes).
+
+    ``file_digests`` permette al chiamante che ha già letto e hashato un
+    output nella stessa invocazione di passare ``{file: (sha256, bytes)}`` ed
+    evitare una seconda passata completa. Se il digest manca o la dimensione
+    non coincide con lo stat corrente, si ricalcola dal file.
+    """
     directory = Path(layer_dir)
     metadata_path = directory / METADATA
     if not metadata_path.is_file():
@@ -425,7 +450,11 @@ def verify_publication(
     cache_key = _verification_cache_key(directory, metadata_path, raw_outputs)
     cached = _VERIFICATION_CACHE.get(cache_key)
     if cached is None:
-        check, declared_names = _verify_strict_outputs(directory, raw_outputs)
+        check, declared_names = _verify_strict_outputs(
+            directory,
+            raw_outputs,
+            file_digests=file_digests,
+        )
         if len(_VERIFICATION_CACHE) >= _VERIFICATION_CACHE_MAX:
             _VERIFICATION_CACHE.clear()
         _VERIFICATION_CACHE[cache_key] = (check, declared_names)

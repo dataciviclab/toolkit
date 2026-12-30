@@ -591,6 +591,9 @@ def run_clean(
         if own_staging:
             discard_staging(staged)
         raise
-    if own_staging and publish:
-        publish_staged(staged, logger=logger)
+    if own_staging:
+        if publish:
+            publish_staged(staged, logger=logger)
+        else:
+            discard_staging(staged)
     return result

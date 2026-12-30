@@ -41,7 +41,12 @@ def _starts_with_html(b: bytes) -> bool:
     return head.startswith(b"<!doctype html") or head.startswith(b"<html")
 
 
-def validate_raw_output(out_dir: Path, files_written: list[dict]) -> ValidationResult:
+def validate_raw_output(
+    out_dir: Path,
+    files_written: list[dict],
+    *,
+    file_digests: dict[str, tuple[str, int]] | None = None,
+) -> ValidationResult:
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -84,11 +89,14 @@ def validate_raw_output(out_dir: Path, files_written: list[dict]) -> ValidationR
             errors.append(f"Cannot read file {fname}: {e}")
             continue
 
+        actual_sha = sha256_bytes(content)
+        if file_digests is not None:
+            file_digests[fname] = (actual_sha, len(content))
         if isinstance(size, int) and size > 0 and len(content) != size:
             errors.append(
                 f"Bytes mismatch for file: {fname} (declared={size}, actual={len(content)})"
             )
-        if sha and sha256_bytes(content) != sha:
+        if sha and actual_sha != sha:
             errors.append(f"sha256 mismatch for file: {fname}")
 
         if ext in TEXT_EXT:
@@ -126,8 +134,9 @@ def run_raw_validation(
     metadata = read_json_or_none(out_dir / METADATA) or {}
     files = metadata.get("files") or metadata.get("outputs") or []
 
-    result = validate_raw_output(out_dir, files)
-    publication = verify_publication(out_dir)
+    file_digests: dict[str, tuple[str, int]] = {}
+    result = validate_raw_output(out_dir, files, file_digests=file_digests)
+    publication = verify_publication(out_dir, file_digests=file_digests)
     if publication.status == "incoherent":
         result = ValidationResult(
             ok=False,

@@ -11,7 +11,8 @@ from typing import Any
 
 from toolkit.core.io import read_json_or_none
 from toolkit.core.metadata import read_layer_metadata
-from toolkit.core.paths import METADATA
+from toolkit.core.paths import METADATA, layer_dataset_dir
+from toolkit.core.pipeline_run import latest_pipeline_run
 from toolkit.core.publication import PublicationIntegrityError, verify_publication
 from toolkit.core.run_records import get_run_dir
 
@@ -94,6 +95,9 @@ def _derive_attempt_artifact(
         }
     artifact = {
         "run_id": metadata.get("run_id") if isinstance(metadata, dict) else None,
+        "pipeline_run_id": (
+            metadata.get("pipeline_run_id") if isinstance(metadata, dict) else None
+        ),
         "publication": publication,
     }
     return attempt, artifact
@@ -250,6 +254,10 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     raw_metadata = read_layer_metadata(raw_dir)
     clean_metadata = read_json_or_none(clean_dir / METADATA) or {}
     mart_metadata = read_json_or_none(mart_dir / METADATA) or {}
+    if not mart_metadata and cfg.has_multi_year_mart:
+        mart_metadata = (
+            read_json_or_none(layer_dataset_dir(cfg.root, "mart", cfg.dataset) / METADATA) or {}
+        )
     if not isinstance(clean_metadata, dict):
         clean_metadata = {}
     if not isinstance(mart_metadata, dict):
@@ -321,6 +329,12 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             # (review_readiness legge columns/rules/row_count da qui).
             if layer_val:
                 layer_validations[layer_name] = layer_val
+
+    latest_pipeline: dict[str, Any] | None = None
+    try:
+        latest_pipeline = latest_pipeline_run(cfg.root, cfg.dataset)
+    except FileNotFoundError:
+        latest_pipeline = None
 
     return {
         "dataset": paths.get("dataset"),
@@ -401,6 +415,7 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             "years_seen": years_seen,
             "latest_run": latest_run or None,
             "latest_run_record": latest_run_record,
+            "latest_pipeline_run": latest_pipeline,
         },
         "warnings": warnings,
         "multi_year_hint": paths.get("_year_resolution"),
@@ -449,11 +464,25 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
         return validation.get(name)
 
     # --- Config check ---
+    config_ok = True
+    config_detail = "config parse ok"
+    try:
+        from toolkit.domain.preflight import run_config_check
+
+        config_file = str(config_path) if config_path else str(cfg.base_dir / "dataset.yml")
+        config_check = run_config_check(cfg, config_file)
+        config_ok = bool(config_check.get("ok", False))
+        if not config_ok:
+            errors = config_check.get("errors") or ["config non valido"]
+            config_detail = "; ".join(str(err) for err in errors[:3])
+    except Exception as exc:
+        config_ok = False
+        config_detail = f"config check fallito: {exc}"
     checks.append(
         {
             "check": "config_valid",
-            "ok": True,
-            "detail": "config parse ok",
+            "ok": config_ok,
+            "detail": config_detail,
         }
     )
 
@@ -753,6 +782,7 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
         "ok_count": ok_count,
         "fail_count": fail_count,
         "checks": checks,
+        "pipeline_run": s.get("run", {}).get("latest_pipeline_run"),
         "layers": {
             "raw": {
                 "validation": raw_val,

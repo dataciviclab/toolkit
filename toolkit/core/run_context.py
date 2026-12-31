@@ -93,11 +93,13 @@ class RunContext:
         *,
         root: Path | str,
         smoke: bool = False,
+        pipeline_run_id: str | None = None,
     ) -> None:
         self.dataset = dataset
         self.year = year
         self.root = Path(root)
         self.smoke = smoke
+        self.pipeline_run_id = pipeline_run_id
         self.run_id = (
             f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
         )
@@ -140,6 +142,7 @@ class RunContext:
             "year": self.year,
             "toolkit_version": _toolkit_version,
             "run_id": self.run_id,
+            "pipeline_run_id": self.pipeline_run_id,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "duration_seconds": _duration_seconds(self.started_at, self.finished_at),
@@ -155,6 +158,25 @@ class RunContext:
         if layer not in self.layers:
             raise ValueError(f"Unknown layer: {layer}")
         return self.layers[layer]
+
+    def set_layers_status(
+        self, layers: list[str] | tuple[str, ...] | set[str], status: str
+    ) -> None:
+        """Marca solo i layer ancora PENDING (NOT_RUN/SKIPPED/ABORTED)."""
+        if status not in {"NOT_RUN", "SKIPPED", "ABORTED"}:
+            raise ValueError(f"status layer non valido: {status!r}")
+        now = _now_iso()
+        changed = False
+        for layer in layers:
+            info = self._layer(layer)
+            if info["status"] != "PENDING":
+                continue
+            info["status"] = status
+            if status == "ABORTED" and info.get("started_at") is not None:
+                info["finished_at"] = now
+            changed = True
+        if changed:
+            self.save()
 
     def start_layer(self, layer: str) -> None:
         info = self._layer(layer)
@@ -222,13 +244,22 @@ class RunContext:
 
     def complete_run(self, *, success_with_warnings: bool = False) -> None:
         self.finished_at = _now_iso()
-        if self.status != "FAILED":
+        if self.status not in {"FAILED", "ABORTED"}:
             self.status = "SUCCESS_WITH_WARNINGS" if success_with_warnings else "SUCCESS"
         self.save()
 
     def fail_run(self, error_msg: str) -> None:
         self.finished_at = _now_iso()
         self.status = "FAILED"
+        self.error = error_msg
+        self.save()
+
+    def abort_run(self, error_msg: str) -> None:
+        """Chiude il run come ABORTED; no-op se già terminale."""
+        if self.status != "RUNNING":
+            return
+        self.finished_at = _now_iso()
+        self.status = "ABORTED"
         self.error = error_msg
         self.save()
 

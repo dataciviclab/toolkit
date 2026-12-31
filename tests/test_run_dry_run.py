@@ -51,7 +51,7 @@ def test_run_dry_run_prints_plan_and_creates_only_run_record(
 
     record = json.loads(records[0].read_text(encoding="utf-8"))
     assert record["status"] == "DRY_RUN"
-    assert record["layers"]["raw"]["status"] == "PENDING"
+    assert record["layers"]["raw"]["status"] == "NOT_RUN"
 
     assert not (root_dir / "data" / "raw" / "demo_ds" / "2022").exists()
     assert not (root_dir / "data" / "clean" / "demo_ds" / "2022").exists()

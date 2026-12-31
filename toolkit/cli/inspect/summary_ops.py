@@ -222,6 +222,7 @@ def summary(
                 "year": yr,
                 "layers": layers,
                 "record": record,
+                "pipeline_run": (s.get("run") or {}).get("latest_pipeline_run"),
                 "warnings": s.get("warnings", []),
             }
         )

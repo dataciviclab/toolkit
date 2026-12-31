@@ -117,8 +117,19 @@ def test_cli_version_flag() -> None:
 
 def test_cli_smoke_flag_parses(tmp_path: Path) -> None:
     """contract: --smoke flag e' accettato da run mart --dry-run."""
-    project_dir = tmp_path / "project-example"
-    config_path = _copy_project_example(project_dir)
+    from tests.helpers import make_dataset_yml, make_standard_sql
+
+    project_dir = tmp_path / "mart-only"
+    make_standard_sql(project_dir)
+    (project_dir / "sql" / "mart" / "mart_example.sql").write_text(
+        "select 1 as value", encoding="utf-8"
+    )
+    config_path = make_dataset_yml(
+        project_dir / "dataset.yml",
+        name="compose_demo",
+        clean_sql=None,
+        mart_tables=[("mart_example", "sql/mart/mart_example.sql")],
+    )
     runner = CliRunner()
     result = runner.invoke(
         app, ["run", "mart", "--config", str(config_path), "--dry-run", "--smoke"]

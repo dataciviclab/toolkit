@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.core.config import load_config
 from toolkit.core.pipeline_run import (
     list_pipeline_runs,
@@ -45,6 +46,7 @@ def _print_pipeline_run(record: dict) -> None:
             )
 
 
+@cli_guard
 def runs(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: first)"),
@@ -67,11 +69,7 @@ def runs(
 
     cfg = load_config(config)
     if pipeline_run_id:
-        try:
-            record = read_pipeline_run(cfg.root, cfg.dataset, pipeline_run_id)
-        except FileNotFoundError as exc:
-            typer.echo(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
+        record = read_pipeline_run(cfg.root, cfg.dataset, pipeline_run_id)
         if json_output:
             from toolkit.cli.common import echo_json
 
@@ -88,12 +86,7 @@ def runs(
 
     # Show specific run
     if run_id:
-        try:
-            record = read_run_record(run_dir, run_id)
-        except FileNotFoundError as exc:
-            typer.echo(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-
+        record = read_run_record(run_dir, run_id)
         if json_output:
             from toolkit.cli.common import echo_json
 

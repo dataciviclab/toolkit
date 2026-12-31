@@ -16,6 +16,7 @@ from typing import Any
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.scout.http import DEFAULT_TIMEOUT
 from toolkit.scout.probe import probe_url_routed
 
@@ -145,6 +146,7 @@ def scout_url(
     return None
 
 
+@cli_guard
 def scout(
     url: str = typer.Argument(..., help="URL da esplorare"),
     json_output: bool = typer.Option(False, "--json", help="Output in formato JSON"),
@@ -172,6 +174,7 @@ def scout(
 # ── preview subcommand ──────────────────────────────────────────────────────
 
 
+@cli_guard
 def preview(
     url: str = typer.Argument(..., help="URL del file dati remoto da profilare"),
     json_output: bool = typer.Option(False, "--json", help="Output in formato JSON"),

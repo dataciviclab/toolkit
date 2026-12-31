@@ -494,7 +494,7 @@ def test_run_mart_mart_only_ignores_stale_clean_dir(tmp_path: Path, runner) -> N
     result = runner.invoke(app, ["run", "mart", "--config", str(config_path)])
 
     assert result.exit_code != 0
-    assert "clean_input" in str(result.exception)
+    assert "clean_input" in result.output
     assert not (
         root_dir / "data" / "mart" / "compose_demo" / "2022" / "mart_example.parquet"
     ).exists()

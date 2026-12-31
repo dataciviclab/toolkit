@@ -27,10 +27,11 @@ import typer
 from lab_connectors.formatters import fmt_num
 from lab_connectors.gcs import https_url
 from lab_connectors.http import HttpClient
+from toolkit.cli.common import cli_guard
 from toolkit.core.config import load_config
 from toolkit.core.io import read_json_or_none
 from toolkit.core.paths import layer_year_dir
-from toolkit.core.publication import verify_publication
+from toolkit.core.publication import PublicationIntegrityError, verify_publication
 from toolkit.domain.provenance import (
     Chain,
     build_chain,
@@ -222,6 +223,7 @@ def _print_chain(
 # ---------------------------------------------------------------------------
 
 
+@cli_guard
 def provenance(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Dataset year (default: first)"),
@@ -258,8 +260,7 @@ def provenance(
     try:
         here = load(slug, layer, yr)
         if here.metadata is None:
-            typer.echo(f"metadata.json non trovato ({source}): {here.where}", err=True)
-            raise typer.Exit(code=1)
+            raise ValueError(f"metadata.json non trovato ({source}): {here.where}")
 
         found = (
             _load_parent(load, here.metadata, yr)
@@ -276,11 +277,9 @@ def provenance(
                     str(item) for item in side.publication.get("errors") or []
                 )
         if publication_errors:
-            typer.echo(
-                "pubblicazione incoerente: " + "; ".join(publication_errors),
-                err=True,
+            raise PublicationIntegrityError(
+                "pubblicazione incoerente: " + "; ".join(publication_errors)
             )
-            raise typer.Exit(code=1)
 
         parent = None
         if found is not None and found[1].metadata is not None:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from toolkit import runtime
 from toolkit.cli import cmd_run
 
 pytestmark = pytest.mark.contract
@@ -22,7 +23,13 @@ def _write_config(path: Path, *, fail_on_error: bool) -> None:
                 "dataset:",
                 '  name: "test_dataset"',
                 "  years: [2022]",
-                "raw: {}",
+                "raw:",
+                "  sources:",
+                "    - name: dummy",
+                "      type: local_file",
+                "      args:",
+                "        path: data/input.csv",
+                "        filename: input.csv",
                 "clean:",
                 '  sql: "sql/clean.sql"',
                 "mart:",
@@ -70,14 +77,14 @@ def test_run_stops_after_failed_validation_when_fail_on_error_true(
 
     calls = {"mart": 0}
 
-    monkeypatch.setattr(cmd_run, "run_raw", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cmd_run, "run_clean", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "run_raw", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "run_clean", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        cmd_run, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
+        runtime, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
     )
-    monkeypatch.setattr(cmd_run, "run_raw_validation", lambda *args, **kwargs: _ok_summary())
-    monkeypatch.setattr(cmd_run, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
-    monkeypatch.setattr(cmd_run, "run_mart_validation", lambda *args, **kwargs: _ok_summary())
+    monkeypatch.setattr(runtime, "run_raw_validation", lambda *args, **kwargs: _ok_summary())
+    monkeypatch.setattr(runtime, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
+    monkeypatch.setattr(runtime, "run_mart_validation", lambda *args, **kwargs: _ok_summary())
 
     with pytest.raises(cmd_run.ValidationGateError):
         cmd_run.run(step="all", config=str(config_path))
@@ -97,14 +104,14 @@ def test_run_continues_after_failed_validation_when_fail_on_error_false(
 
     calls = {"mart": 0}
 
-    monkeypatch.setattr(cmd_run, "run_raw", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cmd_run, "run_clean", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "run_raw", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "run_clean", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        cmd_run, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
+        runtime, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
     )
-    monkeypatch.setattr(cmd_run, "run_raw_validation", lambda *args, **kwargs: _ok_summary())
-    monkeypatch.setattr(cmd_run, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
-    monkeypatch.setattr(cmd_run, "run_mart_validation", lambda *args, **kwargs: _ok_summary())
+    monkeypatch.setattr(runtime, "run_raw_validation", lambda *args, **kwargs: _ok_summary())
+    monkeypatch.setattr(runtime, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
+    monkeypatch.setattr(runtime, "run_mart_validation", lambda *args, **kwargs: _ok_summary())
 
     cmd_run.run(step="all", config=str(config_path))
 
@@ -129,16 +136,16 @@ def test_run_skips_layer_on_execution_failure_when_fail_on_error_false(
         calls["raw"] += 1
         raise RuntimeError("simulated source unreachable")
 
-    monkeypatch.setattr(cmd_run, "run_raw", _failing_raw)
+    monkeypatch.setattr(runtime, "run_raw", _failing_raw)
     monkeypatch.setattr(
-        cmd_run, "run_clean", lambda *args, **kwargs: calls.__setitem__("clean", calls["clean"] + 1)
+        runtime, "run_clean", lambda *args, **kwargs: calls.__setitem__("clean", calls["clean"] + 1)
     )
     monkeypatch.setattr(
-        cmd_run, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
+        runtime, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
     )
-    monkeypatch.setattr(cmd_run, "run_raw_validation", lambda *args, **kwargs: _failed_summary())
-    monkeypatch.setattr(cmd_run, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
-    monkeypatch.setattr(cmd_run, "run_mart_validation", lambda *args, **kwargs: _failed_summary())
+    monkeypatch.setattr(runtime, "run_raw_validation", lambda *args, **kwargs: _failed_summary())
+    monkeypatch.setattr(runtime, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
+    monkeypatch.setattr(runtime, "run_mart_validation", lambda *args, **kwargs: _failed_summary())
 
     # Non deve lanciare eccezione — skip del layer invece di crash
     cmd_run.run(step="all", config=str(config_path))
@@ -166,15 +173,15 @@ def test_run_skips_mart_after_clean_failure_when_fail_on_error_false(
         raise RuntimeError("simulated clean failure")
 
     monkeypatch.setattr(
-        cmd_run, "run_raw", lambda *args, **kwargs: calls.__setitem__("raw", calls["raw"] + 1)
+        runtime, "run_raw", lambda *args, **kwargs: calls.__setitem__("raw", calls["raw"] + 1)
     )
-    monkeypatch.setattr(cmd_run, "run_clean", _failing_clean)
+    monkeypatch.setattr(runtime, "run_clean", _failing_clean)
     monkeypatch.setattr(
-        cmd_run, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
+        runtime, "run_mart", lambda *args, **kwargs: calls.__setitem__("mart", calls["mart"] + 1)
     )
-    monkeypatch.setattr(cmd_run, "run_raw_validation", lambda *args, **kwargs: _ok_summary())
-    monkeypatch.setattr(cmd_run, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
-    monkeypatch.setattr(cmd_run, "run_mart_validation", lambda *args, **kwargs: _ok_summary())
+    monkeypatch.setattr(runtime, "run_raw_validation", lambda *args, **kwargs: _ok_summary())
+    monkeypatch.setattr(runtime, "run_clean_validation", lambda *args, **kwargs: _failed_summary())
+    monkeypatch.setattr(runtime, "run_mart_validation", lambda *args, **kwargs: _ok_summary())
 
     cmd_run.run(step="all", config=str(config_path))
 
@@ -365,13 +372,13 @@ def test_execute_pipeline_validates_via_context_not_direct_calls(
         call_counts["mart"] += 1
         return _ok_summary()
 
-    monkeypatch.setattr(cmd_run, "run_raw_validation", _counting_raw)
-    monkeypatch.setattr(cmd_run, "run_clean_validation", _counting_clean)
-    monkeypatch.setattr(cmd_run, "run_mart_validation", _counting_mart)
+    monkeypatch.setattr(runtime, "run_raw_validation", _counting_raw)
+    monkeypatch.setattr(runtime, "run_clean_validation", _counting_clean)
+    monkeypatch.setattr(runtime, "run_mart_validation", _counting_mart)
 
-    monkeypatch.setattr(cmd_run, "run_raw", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cmd_run, "run_clean", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cmd_run, "run_mart", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "run_raw", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "run_clean", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "run_mart", lambda *args, **kwargs: None)
 
     # Mock config check per evitare che fallisca su config minimale
     monkeypatch.setattr(
@@ -472,8 +479,8 @@ def test_readiness_computed_after_multi_year_mart(tmp_path: Path, monkeypatch) -
     def _fake_multi_year(*args, **kwargs):
         events.append("multi_year_mart")
 
-    monkeypatch.setattr(cmd_run, "run_year", _fake_run_year)
-    monkeypatch.setattr(cmd_run, "_maybe_run_multi_year_mart", _fake_multi_year)
+    monkeypatch.setattr(runtime, "run_year", _fake_run_year)
+    monkeypatch.setattr(runtime, "maybe_run_multi_year_mart", _fake_multi_year)
     monkeypatch.setattr(
         "toolkit.domain.preflight.run_config_check",
         lambda *args, **kwargs: {"ok": True, "errors": [], "warnings": [], "slug": "test"},

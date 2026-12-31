@@ -10,6 +10,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from toolkit import runtime
 from toolkit.cli import cmd_run
 from toolkit.cli.app import app
 from toolkit.core.pipeline_run import (
@@ -475,7 +476,7 @@ def test_exception_outside_layer_marks_child_failed(tmp_path: Path, monkeypatch)
     def _boom(*args, **kwargs):
         raise RuntimeError("boom dopo raw")
 
-    monkeypatch.setattr(cmd_run, "_scaffold_clean_after_raw", _boom)
+    monkeypatch.setattr(runtime, "scaffold_clean_after_raw", _boom)
     results = cmd_run._run_pipeline(str(config_path), dry_run=False)
     assert results["status"] == "failed"
     record = read_pipeline_run(root, "demo", results["pipeline_run_id"])
@@ -493,7 +494,7 @@ def test_probe_exception_finalizes_parent_and_child(tmp_path: Path, monkeypatch)
     def _boom(*args, **kwargs):
         raise RuntimeError("boom probe")
 
-    monkeypatch.setattr(cmd_run, "_run_probe", _boom)
+    monkeypatch.setattr(runtime, "run_probe", _boom)
     results = cmd_run._run_pipeline(str(config_path), step="probe", dry_run=False)
     assert results["status"] == "failed"
     record = read_pipeline_run(root, "demo", results["pipeline_run_id"])

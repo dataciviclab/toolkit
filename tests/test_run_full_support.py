@@ -156,17 +156,17 @@ support:
     )
 
     # Spy: run_year non deve essere chiamata per il support (skip)
-    import toolkit.cli.cmd_run as cmd_run_mod
+    import toolkit.runtime as runtime_mod
 
     support_runs: list[int] = []
-    orig_run_year = cmd_run_mod.run_year
+    orig_run_year = runtime_mod.run_year
 
     def spy_run_year(cfg, year, **kwargs):
         if getattr(cfg, "dataset", None) == "support_ds":
             support_runs.append(year)
         return orig_run_year(cfg, year, **kwargs)
 
-    monkeypatch.setattr(cmd_run_mod, "run_year", spy_run_year)
+    monkeypatch.setattr(runtime_mod, "run_year", spy_run_year)
 
     result = runner.invoke(
         app,
@@ -234,10 +234,10 @@ support:
         encoding="utf-8",
     )
 
-    import toolkit.cli.cmd_run as cmd_run_mod
+    import toolkit.runtime as runtime_mod
 
     support_runs: list[int] = []
-    orig_run_year = cmd_run_mod.run_year
+    orig_run_year = runtime_mod.run_year
 
     def spy_run_year(cfg, year, **kwargs):
         if getattr(cfg, "dataset", None) == "support_ds":
@@ -252,7 +252,7 @@ support:
             return _FakeSupportCtx()
         return orig_run_year(cfg, year, **kwargs)
 
-    monkeypatch.setattr(cmd_run_mod, "run_year", spy_run_year)
+    monkeypatch.setattr(runtime_mod, "run_year", spy_run_year)
 
     result = runner.invoke(
         app,

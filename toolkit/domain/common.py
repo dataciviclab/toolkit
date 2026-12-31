@@ -166,3 +166,60 @@ def format_profile_preview(summary: dict[str, object] | None) -> str:
         f"columns={summary.get('columns_count')} "
         f"preview={', '.join(rendered_columns) if rendered_columns else '-'}{suffix}"
     )
+
+
+def planned_layers(step: str, *, raw_disabled: bool = False) -> list[str]:
+    if step == "all":
+        layers = ["raw", "clean", "mart"]
+    elif step == "raw":
+        layers = ["raw"]
+    else:
+        layers = [step]
+    if raw_disabled:
+        layers = [layer for layer in layers if layer != "raw"]
+    return layers
+
+
+def layers_from_start(layers: list[str], start_from_layer: str | None) -> list[str]:
+    if start_from_layer is None:
+        return layers
+    if start_from_layer not in layers:
+        raise ValueError(f"Cannot start from layer '{start_from_layer}' for planned steps {layers}")
+    return layers[layers.index(start_from_layer) :]
+
+
+def validate_execution_plan(cfg, step: str) -> list[str]:
+    layers = planned_layers(step, raw_disabled=cfg.raw_disabled)
+    if step == "raw" and cfg.raw_disabled:
+        raise ValueError(
+            "raw is disabled for this dataset (raw.enabled=false); "
+            "the compose reads its inputs from `support` in the CLEAN layer."
+        )
+    if step == "all" and cfg.is_mart_only:
+        raise ValueError(
+            "run all is not supported for mart-only / compose-only configs; "
+            "use: toolkit run mart --config ...",
+        )
+    if "clean" in layers:
+        if cfg.is_mart_only:
+            raise ValueError(
+                "run clean is not supported for mart-only / compose-only configs; "
+                "use: toolkit run mart --config ...",
+            )
+        clean_sql = cfg.resolve(cfg.clean.sql)
+        if not clean_sql.exists():
+            raise ValueError(
+                f"CLEAN SQL file not found: {clean_sql}\n"
+                "This config is not bootstrapped yet.\n"
+                "Run: toolkit run raw -c <config> -y <year>\n"
+                "Then review sql/clean.sql and run: toolkit run all ..."
+            )
+    if "mart" in layers:
+        tables = cfg.mart.tables or []
+        if not isinstance(tables, list) or not tables:
+            raise ValueError("mart.tables missing or empty in dataset.yml")
+        for table in tables:
+            sql_path = cfg.resolve(table.sql if hasattr(table, "sql") else None)
+            if not sql_path.exists():
+                raise FileNotFoundError(f"MART SQL file not found: {sql_path}")
+    return layers

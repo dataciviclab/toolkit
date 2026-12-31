@@ -402,3 +402,166 @@ def run_preflight(
             )
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# Probe e prerequisiti fail-closed degli step (usati dal kernel runtime)
+# ---------------------------------------------------------------------------
+
+
+def run_probe(cfg, year: int, logger, pool=None) -> None:
+    """Verifica raggiungibilità fonti remote per un anno (step probe)."""
+    from toolkit.domain.source_utils import (
+        resolve_source as _resolve_source,
+        source_applies_to_year as _source_applies_to_year,
+    )
+    from toolkit.scout.pool import ProbePool, probe_fmt
+
+    sources = cfg.raw.sources
+    if not sources:
+        logger.info("PROBE | nessuna fonte remota da verificare")
+        return
+    own_pool = pool is None
+    pool = pool or ProbePool(workers=8, circuit_threshold=3)
+    try:
+        futures = []
+        for src in sources:
+            if not _source_applies_to_year(src, year):
+                continue
+            resolved = _resolve_source(src, year)
+            stype, name, args = resolved["stype"], resolved["name"], resolved["args"]
+            if stype in ("http_file", "http_post_file"):
+                url = resolved["url"]
+                if url:
+                    futures.append(pool.submit(url, dataset=name))
+            elif stype == "ckan":
+                portal_url = args.get("portal_url", "")
+                portal = portal_url.replace("{year}", str(year)) if portal_url else ""
+                if portal:
+                    futures.append(pool.submit(portal, dataset=name))
+        for result in pool.as_completed(futures):
+            if result.reachable:
+                logger.info(
+                    "PROBE | %s -> HTTP %s (%s)",
+                    result.dataset,
+                    result.status_code,
+                    probe_fmt(result.content_type),
+                )
+            elif result.circuit_open:
+                logger.warning("PROBE | %s -> CIRCUIT OPEN (%s)", result.dataset, result.error)
+            elif result.error:
+                logger.warning("PROBE | %s -> unreachable: %s", result.dataset, result.error)
+            elif result.status_code:
+                logger.warning(
+                    "PROBE | %s -> HTTP %s %s", result.dataset, result.status_code, result.url
+                )
+    finally:
+        if own_pool:
+            pool.close()
+
+
+def _latest_layer_attempt(cfg, year: int, layer: str) -> tuple[str | None, dict[str, Any]]:
+    from toolkit.core.run_records import get_run_dir, list_runs
+
+    run_dir = get_run_dir(Path(cfg.root), cfg.dataset, year)
+    if not run_dir.is_dir():
+        return None, {}
+    for record in list_runs(run_dir):
+        info = (record.get("layers") or {}).get(layer) or {}
+        status = info.get("status")
+        if status not in {"SUCCESS", "SUCCESS_WITH_WARNINGS", "FAILED"}:
+            continue
+        validation = (record.get("validations") or {}).get(layer) or {}
+        return status, validation
+    return None, {}
+
+
+def _check_publication_prereq(
+    cfg, year: int, layer: str, *, allow_legacy: bool
+) -> tuple[list[str], list[dict[str, Any]]]:
+    from toolkit.core.io import read_json_or_none
+    from toolkit.core.metadata import config_hash_for_year
+    from toolkit.core.paths import METADATA, layer_year_dir
+    from toolkit.core.publication import verify_publication
+
+    issues: list[str] = []
+    waivers: list[dict[str, Any]] = []
+    layer_dir = layer_year_dir(cfg.root, layer, cfg.dataset, year)
+    check = verify_publication(layer_dir)
+    if check.status in {"incoherent", "missing_metadata"}:
+        detail = "; ".join(check.errors) or "; ".join(check.warnings) or check.status
+        issues.append(f"{layer} {year}: prerequisito non valido ({check.status}): {detail}")
+        return issues, waivers
+    if check.status == "legacy_unverified":
+        waiver = {"layer": layer, "year": year, "status": check.status, "reason": "allow_legacy"}
+        if allow_legacy:
+            waivers.append(waiver)
+        else:
+            issues.append(
+                f"{layer} {year}: pubblicazione legacy non verificata "
+                "(usa --allow-legacy per ammetterla esplicitamente)"
+            )
+            return issues, waivers
+    meta = read_json_or_none(layer_dir / METADATA) or {}
+    expected_hash = config_hash_for_year(cfg.base_dir, year)
+    recorded_hash = meta.get("config_hash") if isinstance(meta, dict) else None
+    if expected_hash and check.status == "valid" and recorded_hash != expected_hash:
+        issues.append(
+            f"{layer} {year}: pubblicazione stale (config_hash diverso dalla config corrente)"
+        )
+    status, validation = _latest_layer_attempt(cfg, year, layer)
+    if status == "FAILED" or validation.get("passed") is False:
+        issues.append(f"{layer} {year}: validazione fallita")
+    return issues, waivers
+
+
+def _check_support_prereq(cfg) -> list[str]:
+    from toolkit.core.config import ensure_dict
+    from toolkit.core.support import resolve_support_payloads
+
+    if not cfg.support:
+        return []
+    issues: list[str] = []
+    try:
+        payloads = resolve_support_payloads(
+            ensure_dict(cfg.support), require_exists=True, root=Path(cfg.root)
+        )
+        for payload in payloads:
+            if payload.get("all_outputs_exist") is False:
+                issues.append(f"support {payload.get('name')}: output mancante")
+    except Exception as exc:
+        issues.append(f"support: {exc}")
+    return issues
+
+
+def check_step_prerequisites(
+    cfg, selected_years: list[int], *, step: str, allow_legacy: bool = False
+) -> tuple[list[str], list[dict[str, Any]]]:
+    issues: list[str] = []
+    waivers: list[dict[str, Any]] = []
+    if step == "clean":
+        if cfg.raw_disabled:
+            issues.extend(_check_support_prereq(cfg))
+        else:
+            for year in selected_years:
+                layer_issues, layer_waivers = _check_publication_prereq(
+                    cfg, year, "raw", allow_legacy=allow_legacy
+                )
+                issues.extend(layer_issues)
+                waivers.extend(layer_waivers)
+            issues.extend(_check_support_prereq(cfg))
+    elif step == "mart":
+        required_years = list(selected_years)
+        for table in cfg.mart.tables or []:
+            for year in getattr(table, "years", None) or []:
+                if year not in required_years:
+                    required_years.append(int(year))
+        if not cfg.is_mart_only:
+            for year in required_years:
+                layer_issues, layer_waivers = _check_publication_prereq(
+                    cfg, year, "clean", allow_legacy=allow_legacy
+                )
+                issues.extend(layer_issues)
+                waivers.extend(layer_waivers)
+        issues.extend(_check_support_prereq(cfg))
+    return issues, waivers

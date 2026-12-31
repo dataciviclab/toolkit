@@ -124,8 +124,7 @@ def test_smoke_years_filter_rejects_unconfigured_year(
         ],
     )
     assert result.exit_code != 0
-    assert result.exception is not None
-    assert "Year(s) not configured" in str(result.exception)
+    assert "Year(s) not configured" in result.output
 
 
 @pytest.mark.smoke

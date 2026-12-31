@@ -116,12 +116,8 @@ def runs(
                 typer.echo(f"  {lname}: {status}")
         return
 
-    # List recent runs
-    if not run_dir.exists():
-        typer.echo("Nessun run trovato.")
-        return
-
-    run_files = sorted(run_dir.glob("*.json"), reverse=True)[:limit]
+    # List recent runs (YearRun e PipelineRun sono due viste dello stesso dataset)
+    run_files = sorted(run_dir.glob("*.json"), reverse=True)[:limit] if run_dir.exists() else []
     records = []
     for f in run_files:
         rid = f.stem
@@ -137,25 +133,28 @@ def runs(
         echo_json(records)
         return
 
-    if not records:
+    pipeline_runs = list_pipeline_runs(cfg.root, cfg.dataset, limit=limit)
+    if not records and not pipeline_runs:
         typer.echo("Nessun run trovato.")
         return
 
-    typer.echo(f"Ultimi {len(records)} run per {cfg.dataset}/{yr}:")
-    typer.echo("")
-    for rec in records:
-        rid = (rec.get("run_id") or "?")[:12]
-        status = rec.get("status", "?")
-        started = (rec.get("started_at") or "?")[:19]
-        layers = rec.get("layers", {})
-        layer_status = ",".join(
-            f"{ln}:{layers.get(ln, {}).get('status', '?')[:4]}" for ln in ("raw", "clean", "mart")
-        )
-        typer.echo(f"  {rid}  {status:<20} {started}  {layer_status}")
-
-    pipeline_runs = list_pipeline_runs(cfg.root, cfg.dataset, limit=limit)
-    if pipeline_runs:
+    if records:
+        typer.echo(f"Ultimi {len(records)} run per {cfg.dataset}/{yr}:")
         typer.echo("")
+        for rec in records:
+            rid = (rec.get("run_id") or "?")[:12]
+            status = rec.get("status", "?")
+            started = (rec.get("started_at") or "?")[:19]
+            layers = rec.get("layers", {})
+            layer_status = ",".join(
+                f"{ln}:{layers.get(ln, {}).get('status', '?')[:4]}"
+                for ln in ("raw", "clean", "mart")
+            )
+            typer.echo(f"  {rid}  {status:<20} {started}  {layer_status}")
+
+    if pipeline_runs:
+        if records:
+            typer.echo("")
         typer.echo(f"Pipeline run recenti per {cfg.dataset}:")
         for rec in pipeline_runs:
             pid = rec.get("pipeline_run_id") or "?"

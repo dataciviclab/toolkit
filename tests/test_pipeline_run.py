@@ -399,3 +399,22 @@ def test_failed_step_marks_remaining_layers_skipped(tmp_path: Path) -> None:
     assert child["status"] == "FAILED"
     assert child["layers"]["clean"]["status"] == "FAILED"
     assert child["layers"]["mart"]["status"] == "SKIPPED"
+
+
+def test_inspect_runs_lists_pipeline_only_without_year_runs(tmp_path: Path) -> None:
+    config_path, root = _write_dataset(tmp_path)
+    pipeline = PipelineRunContext("demo", root=root, steps=["clean"])
+    pipeline.record_stage(
+        "config_check",
+        execution="SUCCESS",
+        validation="FAILED",
+        publication="NOT_APPLICABLE",
+        error="config rotta",
+    )
+    pipeline.finish(status="FAILED", error="config rotta")
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["inspect", "runs", "-c", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert pipeline.pipeline_run_id in result.output
+    assert "Pipeline run recenti" in result.output

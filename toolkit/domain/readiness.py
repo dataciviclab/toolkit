@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from toolkit.core.io import read_json_or_none
+from toolkit.core.metadata import read_layer_metadata
+from toolkit.core.paths import METADATA
+from toolkit.core.publication import PublicationIntegrityError, verify_publication
 from toolkit.core.run_records import get_run_dir
 
 from toolkit.domain.inspect_utils import (
@@ -43,6 +46,77 @@ def _run_file_started_at(path: Path) -> datetime | None:
         return None
 
 
+def _not_applicable_publication() -> dict[str, Any]:
+    return {
+        "status": "not_applicable",
+        "errors": [],
+        "warnings": [],
+        "checked": 0,
+        "outputs": [],
+    }
+
+
+def _publication_from_paths(
+    layer_paths: dict[str, Any],
+    *,
+    applicable: bool,
+    layer_dir: Path,
+) -> dict[str, Any]:
+    if not applicable:
+        return _not_applicable_publication()
+    publication = layer_paths.get("publication")
+    if isinstance(publication, dict):
+        return publication
+    return verify_publication(layer_dir).to_dict()
+
+
+def _derive_attempt_artifact(
+    layer_name: str,
+    latest_run_record: dict[str, Any] | None,
+    metadata: dict[str, Any],
+    publication: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Vista derivata: ultimo tentativo YearRun vs artefatto corrente.
+
+    Nessun nuovo dato persistito: il tentativo viene dal run record, il
+    produttore dell'artefatto da ``metadata.run_id``.
+    """
+    attempt: dict[str, Any] | None = None
+    if latest_run_record:
+        layer_info = (latest_run_record.get("layers") or {}).get(layer_name) or {}
+        layer_val = (latest_run_record.get("validations") or {}).get(layer_name) or {}
+        attempt = {
+            "run_id": latest_run_record.get("run_id"),
+            "started_at": latest_run_record.get("started_at"),
+            "status": latest_run_record.get("status"),
+            "layer_status": layer_info.get("status"),
+            "validation_passed": layer_val.get("passed"),
+        }
+    artifact = {
+        "run_id": metadata.get("run_id") if isinstance(metadata, dict) else None,
+        "publication": publication,
+    }
+    return attempt, artifact
+
+
+def _layer_state(
+    *,
+    applicable: bool,
+    exists: bool,
+    publication: dict[str, Any],
+) -> str:
+    if not applicable:
+        return "not_applicable"
+    status = publication.get("status")
+    if status == "incoherent":
+        return "incoherent"
+    if not exists:
+        return "missing"
+    if status == "missing_metadata":
+        return "missing_metadata"
+    return "present"
+
+
 # ---------------------------------------------------------------------------
 # run_state
 # ---------------------------------------------------------------------------
@@ -59,7 +133,7 @@ def run_state(config_path: str, year: int | None = None) -> dict[str, Any]:
     """
     cfg = load_config(config_path)
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
-    paths = _payload_for_year(cfg, _target_year)
+    paths = _payload_for_year(cfg, _target_year, include_publication=False)
 
     run_dir = Path(paths["paths"]["run_dir"])
     run_files = sorted(run_dir.glob("*.json")) if run_dir.exists() else []
@@ -138,6 +212,7 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     raw_paths = paths["paths"]["raw"]
     clean_paths = paths["paths"]["clean"]
     mart_paths = paths["paths"]["mart"]
+    mart_tables = cfg.mart.tables
     run_dir = Path(paths["paths"]["run_dir"])
 
     raw_dir = Path(raw_paths["dir"])
@@ -160,15 +235,50 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
     if latest_run_path and Path(latest_run_path).exists():
         latest_run_record = read_json_or_none(Path(latest_run_path))
 
+    raw_applicable = not (cfg.is_mart_only or cfg.raw_disabled)
+    clean_applicable = not cfg.is_mart_only
+    mart_applicable = bool(mart_tables)
+    raw_publication = _publication_from_paths(
+        raw_paths, applicable=raw_applicable, layer_dir=raw_dir
+    )
+    clean_publication = _publication_from_paths(
+        clean_paths, applicable=clean_applicable, layer_dir=clean_dir
+    )
+    mart_publication = _publication_from_paths(
+        mart_paths, applicable=mart_applicable, layer_dir=mart_dir
+    )
+    raw_metadata = read_layer_metadata(raw_dir)
+    clean_metadata = read_json_or_none(clean_dir / METADATA) or {}
+    mart_metadata = read_json_or_none(mart_dir / METADATA) or {}
+    if not isinstance(clean_metadata, dict):
+        clean_metadata = {}
+    if not isinstance(mart_metadata, dict):
+        mart_metadata = {}
+    raw_attempt, raw_artifact = _derive_attempt_artifact(
+        "raw", latest_run_record, raw_metadata, raw_publication
+    )
+    clean_attempt, clean_artifact = _derive_attempt_artifact(
+        "clean", latest_run_record, clean_metadata, clean_publication
+    )
+    mart_attempt, mart_artifact = _derive_attempt_artifact(
+        "mart", latest_run_record, mart_metadata, mart_publication
+    )
+
     warnings: list[str] = []
-    if primary_output_file and not _exists(primary_output_path):
+    if raw_applicable and primary_output_file and not _exists(primary_output_path):
         warnings.append("raw_output_missing")
-    if not _exists(clean_paths.get("output")):
+    if clean_applicable and not _exists(clean_paths.get("output")):
         warnings.append("clean_output_missing")
-    if mart_outputs and missing_mart_outputs:
+    if mart_applicable and mart_outputs and missing_mart_outputs:
         warnings.append("mart_outputs_missing")
     if latest_run_path and not _exists(latest_run_path):
         warnings.append("latest_run_record_missing")
+    if raw_publication.get("status") == "incoherent":
+        warnings.append("raw_publication_incoherent")
+    if clean_publication.get("status") == "incoherent":
+        warnings.append("clean_publication_incoherent")
+    if mart_publication.get("status") == "incoherent":
+        warnings.append("mart_publication_incoherent")
 
     # Estrai layer run status + validation completa dal run record (se presente)
     layer_run_statuses: dict[str, dict[str, Any]] = {}
@@ -221,6 +331,16 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
                 "dir": str(raw_dir),
                 "dir_exists": raw_dir.exists(),
                 "metadata_exists": _exists(raw_paths.get("metadata")),
+                "state": _layer_state(
+                    applicable=raw_applicable,
+                    exists=_exists(primary_output_path)
+                    if primary_output_file
+                    else raw_dir.exists(),
+                    publication=raw_publication,
+                ),
+                "publication": raw_publication,
+                "attempt": raw_attempt,
+                "artifact": raw_artifact,
                 "primary_output_file": primary_output_file,
                 "primary_output_exists": _exists(primary_output_path),
                 "suggested_read_exists": (paths.get("raw_hints") or {}).get(
@@ -240,6 +360,14 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             "clean": {
                 "dir": str(clean_dir),
                 "dir_exists": clean_dir.exists(),
+                "state": _layer_state(
+                    applicable=clean_applicable,
+                    exists=_exists(clean_paths.get("output")),
+                    publication=clean_publication,
+                ),
+                "publication": clean_publication,
+                "attempt": clean_attempt,
+                "artifact": clean_artifact,
                 "output": clean_paths.get("output"),
                 "output_exists": _exists(clean_paths.get("output")),
                 "metadata_exists": _exists(clean_paths.get("metadata")),
@@ -249,6 +377,14 @@ def summary(config_path: str | None = None, year: int | None = None) -> dict[str
             "mart": {
                 "dir": str(mart_dir),
                 "dir_exists": mart_dir.exists(),
+                "state": _layer_state(
+                    applicable=mart_applicable,
+                    exists=any(_exists(o) for o in mart_outputs),
+                    publication=mart_publication,
+                ),
+                "publication": mart_publication,
+                "attempt": mart_attempt,
+                "artifact": mart_artifact,
                 "outputs": mart_outputs,
                 "output_count": len(mart_outputs),
                 "output_exists_count": len(mart_outputs) - len(missing_mart_outputs),
@@ -349,8 +485,15 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
     if clean_rows is None:
         clean_path_str = clean.get("output")
         clean_path = Path(clean_path_str) if clean_path_str else None
-        if clean_path and clean_path.exists():
-            clean_rows = parquet_row_count(clean_path)
+        if (
+            clean_path
+            and clean_path.exists()
+            and (clean.get("publication") or {}).get("status") != "incoherent"
+        ):
+            try:
+                clean_rows = parquet_row_count(clean_path)
+            except PublicationIntegrityError:
+                clean_rows = None
     if not mart_only:
         clean_ok = clean.get("output_exists") and (clean_rows is not None)
         checks.append(
@@ -373,7 +516,10 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
         rows = _val_field(mart_val, "row_count") if o_path.exists() else None
         # Fallback: leggi dal parquet se validation non disponibile
         if rows is None and o_path.exists():
-            rows = parquet_row_count(o_path)
+            try:
+                rows = parquet_row_count(o_path)
+            except PublicationIntegrityError:
+                rows = None
         mart_checks.append(
             {
                 "name": o_path.name,
@@ -406,6 +552,36 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
         )
     else:
         run_detail = coherence_hints[0].get("message", "incoerenza run record")
+
+    # --- Publication integrity (separata da esecuzione/validazione) ---
+    for layer_name, layer_data, applicable in (
+        ("raw", raw, not mart_only and not raw_disabled),
+        ("clean", clean, not mart_only),
+        ("mart", mart, True),
+    ):
+        if not applicable:
+            continue
+        publication = layer_data.get("publication") or {}
+        status = publication.get("status")
+        if status in (None, "not_applicable"):
+            continue
+        if status == "valid":
+            pub_ok: bool | None = True
+        elif status == "legacy_unverified":
+            pub_ok = None
+        else:
+            pub_ok = False
+        detail = status
+        errors = publication.get("errors") or []
+        if errors:
+            detail = f"{status}: {errors[0]}"
+        checks.append(
+            {
+                "check": f"{layer_name}_publication_integrity",
+                "ok": pub_ok,
+                "detail": detail,
+            }
+        )
 
     checks.append(
         {
@@ -584,11 +760,17 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
                 "profile": raw_profile_hints,
                 "profile_warnings": raw_profile_warnings,
                 "primary_output": raw.get("primary_output_file"),
+                "publication": raw.get("publication"),
+                "attempt": raw.get("attempt"),
+                "artifact": raw.get("artifact"),
             },
             "clean": {
                 "validation": clean_val,
                 "validation_msgs": clean_msgs,
                 "output": clean.get("output"),
+                "publication": clean.get("publication"),
+                "attempt": clean.get("attempt"),
+                "artifact": clean.get("artifact"),
                 "row_count": clean_rows,
                 "columns": _val_field(clean_val, "columns") or clean.get("columns"),
                 "rules": _val_field(clean_val, "rules") or clean.get("rules"),
@@ -605,6 +787,9 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
                 "validation": mart_val,
                 "validation_msgs": mart_msgs,
                 "tables": mart_checks,
+                "publication": mart.get("publication"),
+                "attempt": mart.get("attempt"),
+                "artifact": mart.get("artifact"),
             },
         },
     }

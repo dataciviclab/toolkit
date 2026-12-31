@@ -59,7 +59,7 @@ def show_schema(
         }
 
     _target_year: int = year if year is not None else (max(cfg.years) if cfg.years else 0)
-    paths = _payload_for_year(cfg, _target_year)
+    paths = _payload_for_year(cfg, _target_year, include_publication=False)
     if safe_layer == "clean":
         parquet_path_str = paths["paths"]["clean"].get("output")
         if not parquet_path_str:

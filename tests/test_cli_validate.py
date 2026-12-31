@@ -72,7 +72,36 @@ def test_resolve_layers_mart_only():
             tables = []
 
     cfg = FakeCfg()
-    assert _resolve_layers(None, cfg) == ["raw"]
+    assert _resolve_layers(None, cfg) == []
+
+    cfg.mart.tables = [1]
+    assert _resolve_layers(None, cfg) == ["mart"]
+
+    import typer
+
+    with pytest.raises(typer.BadParameter, match="mart-only"):
+        _resolve_layers("clean", cfg)
+    with pytest.raises(typer.BadParameter, match="mart-only"):
+        _resolve_layers("raw", cfg)
+
+
+@pytest.mark.pure_unit
+def test_resolve_layers_raw_disabled():
+    import typer
+
+    from toolkit.cli.cmd_validate import _resolve_layers
+
+    class FakeCfg:
+        raw_disabled = True
+        is_mart_only = False
+
+        class mart:
+            tables = [1]
+
+    cfg = FakeCfg()
+    assert _resolve_layers(None, cfg) == ["clean", "mart"]
+    with pytest.raises(typer.BadParameter, match="raw.enabled: false"):
+        _resolve_layers("raw", cfg)
 
 
 @pytest.mark.pure_unit

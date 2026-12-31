@@ -19,6 +19,7 @@ from toolkit.clean.run import run_clean
 from toolkit.clean.validate import run_clean_validation
 from toolkit.core.logging import bind_logger, get_logger
 from toolkit.core.paths import RAW_PROFILE, layer_dataset_dir, layer_year_dir
+from toolkit.core.publication import discard_staging, prepare_staging, publish_staged
 from toolkit.scout.pool import ProbePool, probe_fmt
 from toolkit.core.run_context import RunContext
 from toolkit.domain.common import iter_selected_years
@@ -232,13 +233,42 @@ def _execute_layer(
 
     layer_logger = bind_logger(base_logger, layer=layer_name)
     context.start_layer(layer_name)
+    staged = prepare_staging(
+        cfg.root,
+        layer_name,
+        cfg.dataset,
+        year,
+        stage_id=getattr(context, "run_id", None),
+    )
     try:
-        metrics = layer_fn(*args, logger=layer_logger, **kwargs)
+        metrics = layer_fn(
+            *args,
+            logger=layer_logger,
+            stage_dir=staged.stage_dir,
+            publish=False,
+            **kwargs,
+        )
         context.complete_layer(layer_name)
         if isinstance(metrics, dict):
             context.set_layer_metrics(layer_name, **metrics)
 
-        summary = _validate_layer(layer_name, cfg, year, layer_logger, sample_mode=sample_mode)
+        if layer_name == "raw":
+            summary = run_raw_validation(
+                cfg.root,
+                cfg.dataset,
+                year,
+                layer_logger,
+                layer_dir=staged.stage_dir,
+            )
+        else:
+            summary = _validation_runner(layer_name)(
+                cfg,
+                year,
+                layer_logger,
+                sample_mode=sample_mode,
+                layer_dir=staged.stage_dir,
+                logical_dir=staged.final_dir,
+            )
         context.set_validation(layer_name, summary)
         layer_validations[layer_name] = summary
 
@@ -249,11 +279,19 @@ def _execute_layer(
             fail_on_error=fail_on_error,
             logger=layer_logger,
         )
-        if not gate_ok:
+        if gate_ok:
+            publish_staged(
+                staged,
+                cleanup_stale_parquet=(layer_name == "mart"),
+                logger=base_logger,
+            )
+        else:
+            discard_staging(staged)
             has_warnings = True
 
         return {"ok": True, "validations": layer_validations, "has_warnings": has_warnings}
     except Exception as exc:
+        discard_staging(staged)
         context.fail_layer(layer_name, str(exc))
         if fail_on_error:
             context.fail_run(str(exc))

@@ -181,9 +181,9 @@ def summary(
     Sostituisce il vecchio alias ``toolkit status``.
 
     Esempi:
-        toolkit inspect summary -c dataset.yml
-        toolkit inspect summary -c dataset.yml --json
-        toolkit inspect summary -c dataset.yml --run-id <id>
+        toolkit inspect -c dataset.yml
+        toolkit inspect -c dataset.yml --json
+        toolkit inspect -c dataset.yml --run-id <id>
     """
     if run_id and latest:
         raise typer.BadParameter("Use either --run-id or --latest, not both")

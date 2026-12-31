@@ -301,12 +301,11 @@ class PipelineRunContext:
             or validation == "FAILED"
             or (execution == "SUCCESS" and publication == "NOT_PUBLISHED")
         )
-        if state_blocking and failure_kind == "non_blocking":
-            raise ValueError(
-                "failure_kind non_blocking incoerente con stage fallito "
-                f"(execution={execution}, validation={validation}, publication={publication})"
-            )
-        effective_failure_kind = "blocking" if state_blocking else failure_kind
+        effective_failure_kind: str | None
+        if failure_kind == "non_blocking":
+            effective_failure_kind = "non_blocking"
+        else:
+            effective_failure_kind = "blocking" if state_blocking else failure_kind
 
         entry: dict[str, Any] = {
             "name": str(name),
@@ -325,7 +324,9 @@ class PipelineRunContext:
     def _stage_has_blocking_failure(stage: Mapping[str, Any]) -> bool:
         if stage.get("failure_kind") == "blocking":
             return True
-        if stage.get("execution") in {"FAILED", "ABORTED"} or stage.get("validation") == "FAILED":
+        if stage.get("failure_kind") == "non_blocking":
+            return False
+        if stage.get("execution") == "FAILED" or stage.get("validation") == "FAILED":
             return True
         return stage.get("execution") == "SUCCESS" and stage.get("publication") == "NOT_PUBLISHED"
 

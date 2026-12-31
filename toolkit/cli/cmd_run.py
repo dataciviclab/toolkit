@@ -88,7 +88,6 @@ def _finish_invocation_pipeline(
     pipeline: PipelineRunContext,
     *,
     dry_run: bool,
-    multi_ok: bool = True,
     error: str | None = None,
     status: str | None = None,
 ) -> dict[str, Any]:
@@ -96,8 +95,6 @@ def _finish_invocation_pipeline(
         pipeline.mark_dry_run()
     elif status is not None:
         pipeline.finish(status=status, error=error)
-    elif multi_ok is False:
-        pipeline.finish(status="FAILED", error=error or "multi-year mart failed")
     else:
         pipeline.finish(error=error)
     return pipeline.to_dict()
@@ -131,9 +128,8 @@ def _run_simple_invocation(
                 smoke=smoke,
                 pipeline=pipeline,
             )
-        multi_ok = True
         if step in ("all", "mart"):
-            multi_ok = _maybe_run_multi_year_mart(
+            _maybe_run_multi_year_mart(
                 cfg,
                 selected_years,
                 dry_run=dry_run,
@@ -141,7 +137,7 @@ def _run_simple_invocation(
                 sampling_active=bool(sampling_active),
                 pipeline=pipeline,
             )
-        _finish_invocation_pipeline(pipeline, dry_run=dry_run, multi_ok=multi_ok)
+        _finish_invocation_pipeline(pipeline, dry_run=dry_run)
     except BaseException as exc:
         finalize_pipeline_on_error(pipeline, exc)
         raise
@@ -519,26 +515,41 @@ def run_year(
 
     # Backward compat: batch --step probe instrada verso _run_probe
     if step == "probe":
-        if dry_run:
+        try:
+            if dry_run:
+                context.set_layers_status(all_layers, "NOT_RUN")
+                context.mark_dry_run()
+            else:
+                _run_probe(cfg, year, base_logger)
+                context.set_layers_status(all_layers, "NOT_RUN")
+                context.complete_run()
+        except BaseException as exc:
             context.set_layers_status(all_layers, "NOT_RUN")
-            context.mark_dry_run()
-        else:
-            _run_probe(cfg, year, base_logger)
-            context.set_layers_status(all_layers, "NOT_RUN")
-            context.complete_run()
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                context.abort_run(str(exc) or type(exc).__name__)
+            else:
+                context.fail_run(str(exc) or type(exc).__name__)
+            _record_year_child(
+                pipeline, cfg=cfg, year=year, context=context, logger=logger, dry_run=dry_run
+            )
+            raise
         _record_year_child(
             pipeline, cfg=cfg, year=year, context=context, logger=logger, dry_run=dry_run
         )
         return context
 
     if dry_run:
-        context.set_layers_status(all_layers, "NOT_RUN")
-        context.mark_dry_run()
-        _print_execution_plan(cfg, year, layers_to_run, context, fail_on_error)
         try:
+            context.set_layers_status(all_layers, "NOT_RUN")
+            context.mark_dry_run()
+            _print_execution_plan(cfg, year, layers_to_run, context, fail_on_error)
             validate_sql_dry_run(cfg, year=year, layers=layers_to_run, dry_run=dry_run)
-        except Exception as exc:
-            context.fail_run(str(exc))
+        except BaseException as exc:
+            context.set_layers_status(all_layers, "NOT_RUN")
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                context.abort_run(str(exc) or type(exc).__name__)
+            else:
+                context.fail_run(str(exc) or type(exc).__name__)
             _record_year_child(
                 pipeline, cfg=cfg, year=year, context=context, logger=logger, dry_run=True
             )
@@ -651,10 +662,13 @@ def run_year(
             run_has_validation_warnings = run_has_validation_warnings or result["has_warnings"]
         elif "mart" in layers_to_run and cfg.has_multi_year_mart:
             _skip_mart_validation(cfg, year, context, validations)
+            context.set_layers_status(["mart"], "NOT_RUN")
     except Exception as exc:
         _run_error = exc
         # Le validations parziali sono nel context (settate prima dell'eccezione)
         validations.update(context.validations)
+        if context.status == "RUNNING":
+            context.fail_run(str(exc) or type(exc).__name__)
     except BaseException as exc:
         active = [
             layer
@@ -726,6 +740,7 @@ def _record_multi_stage(
     execution: str,
     validation: str,
     publication: str,
+    failure_kind: str | None = None,
     error: str | None = None,
     validation_summary: dict[str, Any] | None = None,
 ) -> None:
@@ -739,6 +754,7 @@ def _record_multi_stage(
             execution=execution,
             validation=validation,
             publication=publication,
+            failure_kind=failure_kind,
             error=error,
             validation_summary=validation_summary,
         ),
@@ -810,6 +826,7 @@ def _maybe_run_multi_year_mart(
             execution="FAILED",
             validation="NOT_RUN",
             publication="NOT_PUBLISHED",
+            failure_kind="blocking",
             error=str(exc),
         )
         raise
@@ -820,6 +837,7 @@ def _maybe_run_multi_year_mart(
             execution="FAILED",
             validation="NOT_RUN",
             publication="NOT_PUBLISHED",
+            failure_kind="blocking" if fail_on_error else "non_blocking",
             error=str(exc),
         )
         if fail_on_error:
@@ -836,6 +854,7 @@ def _maybe_run_multi_year_mart(
             execution="SUCCESS",
             validation="FAILED",
             publication="NOT_PUBLISHED",
+            failure_kind="blocking" if fail_on_error else "non_blocking",
             validation_summary={"passed": False, "errors_count": len(errors)},
             error=error_text,
         )
@@ -1361,8 +1380,6 @@ def _run_pipeline(
                     )
                     if multi_ok is False:
                         results["multi_year_mart"] = "failed"
-                        results["status"] = "failed"
-                        pipeline_error = pipeline_error or "multi-year mart failed"
                     else:
                         results["multi_year_mart"] = "ok"
                 except Exception as exc:

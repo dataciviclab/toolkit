@@ -101,6 +101,8 @@ def test_pipeline_run_lifecycle_and_no_year_layer_copy(tmp_path: Path) -> None:
         ("child_aborted", "ABORTED"),
         ("stage_failed", "FAILED"),
         ("stage_not_published", "FAILED"),
+        ("stage_aborted", "ABORTED"),
+        ("stage_non_blocking", "SUCCESS_WITH_WARNINGS"),
     ],
 )
 def test_pipeline_aggregation(tmp_path: Path, setup: str, expected: str) -> None:
@@ -120,6 +122,21 @@ def test_pipeline_aggregation(tmp_path: Path, setup: str, expected: str) -> None
     elif setup == "stage_not_published":
         pipeline.record_stage(
             "mart_multi_year", execution="SUCCESS", validation="PASSED", publication="NOT_PUBLISHED"
+        )
+    elif setup == "stage_aborted":
+        pipeline.record_stage(
+            "mart_multi_year",
+            execution="ABORTED",
+            validation="NOT_RUN",
+            publication="NOT_PUBLISHED",
+        )
+    elif setup == "stage_non_blocking":
+        pipeline.record_stage(
+            "mart_multi_year",
+            execution="SUCCESS",
+            validation="FAILED",
+            publication="NOT_PUBLISHED",
+            failure_kind="non_blocking",
         )
     assert pipeline.finish()["status"] == expected
 
@@ -238,6 +255,9 @@ def test_multi_year_success_links_flat_metadata_to_pipeline(tmp_path: Path) -> N
     assert multi and multi[0]["publication"] == "PUBLISHED"
     flat_meta = json.loads((root / "data" / "mart" / "demo" / "metadata.json").read_text())
     assert flat_meta["pipeline_run_id"] == results["pipeline_run_id"]
+    child_record = json.loads((root / record["children"][0]["path"]).read_text(encoding="utf-8"))
+    assert child_record["layers"]["mart"]["status"] == "NOT_RUN"
+    assert child_record["validations"]["mart"]["passed"] is True
 
 
 def test_support_dataset_gets_linkable_pipeline_run(tmp_path: Path) -> None:
@@ -418,3 +438,90 @@ def test_inspect_runs_lists_pipeline_only_without_year_runs(tmp_path: Path) -> N
     assert result.exit_code == 0, result.output
     assert pipeline.pipeline_run_id in result.output
     assert "Pipeline run recenti" in result.output
+
+
+def test_non_blocking_multi_year_failure_respects_fail_on_error_false(tmp_path: Path) -> None:
+    config_path, root = _write_dataset(
+        tmp_path,
+        years=[2024, 2025],
+        fail_on_error=False,
+        mart_tables=[{"name": "totale", "sql": "sql/mart.sql", "years": [2024, 2025]}],
+    )
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    config["mart"]["validate"] = {
+        "table_rules": {
+            "totale": {
+                "required_columns": ["totale", "colonna_mancante"],
+                "min_rows": 1,
+            }
+        }
+    }
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    results = cmd_run._run_pipeline(str(config_path), dry_run=False)
+    assert results["status"] == "passed"
+    assert results["multi_year_mart"] == "failed"
+    record = read_pipeline_run(root, "demo", results["pipeline_run_id"])
+    assert record["status"] == "SUCCESS_WITH_WARNINGS"
+    assert all(c["status"] == "SUCCESS" for c in record["children"])
+    stage = next(s for s in record["stages"] if s["name"] == "mart_multi_year")
+    assert stage["validation"] == "FAILED"
+    assert stage["publication"] == "NOT_PUBLISHED"
+    assert stage["failure_kind"] == "non_blocking"
+
+
+def test_exception_outside_layer_marks_child_failed(tmp_path: Path, monkeypatch) -> None:
+    config_path, root = _write_dataset(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom dopo raw")
+
+    monkeypatch.setattr(cmd_run, "_scaffold_clean_after_raw", _boom)
+    results = cmd_run._run_pipeline(str(config_path), dry_run=False)
+    assert results["status"] == "failed"
+    record = read_pipeline_run(root, "demo", results["pipeline_run_id"])
+    assert record["status"] == "FAILED"
+    child = json.loads((root / record["children"][0]["path"]).read_text(encoding="utf-8"))
+    assert child["status"] == "FAILED"
+    assert "boom dopo raw" in (child.get("error") or "")
+    assert child["layers"]["clean"]["status"] == "SKIPPED"
+    assert child["layers"]["mart"]["status"] == "SKIPPED"
+
+
+def test_probe_exception_finalizes_parent_and_child(tmp_path: Path, monkeypatch) -> None:
+    config_path, root = _write_dataset(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom probe")
+
+    monkeypatch.setattr(cmd_run, "_run_probe", _boom)
+    results = cmd_run._run_pipeline(str(config_path), step="probe", dry_run=False)
+    assert results["status"] == "failed"
+    record = read_pipeline_run(root, "demo", results["pipeline_run_id"])
+    assert record["status"] == "FAILED"
+    child = json.loads((root / record["children"][0]["path"]).read_text(encoding="utf-8"))
+    assert child["status"] == "FAILED"
+    assert "boom probe" in (child.get("error") or "")
+    assert "RUNNING" not in {child["status"], record["status"]}
+
+
+def test_stage_aborted_keeps_pipeline_aborted(tmp_path: Path) -> None:
+    pipeline = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    pipeline.record_stage(
+        "mart_multi_year",
+        execution="ABORTED",
+        validation="NOT_RUN",
+        publication="NOT_PUBLISHED",
+    )
+    data = pipeline.finish()
+    assert data["status"] == "ABORTED"
+    assert data["failure_kind"] is None
+
+    pipeline2 = PipelineRunContext("demo", root=tmp_path, steps=["all"])
+    pipeline2.record_stage(
+        "mart_multi_year",
+        execution="ABORTED",
+        validation="NOT_RUN",
+        publication="NOT_PUBLISHED",
+    )
+    pipeline2.abort(error="interrotto")
+    assert pipeline2.to_dict()["status"] == "ABORTED"

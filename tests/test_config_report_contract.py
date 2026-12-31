@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -282,3 +283,66 @@ def test_python_run_wrapper_rejects_invalid_config(tmp_path: Path) -> None:
     path = _write_config(tmp_path, cfg)
     with pytest.raises(ValueError):
         cmd_run.run(step="all", config=str(path))
+
+
+def test_run_and_batch_surface_config_errors(tmp_path: Path) -> None:
+    cfg = _valid_config()
+    cfg["raw"] = {}
+    path = _write_config(tmp_path / "invalid", cfg)
+
+    human = runner.invoke(app, ["run", "--dry-run", "-c", str(path)], catch_exceptions=False)
+    assert human.exit_code == 1
+    assert "Nessuna 'raw.sources' né sezione 'support'" in human.output
+
+    as_json = runner.invoke(
+        app, ["run", "--dry-run", "-c", str(path), "--json"], catch_exceptions=False
+    )
+    assert as_json.exit_code == 1
+    payload = json.loads(as_json.stdout)
+    assert payload["status"] == "failed"
+    assert any(
+        "raw.sources" in issue["message"] or "support" in issue["message"]
+        for issue in payload["config_check"]["errors"]
+    )
+    assert payload.get("error")
+
+    configs = tmp_path / "configs.txt"
+    configs.write_text(str(path) + "\n", encoding="utf-8")
+    batch_human = runner.invoke(
+        app, ["run", "--batch", str(configs), "--dry-run"], catch_exceptions=False
+    )
+    assert batch_human.exit_code == 1
+    assert "Nessuna 'raw.sources' né sezione 'support'" in batch_human.output
+
+    batch_json = runner.invoke(
+        app,
+        ["run", "--batch", str(configs), "--dry-run", "--json"],
+        catch_exceptions=False,
+    )
+    assert batch_json.exit_code == 1
+    report = json.loads(batch_json.stdout)
+    row = report["rows"][0]
+    assert row["status"] == "FAILED"
+    assert any("raw.sources" in message or "support" in message for message in row["config_errors"])
+    assert row["error"]
+
+
+def test_support_name_is_required_by_validator(tmp_path: Path) -> None:
+    cfg = _valid_config()
+    cfg["support"] = [{"type": "file", "path": "lookup.parquet"}]
+    path = _write_config(tmp_path, cfg)
+    report = validate_config(str(path))
+    _assert_report_shape(report)
+    assert report["ok"] is False
+    assert any(
+        issue["code"] == "schema.support_field_missing" and issue["field"] == "support[0].name"
+        for issue in report["errors"]
+    )
+    with pytest.raises(ValueError):
+        load_config(str(path))
+
+    preflight = runner.invoke(app, ["run", "preflight", "-c", str(path), "--sql-only", "--json"])
+    assert preflight.exit_code == 1
+    payload = json.loads(preflight.stdout)
+    assert payload["config_check"]["ok"] is False
+    assert any(issue["field"] == "support[0].name" for issue in payload["config_check"]["errors"])

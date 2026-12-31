@@ -10,7 +10,8 @@ I path relativi sono sempre risolti rispetto alla directory che contiene `datase
 |---|---|---|---|
 | `schema_version` | `int` | no | default `1` |
 | `root` | `string \| null` | no | se assente: `DCL_ROOT`, altrimenti directory del `dataset.yml` |
-| `dataset` | `object` | si | include `name`, `years` |
+| `dataset` | `object` | si | include `name`, `years`; `dataset.name` è l'identità canonica |
+| `slug` | `string` | no | consentito solo se identico a `dataset.name`; un valore diverso produce `schema.slug_mismatch`. La directory che contiene `dataset.yml` è solo un contenitore, non l'identità |
 | `raw` | `object` | no | configurazione acquisizione RAW |
 | `clean` | `object` | no | configurazione CLEAN |
 | `mart` | `object` | no | configurazione MART |
@@ -1034,16 +1035,25 @@ mart:
 
 ## Errori config: come leggerli
 
-Il parser restituisce errori con path del campo e messaggio.
+`toolkit validate`, `preflight`, batch e run condividono un unico **ConfigReport**:
 
-Esempi tipici:
+```json
+{
+  "ok": false,
+  "slug": "nome_canonico",
+  "schema_version": 1,
+  "config_path": "/path/dataset.yml",
+  "errors": [
+    {"code": "schema.support_field_missing", "message": "support[0].name mancante o vuoto", "field": "support[0].name"}
+  ],
+  "warnings": [
+    {"code": "semantic.tags_missing", "message": "'dataset.tags' non impostato (standard candidate: lista kebab-case descrittiva)", "field": "dataset.tags"}
+  ]
+}
+```
 
-- `Config validation failed: output.unknown_flag: Extra inputs are not permitted`
-- `Config validation failed: raw.sources: Input should be a valid list`
-- `Config validation failed: clean.validate.primary_key: clean.validate.primary_key must be a string or a list of strings`
-- `Config validation failed: raw.sources: Input should be a valid list`
-
-Regola pratica:
-
-- se il path punta a una sezione nota (`output`, `validation`, `clean.validate`, `mart.validate`, `config`), il campo non e supportato
-- se il path punta a un tipo (`raw.sources`, `clean.read.include`, `root`), la forma YAML e sbagliata
+- `slug` è sempre `dataset.name` per le config valide; `config_path` è il file risolto.
+- Ogni voce di `errors`/`warnings` è un oggetto `{code, message, field}` (non una stringa).
+- I namespace dei codici sono `parse.*`, `schema.*`, `semantic.*`, `plan.*`.
+- `load_config`, `validate_config`, preflight e run usano lo stesso parse e la stessa validità: un config invalido non viene eseguito.
+- I warning sono mostrati in output umano e in `config_warnings` nei report batch; gli errori bloccano l'esecuzione (`config_ok=false`, exit 1).

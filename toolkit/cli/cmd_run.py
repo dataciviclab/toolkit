@@ -326,14 +326,19 @@ def _run_batch(
                 failures.append(
                     {"config": str(config_path), "dataset": dataset_label, "error": str(exc)}
                 )
-            config_warnings = [
-                _issue_message(issue)
-                for issue in (results.get("config_check") or {}).get("warnings", [])
-            ]
+            config_check = results.get("config_check") or {}
+            config_warnings = [_issue_message(issue) for issue in config_check.get("warnings", [])]
+            config_errors = [_issue_message(issue) for issue in config_check.get("errors", [])]
+            row_error = results.get("error") or ("; ".join(config_errors) or None)
             if config_warnings:
                 details.append(
                     f"- dataset={dataset_label} config={config_path}: "
                     + "; ".join(f"warning: {message}" for message in config_warnings)
+                )
+            if config_errors:
+                details.append(
+                    f"- dataset={dataset_label} config={config_path}: "
+                    + "; ".join(f"error: {message}" for message in config_errors)
                 )
             rows.append(
                 {
@@ -343,6 +348,8 @@ def _run_batch(
                     "years": str(results.get("years")) if status in ("SUCCESS", "DRY_RUN") else "-",
                     "status": status,
                     "config_warnings": config_warnings,
+                    "config_errors": config_errors,
+                    "error": row_error,
                     "duration": f"{perf_counter() - started_at:.3f}s",
                 }
             )
@@ -458,6 +465,9 @@ def _execute_pipeline(
     typer.echo(f"config: {config}")
     typer.echo(f"years: {results['years']}")
     typer.echo(f"status: {status}")
+    config_check = results.get("config_check") or {}
+    for issue in config_check.get("errors", []):
+        typer.echo(f"error: {_issue_message(issue)}", err=True)
     for y, s in results.get("steps", {}).items():
         typer.echo(f"  {y}: run={s['run']} validate={s['validate']}")
         if s.get("error"):

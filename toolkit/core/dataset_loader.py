@@ -489,7 +489,15 @@ def validate_config_data(
             )
             continue
         entry_name = entry.get("name")
-        if isinstance(entry_name, str):
+        if not isinstance(entry_name, str) or not entry_name.strip():
+            errors.append(
+                _issue(
+                    "schema.support_field_missing",
+                    f"support[{index}].name mancante o vuoto",
+                    f"support[{index}].name",
+                )
+            )
+        else:
             support_names.append(entry_name)
         stype = str(entry.get("type") or "dataset")
         if stype not in SUPPORT_TYPES:

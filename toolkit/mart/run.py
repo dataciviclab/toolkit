@@ -36,7 +36,11 @@ from toolkit.core.publication import (
     staged_from_dir,
 )
 from toolkit.core.sql_utils import sql_path as _sql_path_quote
-from toolkit.core.support import flatten_support_template_ctx, resolve_support_payloads
+from toolkit.core.support import (
+    flatten_support_template_ctx,
+    resolve_support_payloads,
+    support_inputs_from_payloads,
+)
 from toolkit.core.template import build_runtime_template_ctx, public_template_ctx, render_template
 
 
@@ -549,6 +553,7 @@ def _run_mart_impl(
         if not clean_files:
             raise FileNotFoundError(f"No CLEAN parquet found in {clean_dir}")
     clean_input_profile = profile_parquet_files(clean_files) if clean_files else None
+    support_inputs: list[dict[str, Any]] = []
 
     with safe_connect() as con:
         if clean_files:
@@ -574,6 +579,8 @@ def _run_mart_impl(
         support_payloads = resolve_support_payloads(
             support_cfg, require_exists=True, smoke=smoke, root=Path(root_dir)
         )
+        if not clean_sql_configured and support_cfg:
+            support_inputs = support_inputs_from_payloads(support_payloads)
         template_ctx = build_runtime_template_ctx(
             dataset=dataset,
             year=year,
@@ -681,7 +688,7 @@ def _run_mart_impl(
         "year": year,
         "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
         "config_hash": config_hash_for_year(base_dir, year),
-        "inputs": [file_record(p) for p in clean_files],
+        "inputs": [file_record(p) for p in clean_files] + support_inputs,
         "outputs": outputs,
         "output_paths": [
             serialize_metadata_path(logical_mart_dir / p.name, root_dir) for p in written

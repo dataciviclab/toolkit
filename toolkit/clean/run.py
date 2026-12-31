@@ -31,11 +31,7 @@ from toolkit.core.publication import (
     staged_from_dir,
 )
 from toolkit.core.logging import short_path
-from toolkit.core.support import (
-    canonical_external_uri,
-    external_uri_generation,
-    resolve_support_payloads,
-)
+from toolkit.core.support import support_inputs_from_payloads
 from toolkit.core.template import (
     _strip_sql_comments,
     build_runtime_template_ctx,
@@ -85,104 +81,6 @@ def _reject_raw_input_reference(sql: str) -> None:
         )
 
 
-def _support_input_records(
-    support_cfg: list[dict[str, Any]] | None,
-    *,
-    root: Path,
-    year: int,
-    smoke: bool,
-) -> list[dict[str, Any]]:
-    """Input del CLEAN di un compose: i support, con origine e checksum.
-
-    ``external``: ``file`` + ``origin`` (per GCS l'URI canonico
-    ``gs://bucket/key``, anche se l'URL effettivo è firmato; per le altre fonti
-    l'URL completo) e ``generation`` quando l'URL GCS la specifica, senza
-    ``sha256`` se non materializzato.
-    ``dataset``/``file``/``codelist``: path locale con lo ``sha256`` preso dal
-    metadata del support quando c'è, altrimenti calcolato. Senza questa voce la
-    provenienza del compose si fermerebbe al clean, con ``inputs`` vuoto.
-    """
-    if not support_cfg:
-        return []
-    records: list[dict[str, Any]] = []
-    for payload in resolve_support_payloads(
-        support_cfg, require_exists=False, smoke=smoke, root=root
-    ):
-        name = str(payload["name"])
-        stype = str(payload["type"])
-        if stype == "external":
-            remote = list(payload.get("remote_outputs") or payload.get("outputs") or [])
-            local = list(payload.get("outputs") or [])
-            for index, uri in enumerate(remote):
-                origin = canonical_external_uri(str(uri))
-                generation = external_uri_generation(str(uri))
-                local_path = local[index] if index < len(local) else uri
-                # `origin` resta l'URI canonico della fonte (`gs://bucket/key`
-                # anche se l'URL effettivo è firmato); `file` è il nome del file
-                # locale quando la cache lo ha materializzato (portabile), con
-                # lo sha256 e i byte dal sidecar. Senza cache: URI canonico,
-                # niente sha.
-                record: dict[str, Any] = {
-                    "support": name,
-                    "file": origin,
-                    "origin": origin,
-                    "sha256": None,
-                    "bytes": None,
-                }
-                if generation is not None:
-                    record["generation"] = generation
-                if local_path != uri:
-                    local_file = Path(local_path)
-                    state = read_layer_metadata(local_file.parent)
-                    sha = state.get("content_sha256")
-                    size = state.get("content_bytes")
-                    if not sha and local_file.is_file():
-                        fallback = file_record(local_file)
-                        sha, size = fallback["sha256"], fallback["bytes"]
-                    record["file"] = local_file.name
-                    record["sha256"] = sha
-                    record["bytes"] = size
-                records.append(record)
-            continue
-
-        paths: list[str] = []
-        if stype == "dataset":
-            paths = [
-                str(yp["clean"]) for yp in payload.get("years_resolved") or [] if yp.get("clean")
-            ]
-            if not paths:
-                # support mart-only: gli input sono i mart materializzati
-                paths = [str(p) for p in payload.get("existing_outputs") or []]
-        else:
-            declared_path = payload.get("path")
-            if declared_path:
-                paths = [str(declared_path)]
-
-        for raw_path in paths:
-            path = Path(raw_path)
-            record = _local_support_record(path)
-            record["support"] = name
-            records.append(record)
-    return records
-
-
-def _local_support_record(path: Path) -> dict[str, Any]:
-    """Record di un input locale: metadata del support, poi fallback file_record."""
-    meta = read_layer_metadata(path.parent)
-    for entry in meta.get("outputs") or []:
-        if not isinstance(entry, dict):
-            continue
-        if str(entry.get("file")) == path.name and entry.get("sha256"):
-            return {
-                "file": path.name,
-                "sha256": entry["sha256"],
-                "bytes": entry.get("bytes"),
-            }
-    if path.is_file():
-        return file_record(path)
-    return {"file": path.name, "sha256": None, "bytes": None}
-
-
 def load_clean_sql(
     clean_cfg: dict[str, Any],
     *,
@@ -192,7 +90,8 @@ def load_clean_sql(
     base_dir: Path | None,
     support_cfg: list[dict[str, Any]] | None = None,
     smoke: bool = False,
-) -> tuple[Path, str, dict[str, Any]]:
+    strict_support: bool = False,
+) -> tuple[Path, str, dict[str, Any], list[dict[str, Any]]]:
     sql_ref = clean_cfg.get("sql")
     if not sql_ref:
         raise ValueError(
@@ -203,23 +102,27 @@ def load_clean_sql(
     if not sql_path_obj.exists():
         raise FileNotFoundError(f"CLEAN SQL file not found: {sql_path_obj}")
 
-    # Risolvi support payloads per rendere disponibili {support.*} nel template
+    # Risolvi support payloads una volta: servono al template e agli input del compose.
     support_ctx: dict[str, Any] | None = None
+    support_payloads: list[dict[str, Any]] = []
     if support_cfg:
         from toolkit.core.support import flatten_support_template_ctx, resolve_support_payloads
 
         try:
-            payloads = resolve_support_payloads(
+            support_payloads = resolve_support_payloads(
                 support_cfg,
                 require_exists=False,
                 smoke=smoke,
                 root=Path(root) if root else None,
             )
-            support_ctx = flatten_support_template_ctx(payloads, year=year)
+            support_ctx = flatten_support_template_ctx(support_payloads, year=year)
         except Exception:
-            # Se il support non è disponibile (non ancora eseguito), il template
-            # fallirà con placeholder {support.*} non risolti — messaggio chiaro
-            pass
+            # Preview/dry-run tollera un support non ancora materializzato: il
+            # template fallirà con placeholder {support.*} non risolti.
+            # Nel percorso run di un compose (`strict_support=True`) l'errore
+            # di configurazione non va invece inghiottito.
+            if strict_support:
+                raise
 
     template_ctx = build_runtime_template_ctx(
         dataset=dataset,
@@ -229,7 +132,7 @@ def load_clean_sql(
         support=support_ctx,
     )
     sql = render_template(sql_path_obj.read_text(encoding="utf-8"), template_ctx)
-    return sql_path_obj, sql, template_ctx
+    return sql_path_obj, sql, template_ctx, support_payloads
 
 
 def _write_rendered_sql(
@@ -425,21 +328,20 @@ def _run_clean_impl(
     out_dir = work_dir or logical_out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    support_inputs: list[dict[str, Any]] | None = None
+    read_mode: str = "fallback"
+    read_cfg: dict[str, Any] = {}
+    relation_read_cfg: dict[str, Any] = {}
+    read_params_source: list[str] = ["none"]
+    selection_mode: str | None = None
+    glob_pattern = "*"
+    prefer_from_raw_run = True
+    allow_ambiguous = False
     if not raw_enabled:
         # Compose senza RAW: nessuna directory RAW, nessuna selezione input.
         # I support esterni restano risolti da load_clean_sql ({support.*}).
         read_mode = str(clean_cfg.get("read_mode", "fallback"))
-        read_cfg: dict[str, Any] = {}
-        relation_read_cfg: dict[str, Any] = {}
-        read_params_source: list[str] = ["none"]
-        selection_mode: str | None = None
-        glob_pattern = "*"
-        prefer_from_raw_run = True
-        allow_ambiguous = False
         if clean_cfg.get("read"):
             logger.warning("clean.read ignorato: raw.enabled=false (nessun raw_input da leggere)")
-        support_inputs = _support_input_records(support_cfg, root=root_dir, year=year, smoke=smoke)
     else:
         if not raw_dir.exists():
             raise FileNotFoundError(
@@ -454,7 +356,7 @@ def _run_clean_impl(
             read_cfg,
             logger,
         )
-    sql_path_obj, sql, template_ctx = load_clean_sql(
+    sql_path_obj, sql, template_ctx, support_payloads = load_clean_sql(
         clean_cfg,
         dataset=dataset,
         year=year,
@@ -462,7 +364,11 @@ def _run_clean_impl(
         base_dir=base_dir,
         support_cfg=support_cfg,
         smoke=smoke,
+        strict_support=not raw_enabled,
     )
+    support_inputs: list[dict[str, Any]] | None = None
+    if not raw_enabled:
+        support_inputs = support_inputs_from_payloads(support_payloads)
     _write_rendered_sql(
         out_dir,
         sql,

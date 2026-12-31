@@ -515,7 +515,7 @@ def _check_publication_prereq(
     return issues, waivers
 
 
-def _check_support_prereq(cfg) -> list[str]:
+def _check_support_prereq(cfg, *, smoke: bool = False) -> list[str]:
     from toolkit.core.config import ensure_dict
     from toolkit.core.support import resolve_support_payloads
 
@@ -524,7 +524,7 @@ def _check_support_prereq(cfg) -> list[str]:
     issues: list[str] = []
     try:
         payloads = resolve_support_payloads(
-            ensure_dict(cfg.support), require_exists=True, root=Path(cfg.root)
+            ensure_dict(cfg.support), require_exists=True, smoke=smoke, root=Path(cfg.root)
         )
         for payload in payloads:
             if payload.get("all_outputs_exist") is False:
@@ -535,13 +535,18 @@ def _check_support_prereq(cfg) -> list[str]:
 
 
 def check_step_prerequisites(
-    cfg, selected_years: list[int], *, step: str, allow_legacy: bool = False
+    cfg,
+    selected_years: list[int],
+    *,
+    step: str,
+    allow_legacy: bool = False,
+    smoke: bool = False,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     issues: list[str] = []
     waivers: list[dict[str, Any]] = []
     if step == "clean":
         if cfg.raw_disabled:
-            issues.extend(_check_support_prereq(cfg))
+            issues.extend(_check_support_prereq(cfg, smoke=smoke))
         else:
             for year in selected_years:
                 layer_issues, layer_waivers = _check_publication_prereq(
@@ -549,7 +554,7 @@ def check_step_prerequisites(
                 )
                 issues.extend(layer_issues)
                 waivers.extend(layer_waivers)
-            issues.extend(_check_support_prereq(cfg))
+            issues.extend(_check_support_prereq(cfg, smoke=smoke))
     elif step == "mart":
         required_years = list(selected_years)
         for table in cfg.mart.tables or []:
@@ -563,5 +568,5 @@ def check_step_prerequisites(
                 )
                 issues.extend(layer_issues)
                 waivers.extend(layer_waivers)
-        issues.extend(_check_support_prereq(cfg))
+        issues.extend(_check_support_prereq(cfg, smoke=smoke))
     return issues, waivers

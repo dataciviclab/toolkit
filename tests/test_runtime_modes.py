@@ -14,6 +14,7 @@ from toolkit.cli import cmd_run
 from toolkit.cli.app import app
 from toolkit.core.pipeline_run import list_pipeline_runs, read_pipeline_run
 from toolkit.core.publication import PUBLICATION_MARKER
+from tests.helpers import write_parquet
 
 pytestmark = [pytest.mark.contract, pytest.mark.core]
 runner = CliRunner()
@@ -211,3 +212,82 @@ def test_cli_bad_parameter_with_json_is_parseable(tmp_path: Path) -> None:
     )
     payload = _assert_json_error(result, exit_code=2)
     assert payload["error_type"] == "BadParameter"
+
+
+def test_step_smoke_support_prerequisite_uses_smoke_root(tmp_path: Path) -> None:
+    main = tmp_path / "main"
+    sup = tmp_path / "sup"
+    (main / "data").mkdir(parents=True)
+    (main / "sql").mkdir()
+    (main / "data" / "input.csv").write_text("valore\n10\n20\n", encoding="utf-8")
+    (main / "sql" / "clean.sql").write_text(
+        "SELECT CAST(valore AS INTEGER) AS valore FROM raw_input", encoding="utf-8"
+    )
+    (sup / "sql").mkdir(parents=True)
+    (sup / "sql" / "lookup.sql").write_text("SELECT 1 AS id", encoding="utf-8")
+    sup_cfg = sup / "dataset.yml"
+    sup_cfg.write_text(
+        yaml.safe_dump(
+            {
+                "root": str(sup / "out"),
+                "dataset": {"name": "sup_ds", "years": [2022]},
+                "raw": {
+                    "sources": [
+                        {
+                            "name": "dummy",
+                            "type": "local_file",
+                            "args": {"path": "data/input.csv", "filename": "input.csv"},
+                        }
+                    ]
+                },
+                "mart": {"tables": [{"name": "lookup", "sql": "sql/lookup.sql"}]},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    main_cfg = main / "dataset.yml"
+    main_cfg.write_text(
+        yaml.safe_dump(
+            {
+                "root": str(main / "out"),
+                "dataset": {"name": "demo", "years": [2022]},
+                "raw": {
+                    "sources": [
+                        {
+                            "name": "input",
+                            "type": "local_file",
+                            "args": {"path": "data/input.csv", "filename": "input.csv"},
+                        }
+                    ]
+                },
+                "clean": {
+                    "sql": "sql/clean.sql",
+                    "read": {"delim": ",", "encoding": "utf-8"},
+                    "required_columns": ["valore"],
+                },
+                "support": [
+                    {"name": "lookup", "type": "dataset", "config": str(sup_cfg), "years": [2022]}
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    non_smoke = sup / "out" / "data" / "mart" / "sup_ds" / "2022" / "lookup.parquet"
+    non_smoke.parent.mkdir(parents=True)
+    write_parquet(non_smoke, "CREATE TABLE t AS SELECT 1 AS id")
+
+    assert _invoke(["run", "raw", "-c", str(main_cfg), "--year", "2022", "--smoke"]).exit_code == 0
+    denied = _invoke(
+        ["run", "clean", "-c", str(main_cfg), "--year", "2022", "--smoke", "--dry-run"]
+    )
+    assert denied.exit_code == 1
+    assert "support" in denied.output
+
+    smoke_output = sup / "out" / "smoke" / "data" / "mart" / "sup_ds" / "2022" / "lookup.parquet"
+    smoke_output.parent.mkdir(parents=True)
+    write_parquet(smoke_output, "CREATE TABLE t AS SELECT 1 AS id")
+    allowed = _invoke(["run", "clean", "-c", str(main_cfg), "--year", "2022", "--smoke"])
+    assert allowed.exit_code == 0, allowed.output
+    assert (main / "out" / "smoke" / "data" / "clean" / "demo" / "2022").is_dir()

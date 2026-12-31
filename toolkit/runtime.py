@@ -692,7 +692,11 @@ def execute_step(
                         pipeline, results, [f"support: {exc}"], [], record_stage=True
                     )
             issues, waivers = check_step_prerequisites(
-                cfg, selected_years, step=step, allow_legacy=allow_legacy
+                cfg,
+                selected_years,
+                step=step,
+                allow_legacy=allow_legacy,
+                smoke=smoke or bool(sampling_active),
             )
             if issues:
                 return _prereq_failed(pipeline, results, issues, waivers, record_stage=True)

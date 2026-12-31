@@ -68,18 +68,23 @@ def validate(
 def _resolve_layers(layer: str | None, cfg) -> list[str]:
     """Resolve which layers to validate in base alla configurazione effettiva."""
     raw_disabled = bool(getattr(cfg, "raw_disabled", False))
+    mart_only = bool(getattr(cfg, "is_mart_only", False))
     if layer:
         valid = {"raw", "clean", "mart"}
         if layer not in valid:
             raise typer.BadParameter(
                 f"Invalid layer: {layer}. Must be one of: {', '.join(sorted(valid))}"
             )
+        if layer == "raw" and mart_only:
+            raise typer.BadParameter("Layer raw non applicabile: configurazione mart-only")
         if layer == "raw" and raw_disabled:
             raise typer.BadParameter("Layer raw non applicabile: raw.enabled: false")
+        if layer == "clean" and mart_only:
+            raise typer.BadParameter("Layer clean non applicabile: configurazione mart-only")
         return [layer]
 
     layers: list[str] = []
-    if not raw_disabled:
+    if not raw_disabled and not mart_only:
         layers.append("raw")
     if not cfg.is_mart_only:
         layers.append("clean")

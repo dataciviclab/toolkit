@@ -72,7 +72,17 @@ def test_resolve_layers_mart_only():
             tables = []
 
     cfg = FakeCfg()
-    assert _resolve_layers(None, cfg) == ["raw"]
+    assert _resolve_layers(None, cfg) == []
+
+    cfg.mart.tables = [1]
+    assert _resolve_layers(None, cfg) == ["mart"]
+
+    import typer
+
+    with pytest.raises(typer.BadParameter, match="mart-only"):
+        _resolve_layers("clean", cfg)
+    with pytest.raises(typer.BadParameter, match="mart-only"):
+        _resolve_layers("raw", cfg)
 
 
 @pytest.mark.pure_unit

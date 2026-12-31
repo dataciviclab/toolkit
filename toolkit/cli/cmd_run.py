@@ -15,7 +15,9 @@ from toolkit.cli.batch import (
 )
 from toolkit.cli.common import cli_guard, load_cfg_and_logger, resolve_run_context
 from toolkit.clean.validate import run_clean_validation
-from toolkit.core.config import ensure_dict
+from toolkit.core.config import ensure_dict, load_config_with_report
+from toolkit.core.dataset_loader import format_issues, issue_message
+from toolkit.core.logging import get_logger
 from toolkit.core.exceptions import RunContextError, ValidationGateError
 from toolkit.core.paths import layer_year_dir
 from toolkit.domain.common import iter_selected_years
@@ -42,6 +44,32 @@ _maybe_run_multi_year_mart = runtime.maybe_run_multi_year_mart
 run_raw = runtime.run_raw
 run_clean = runtime.run_clean
 run_mart = runtime.run_mart
+
+
+def _issue_message(issue: Any) -> str:
+    return issue_message(issue)
+
+
+def _config_errors_text(report: dict[str, Any]) -> str:
+    return format_issues(report.get("errors"))
+
+
+def _log_config_warnings(logger, report: dict[str, Any]) -> None:
+    for warning in report.get("warnings", []):
+        logger.warning("Config: %s", _issue_message(warning))
+
+
+def _config_check_for_run(params: Any) -> dict[str, Any]:
+    report = getattr(params, "config_report", None)
+    if report is not None:
+        return report
+    cfg = getattr(params, "cfg", None)
+    config_path = getattr(params, "config_path", None)
+    if cfg is not None:
+        from toolkit.domain.preflight import run_config_check
+
+        return run_config_check(cfg, config_path)
+    return {"ok": False, "errors": [], "warnings": [], "slug": "?"}
 
 
 def _print_execution_plan(cfg, year: int, layers: list[str], context, fail_on_error: bool) -> None:
@@ -74,6 +102,8 @@ def _run_simple_invocation(
     refresh_support: bool = False,
     allow_legacy: bool = False,
     config_path: str | None = None,
+    config_report: dict[str, Any] | None = None,
+    root: str | None = None,
 ) -> dict[str, Any]:
     del pipeline_smoke
     return runtime.execute_step(
@@ -90,6 +120,8 @@ def _run_simple_invocation(
         allow_legacy=allow_legacy,
         config_path=config_path,
         print_plan=_print_execution_plan,
+        config_report=config_report,
+        root=root,
     )
 
 
@@ -103,7 +135,18 @@ def run(
     allow_legacy: bool = False,
 ) -> dict[str, Any]:
     """Entrypoint Python compatibile (modalità Step del kernel)."""
-    cfg, logger = load_cfg_and_logger(config)
+    loaded = load_config_with_report(config)
+    if loaded.cfg is None:
+        errors = loaded.report.get("errors", [])
+        if any(
+            isinstance(issue, dict) and issue.get("code") == "parse.config_not_found"
+            for issue in errors
+        ):
+            raise FileNotFoundError(_config_errors_text(loaded.report) or "dataset.yml non trovato")
+        raise ValueError(_config_errors_text(loaded.report) or "Config non valida")
+    cfg = loaded.cfg
+    logger = get_logger(level="INFO")
+    _log_config_warnings(logger, loaded.report)
     dry_flag = dry_run if isinstance(dry_run, bool) else False
     years_arg = years if isinstance(years, str) else None
     selected_years = iter_selected_years(cfg, years_arg=years_arg)
@@ -117,8 +160,9 @@ def run(
         sample_bytes=sample_bytes,
         sampling_active=sample_rows is not None or sample_bytes is not None,
         allow_legacy=allow_legacy,
-        config_path=config,
+        config_path=str(config) if config is not None else None,
         print_plan=_print_execution_plan,
+        config_report=loaded.report,
     )
 
 
@@ -195,7 +239,9 @@ def _make_step_cmd(step: str):
         years_arg = years if isinstance(years, str) else None
         year_arg = year if isinstance(year, int) else None
         cfg = params.cfg
-        selected_years = iter_selected_years(cfg, year_arg=year_arg, years_arg=years_arg)
+        selected_years = (
+            [] if cfg is None else iter_selected_years(cfg, year_arg=year_arg, years_arg=years_arg)
+        )
         results = runtime.execute_step(
             cfg,
             params.logger,
@@ -208,8 +254,10 @@ def _make_step_cmd(step: str):
             sampling_active=params.sampling_active,
             refresh_support=refresh_support,
             allow_legacy=allow_legacy,
-            config_path=config,
+            config_path=str(config) if config is not None else None,
             print_plan=_print_execution_plan,
+            config_report=_config_check_for_run(params),
+            root=params.root,
         )
         if results.get("status") != "passed":
             if results.get("error"):
@@ -250,6 +298,7 @@ def _run_batch(
     config_paths = read_config_list(Path(batch_file))
     rows: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
+    details: list[str] = []
     for config_path in config_paths:
         started_at = perf_counter()
         dataset_label = fallback_label(config_path)
@@ -277,6 +326,15 @@ def _run_batch(
                 failures.append(
                     {"config": str(config_path), "dataset": dataset_label, "error": str(exc)}
                 )
+            config_warnings = [
+                _issue_message(issue)
+                for issue in (results.get("config_check") or {}).get("warnings", [])
+            ]
+            if config_warnings:
+                details.append(
+                    f"- dataset={dataset_label} config={config_path}: "
+                    + "; ".join(f"warning: {message}" for message in config_warnings)
+                )
             rows.append(
                 {
                     "dataset": dataset_label,
@@ -284,6 +342,7 @@ def _run_batch(
                     "step": step,
                     "years": str(results.get("years")) if status in ("SUCCESS", "DRY_RUN") else "-",
                     "status": status,
+                    "config_warnings": config_warnings,
                     "duration": f"{perf_counter() - started_at:.3f}s",
                 }
             )
@@ -291,6 +350,7 @@ def _run_batch(
         rows,
         failures,
         headers=["dataset", "years", "status", "duration", "config"],
+        details=details or None,
         json_output=json_output,
     )
 
@@ -323,7 +383,10 @@ def _run_pipeline(
     )
     cfg, logger = params.cfg, params.logger
     years_arg = years if isinstance(years, str) else None
-    selected_years = iter_selected_years(cfg, year_arg=None, years_arg=years_arg)
+    selected_years = (
+        [] if cfg is None else iter_selected_years(cfg, year_arg=None, years_arg=years_arg)
+    )
+    config_report = _config_check_for_run(params)
     if step in ("raw", "clean", "mart"):
         return runtime.execute_step(
             cfg,
@@ -339,6 +402,8 @@ def _run_pipeline(
             allow_legacy=allow_legacy,
             config_path=str(config) if config is not None else None,
             print_plan=_print_execution_plan,
+            config_report=config_report,
+            root=params.root,
         )
     return runtime.run_full(
         cfg,
@@ -351,10 +416,11 @@ def _run_pipeline(
         sample_rows=params.sample_rows,
         sample_bytes=params.sample_bytes,
         sampling_active=params.sampling_active,
-        root=root,
+        root=params.root,
         dry_run=params.dry_run,
         refresh_support=refresh_support,
         print_plan=_print_execution_plan,
+        config_report=config_report,
     )
 
 
@@ -487,6 +553,7 @@ def _run_preflight_batch(
         sql_syntax = results.get("sql_syntax") or {}
         sources = results.get("sources") or []
         config_check = results.get("config_check") or {}
+        config_warnings = [_issue_message(issue) for issue in config_check.get("warnings", [])]
         sources_unreachable = sum(1 for s in sources if s.get("reachable") is False)
         rows.append(
             {
@@ -497,13 +564,19 @@ def _run_preflight_batch(
                 "config_ok": config_check.get("ok"),
                 "sql_syntax_ok": sql_syntax.get("ok") if sql_syntax else None,
                 "sources_unreachable": sources_unreachable,
+                "config_warnings": config_warnings,
                 "duration": f"{perf_counter() - started_at:.3f}s",
             }
         )
+        if config_warnings:
+            details.append(
+                f"- dataset={dataset_label} config={config_path}: "
+                + "; ".join(f"warning: {message}" for message in config_warnings)
+            )
         if status == "FAILED":
             errs: list[str] = []
             for err in config_check.get("errors") or []:
-                errs.append(f"config: {err}")
+                errs.append(f"config: {_issue_message(err)}")
             for err in sql_syntax.get("errors") or []:
                 errs.append(f"sql: {err}")
             if sources_unreachable:
@@ -578,7 +651,9 @@ def run_preflight_cmd(
             typer.echo("   Config: OK")
         else:
             for e in ck.get("errors", []):
-                typer.echo(f"   Config: 🔴 {e}")
+                typer.echo(f"   Config: 🔴 {_issue_message(e)}")
+        for warning in ck.get("warnings", []):
+            typer.echo(f"   Config: ⚠ {_issue_message(warning)}")
         if sql_only:
             typer.echo("   Fonti: non sondate (--sql-only)")
         for src in result["sources"]:

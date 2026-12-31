@@ -473,8 +473,10 @@ def review_readiness(config_path: str | None = None, year: int | None = None) ->
         config_check = run_config_check(cfg, config_file)
         config_ok = bool(config_check.get("ok", False))
         if not config_ok:
+            from toolkit.core.dataset_loader import issue_message
+
             errors = config_check.get("errors") or ["config non valido"]
-            config_detail = "; ".join(str(err) for err in errors[:3])
+            config_detail = "; ".join(issue_message(err) for err in errors[:3])
     except Exception as exc:
         config_ok = False
         config_detail = f"config check fallito: {exc}"

@@ -41,6 +41,11 @@ dataset:
   time_coverage:
     start_year: 2000
     end_year: 2024
+raw:
+  sources:
+    - type: local_file
+      args:
+        path: unused.csv
 mart:
   tables:
     - name: "mart_trend"
@@ -65,6 +70,11 @@ dataset:
   category: economia
   description: "Test dataset"
   years: [2024]
+raw:
+  sources:
+    - type: local_file
+      args:
+        path: unused.csv
 clean:
   sql: "sql/clean.sql"
   required_columns: [year, geo, value]
@@ -307,7 +317,9 @@ def test_clean_catalog_registers_compose_without_raw(tmp_path: Path) -> None:
     yml = ds_dir / "dataset.yml"
     yml.write_text(
         yml.read_text(encoding="utf-8")
-        + '\nraw:\n  enabled: false\nclean:\n  sql: "sql/clean.sql"\n',
+        + "\nraw:\n  enabled: false\n"
+        + '\nsupport:\n  - name: "src"\n    type: file\n    path: "data/input.csv"\n'
+        + '\nclean:\n  sql: "sql/clean.sql"\n',
         encoding="utf-8",
     )
     (ds_dir / "sql" / "clean.sql").write_text("SELECT 1", encoding="utf-8")
@@ -588,24 +600,27 @@ def test_mart_catalog_contract(tmp_path: Path) -> None:
 
 
 @pytest.mark.pure_unit
-def test_mart_catalog_year_layout_without_years(tmp_path: Path) -> None:
+def test_mart_catalog_year_layout_without_years(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Layout 'year' + mart senza years → errore di derive, non crash (regression)."""
+    from toolkit.registry.layout import DatasetManifest
     from toolkit.registry.layout import RepoLayout as RL
 
     ds_dir = tmp_path / "datasets" / "no-years"
     ds_dir.mkdir(parents=True)
-    no_years_yml = """
-root: "../../out"
-schema_version: 1
-dataset:
-  name: "no_years"
-  years: []
-mart:
-  tables:
-    - name: "mart_trend"
-      sql: "sql/mart_trend.sql"
-"""
-    (ds_dir / "dataset.yml").write_text(no_years_yml, encoding="utf-8")
+    yml_path = ds_dir / "dataset.yml"
+    yml_path.write_text("dataset:\n  name: no_years\n  years: [2024]\n", encoding="utf-8")
+    manifest = DatasetManifest(
+        slug="no_years",
+        yml_path=yml_path,
+        base_dir=ds_dir,
+        years=(),
+        mart_tables=({"name": "mart_trend", "sql": "sql/mart_trend.sql"},),
+    )
+    monkeypatch.setattr(
+        "toolkit.registry.builders.iter_manifests", lambda _layout: iter([manifest])
+    )
     layout = RL(repo_root=tmp_path, dataset_dirs=("datasets",), source_repo="dataciviclab/test")
 
     catalog, errors = build_mart_catalog(layout, path_contract=PathContract())  # layout year
@@ -1178,6 +1193,7 @@ class TestMartMultiYearLocation:
             "  name: 'my_dataset'\n"
             "  source_id: 'src'\n"
             "  years: [2024, 2025]\n"
+            "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
             "mart:\n"
             "  tables:\n"
             "    - name: 'mart_trend'\n"
@@ -1218,6 +1234,7 @@ class TestMartMultiYearLocation:
             "  name: 'one_year'\n"
             "  source_id: 'src'\n"
             "  years: [2024]\n"
+            "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
             "mart:\n"
             "  tables:\n"
             "    - name: 'mart_sintesi'\n"
@@ -1254,6 +1271,7 @@ def test_internal_mart_fuori_dal_contratto_pubblico(tmp_path: Path) -> None:
         "dataset:\n"
         "  name: demo\n"
         "  years: [2024]\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "mart:\n"
         "  tables:\n"
         "    - name: stg_base\n"
@@ -1298,6 +1316,7 @@ dataset:
   source_id: composite
   years: [2026]
   time_coverage: {start_year: 2020, end_year: 2023}
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 mart:
   tables:
     - name: stg_internal
@@ -1350,6 +1369,11 @@ dataset:
   category: economia
   description: "Dataset di prova per i model checks"
   years: [2024]
+raw:
+  sources:
+    - type: local_file
+      args:
+        path: unused.csv
 clean:
   sql: "sql/clean.sql"
   required_columns: [year, geo]

@@ -117,6 +117,7 @@ def test_build_require_complete_skips_partial_run(tmp_path: Path) -> None:
         "dataset:\n"
         "  name: 'secondo'\n"
         "  years: [2024]\n"
+        "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}\n"
         "clean:\n"
         "  sql: 'sql/clean.sql'\n",
         encoding="utf-8",

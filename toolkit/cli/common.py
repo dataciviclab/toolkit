@@ -1,19 +1,77 @@
 from __future__ import annotations
 
+import functools
+import inspect
 import json
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
+import duckdb
 import typer
 
 from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.exceptions import RunContextError, ValidationGateError
 from toolkit.core.logging import get_logger
+from toolkit.core.publication import PublicationIntegrityError
 
 __all__ = [
+    "cli_guard",
     "echo_json",
+    "emit_cli_error",
     "ensure_dict",
     "load_cfg_and_logger",
     "resolve_run_context",
 ]
+
+_EXPECTED_CLI_ERRORS = (
+    FileNotFoundError,
+    OSError,
+    ValueError,
+    TypeError,
+    PublicationIntegrityError,
+    ValidationGateError,
+    RunContextError,
+    duckdb.Error,
+)
+
+
+def emit_cli_error(exc: BaseException, *, json_output: bool) -> None:
+    """Formato unico errori CLI: JSON pulito con --json, messaggio senza traceback."""
+    message = str(exc).strip() or type(exc).__name__
+    if json_output:
+        echo_json({"error": message, "error_type": type(exc).__name__})
+    else:
+        typer.echo(f"error: {message}", err=True)
+
+
+def cli_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator per comandi Typer: errori attesi → JSON o messaggio pulito."""
+    signature = inspect.signature(fn)
+
+    def _json_output_requested(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+        try:
+            bound = signature.bind_partial(*args, **kwargs)
+            bound.apply_defaults()
+            return bool(bound.arguments.get("json_output", bound.arguments.get("as_json", False)))
+        except Exception:
+            return bool(kwargs.get("json_output", kwargs.get("as_json", False)))
+
+    @functools.wraps(fn)
+    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except typer.Exit:
+            raise
+        except typer.BadParameter as exc:
+            if _json_output_requested(args, kwargs):
+                emit_cli_error(exc, json_output=True)
+                raise typer.Exit(code=2) from exc
+            raise
+        except _EXPECTED_CLI_ERRORS as exc:
+            emit_cli_error(exc, json_output=_json_output_requested(args, kwargs))
+            raise typer.Exit(code=1) from exc
+
+    return _wrapped
 
 
 def echo_json(data: Any, *, compact: bool = False) -> None:

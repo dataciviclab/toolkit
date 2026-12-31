@@ -414,3 +414,21 @@ def format_clean_read_proposal(profile: dict[str, Any]) -> str:
         result["clean"]["read_mode"] = "robust"
 
     return yaml_dumps(result)
+
+
+def scaffold_clean_after_raw(cfg, year: int, logger) -> None:
+    """Scaffold clean.sql dopo un RAW riuscito, se manca."""
+    from toolkit.core.config import ensure_dict
+    from toolkit.core.io import read_json_or_none
+    from toolkit.core.paths import RAW_PROFILE, layer_year_dir
+
+    profile_path = layer_year_dir(cfg.root, "raw", cfg.dataset, year) / "_profile" / RAW_PROFILE
+    profile = read_json_or_none(profile_path)
+    if not profile:
+        return
+    try:
+        scaffold_clean_if_missing(
+            profile, cfg.dataset, year, cfg.base_dir, ensure_dict(cfg.clean), logger
+        )
+    except Exception as exc:
+        logger.warning("scaffold clean.sql failed: %s: %s", type(exc).__name__, exc)

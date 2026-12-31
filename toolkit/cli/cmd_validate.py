@@ -6,10 +6,11 @@ from typing import Any
 
 import typer
 
-from toolkit.cli.common import load_cfg_and_logger
+from toolkit.cli.common import cli_guard, load_cfg_and_logger
 from toolkit.domain.common import iter_selected_years
 
 
+@cli_guard
 def validate(
     config: str | None = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Single year to validate"),

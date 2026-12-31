@@ -433,3 +433,25 @@ def run_mart_validation(
         parts.append(f"{len(merged_warnings)} warn")
     logger.info("VALIDATE MART -> %s", " ".join(parts))
     return build_validation_summary(result)
+
+
+def skip_mart_validation(cfg, year: int, context, validations: dict) -> None:
+    """Registra una validazione mart 'skippata' quando tutte le tabelle sono multi-year."""
+    skipped_summary: dict[str, Any] = {
+        "passed": True,
+        "errors_count": 0,
+        "warnings_count": 0,
+        "quality_score": None,
+        "quality_verdict": "skipped",
+        "errors": [],
+        "warnings": [],
+        "checks": [],
+        "summary": {
+            "dir": str(layer_year_dir(cfg.root, "mart", cfg.dataset, year)),
+            "skipped": True,
+            "reason": "all mart tables are multi-year (mart.tables[].years) — "
+            "validated at dataset level by run_mart_multi_year",
+        },
+    }
+    validations["mart"] = skipped_summary
+    context.set_validation("mart", skipped_summary)

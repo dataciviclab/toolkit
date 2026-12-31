@@ -9,7 +9,10 @@ from typing import Any
 
 import typer
 
+from toolkit.cli.common import cli_guard
 
+
+@cli_guard
 def contract(
     layer: str = typer.Option(
         "all",

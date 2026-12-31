@@ -13,6 +13,7 @@ from pathlib import Path
 
 import typer
 
+from toolkit.cli.common import cli_guard
 from toolkit.core.config import load_config
 from toolkit.core.io import write_json_atomic
 from toolkit.core.paths import resolve_workspace_root
@@ -27,6 +28,7 @@ from toolkit.registry.schema_reader import (
 )
 
 
+@cli_guard
 def column_values(
     config: str = typer.Option(None, "--config", "-c", help="Path or slug to dataset.yml"),
     year: int | None = typer.Option(None, "--year", "-y", help="Dataset year"),

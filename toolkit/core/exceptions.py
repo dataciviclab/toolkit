@@ -13,3 +13,15 @@ class EmptyResultError(DownloadError):
     dato nuovo" è uno stato legittimo (no-op), non un errore. Il plugin la
     solleva; il chiamante incrementale la tratta come delta vuoto.
     """
+
+
+class ValidationGateError(RuntimeError):
+    """Layer validation failed in strict mode."""
+
+
+class RunContextError(RuntimeError):
+    """Pipeline run failed, but context with partial validation is available."""
+
+    def __init__(self, message: str, context):
+        super().__init__(message)
+        self.context = context

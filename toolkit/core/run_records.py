@@ -109,6 +109,8 @@ def list_runs(
     # year subdirectories
     pattern = "**/*.json" if _is_dataset_level_run_dir(run_dir) else "*.json"
     for path in sorted(run_dir.glob(pattern)):
+        if "_pipeline" in path.parts:
+            continue
         try:
             record = _load_run_record(path)
         except Exception:

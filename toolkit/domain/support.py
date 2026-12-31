@@ -23,6 +23,11 @@ from lab_connectors.http import HttpClient, redact_urls
 from toolkit.core.config import ensure_dict
 from toolkit.core.exceptions import DownloadError
 from toolkit.core.io import read_json_or_none, write_json_atomic
+from toolkit.core.pipeline_run import (
+    PipelineRunContext,
+    finalize_pipeline_on_error,
+    record_year_run_in_pipeline,
+)
 from toolkit.core.support import (
     _codelist_output_path,
     _entry_type,
@@ -432,6 +437,7 @@ def resolve_and_run_support(
     refresh: bool,
     run_year_fn: Callable[..., Any],
     load_cfg_fn: Callable[..., tuple[Any, Any]],
+    pipeline: Any | None = None,
 ) -> str:
     """Process all support entries: resolve, run, validate.
 
@@ -535,29 +541,109 @@ def resolve_and_run_support(
                 logger.error("Support: cannot load config %s: %s", entry.config, exc)
                 return "failed"
 
-            for sy in entry.years:
-                logger.info("Support: running %s year=%s", entry.name, sy)
-                try:
-                    ctx = run_year_fn(
-                        support_cfg,
-                        sy,
-                        step="all",
-                        logger=support_logger,
-                        sample_rows=sample_rows,
-                        sample_bytes=sample_bytes,
-                        smoke=smoke,
-                    )
-                except Exception as exc:
-                    logger.error("Support run failed: %s year=%s — %s", entry.name, sy, exc)
-                    return "failed"
-
-                all_support_passed = all(
-                    ctx.validations.get(layer, {}).get("passed", False)
-                    for layer in ("raw", "clean", "mart")
+            support_pipeline = PipelineRunContext(
+                support_cfg.dataset,
+                root=support_cfg.root,
+                steps=["all"],
+                smoke=smoke,
+                parent_pipeline_run_id=getattr(pipeline, "pipeline_run_id", None),
+                parent_dataset=getattr(pipeline, "dataset", None),
+            )
+            if pipeline is not None:
+                pipeline.add_pipeline_child(
+                    dataset=support_pipeline.dataset,
+                    pipeline_run_id=support_pipeline.pipeline_run_id,
+                    status="RUNNING",
+                    path=support_pipeline.path,
                 )
-                if not all_support_passed:
-                    logger.error("Support validation failed: %s year=%s", entry.name, sy)
-                    return "failed"
+
+            def _sync_parent() -> None:
+                if pipeline is not None:
+                    pipeline.add_pipeline_child(
+                        dataset=support_pipeline.dataset,
+                        pipeline_run_id=support_pipeline.pipeline_run_id,
+                        status=support_pipeline.status,
+                        path=support_pipeline.path,
+                    )
+
+            try:
+                for sy in entry.years:
+                    logger.info("Support: running %s year=%s", entry.name, sy)
+                    try:
+                        ctx = run_year_fn(
+                            support_cfg,
+                            sy,
+                            step="all",
+                            logger=support_logger,
+                            sample_rows=sample_rows,
+                            sample_bytes=sample_bytes,
+                            smoke=smoke,
+                            pipeline=support_pipeline,
+                        )
+                    except Exception as exc:
+                        failed_ctx = getattr(exc, "context", None)
+                        if failed_ctx is not None:
+                            try:
+                                record_year_run_in_pipeline(
+                                    support_pipeline,
+                                    root=support_cfg.root,
+                                    year=sy,
+                                    run_context=failed_ctx,
+                                )
+                            except Exception as persist_exc:
+                                logger.warning(
+                                    "Persistenza esito support fallita (%s): %s",
+                                    sy,
+                                    persist_exc,
+                                )
+                        finalize_pipeline_on_error(support_pipeline, exc)
+                        _sync_parent()
+                        logger.error("Support run failed: %s year=%s — %s", entry.name, sy, exc)
+                        return "failed"
+
+                    if ctx is not None:
+                        record_year_run_in_pipeline(
+                            support_pipeline,
+                            root=support_cfg.root,
+                            year=sy,
+                            run_context=ctx,
+                        )
+                    validations = getattr(ctx, "validations", None) or {}
+                    all_support_passed = all(
+                        validations.get(layer, {}).get("passed", False)
+                        for layer in ("raw", "clean", "mart")
+                    )
+                    if not all_support_passed:
+                        support_pipeline.finish(
+                            status="FAILED",
+                            error=f"support validation failed year={sy}",
+                        )
+                        _sync_parent()
+                        logger.error("Support validation failed: %s year=%s", entry.name, sy)
+                        return "failed"
+                support_pipeline.finish()
+                _sync_parent()
+            except BaseException as exc:
+                failed_ctx = getattr(exc, "context", None)
+                if failed_ctx is not None and support_pipeline.status == "RUNNING":
+                    failed_year = getattr(failed_ctx, "year", None)
+                    if isinstance(failed_year, int):
+                        try:
+                            record_year_run_in_pipeline(
+                                support_pipeline,
+                                root=support_cfg.root,
+                                year=failed_year,
+                                run_context=failed_ctx,
+                            )
+                        except Exception as persist_exc:
+                            logger.warning(
+                                "Persistenza esito support fallita (%s): %s",
+                                failed_year,
+                                persist_exc,
+                            )
+                finalize_pipeline_on_error(support_pipeline, exc)
+                _sync_parent()
+                raise
         elif stype == "external":
             cached = materialize_requested(entry_dict)
             logger.info(

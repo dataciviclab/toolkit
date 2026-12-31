@@ -83,6 +83,9 @@ def register(app: typer.Typer) -> None:
         ),
         year: int | None = typer.Option(None, "--year", "-y", help="Dataset year"),
         run_id: str | None = typer.Option(None, "--run-id", help="Specific run id"),
+        pipeline_run_id: str | None = typer.Option(
+            None, "--pipeline-run-id", help="Specific PipelineRun id"
+        ),
         limit: int = typer.Option(10, "--limit", help="Max runs"),
         json_output: bool = typer.Option(False, "--json", help="Output JSON"),
     ):
@@ -91,6 +94,7 @@ def register(app: typer.Typer) -> None:
             config=config,
             year=year,
             run_id=run_id,
+            pipeline_run_id=pipeline_run_id,
             limit=limit,
             json_output=json_output,
         )

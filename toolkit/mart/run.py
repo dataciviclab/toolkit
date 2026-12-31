@@ -156,6 +156,7 @@ def _run_mart_multi_year_impl(
     smoke: bool = False,
     work_dir: Path | None = None,
     logical_dir: Path | None = None,
+    pipeline_run_id: str | None = None,
 ) -> dict[str, Any]:
     """Run multi-year MART tables (tables with explicit ``years`` in config).
 
@@ -298,6 +299,8 @@ def _run_mart_multi_year_impl(
     }
     if source_id:
         metadata_payload["source_id"] = source_id
+    if pipeline_run_id:
+        metadata_payload["pipeline_run_id"] = pipeline_run_id
     write_metadata(multi_year_dir, metadata_payload)
     total_bytes = sum(p.stat().st_size for p in written if p.exists())
     col_count = (
@@ -333,6 +336,7 @@ def run_mart_multi_year(
     smoke: bool = False,
     stage_dir: Path | None = None,
     publish: bool = True,
+    pipeline_run_id: str | None = None,
 ) -> dict[str, Any]:
     if stage_dir is None:
         staged: StagedLayer = prepare_staging(root, "mart", dataset, None)
@@ -353,6 +357,7 @@ def run_mart_multi_year(
             smoke=smoke,
             work_dir=staged.stage_dir,
             logical_dir=staged.final_dir,
+            pipeline_run_id=pipeline_run_id,
         )
         if not result.get("validation_passed", True):
             if own_staging:

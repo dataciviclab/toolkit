@@ -116,6 +116,7 @@ dati pubblicati restano sul server `dataciviclab`
 | `toolkit preview <url> --json` | Profilo di un CSV/TSV remoto |
 | `toolkit contract --json` | Contratti di pipeline |
 | `toolkit inspect runs -c <slug> --json` | Storico run |
+| `toolkit inspect runs -c <slug> --pipeline-run-id <id> --json` | Dettaglio PipelineRun (padre, figli, stage) |
 | `toolkit registry list\|show --json` | Registry artifact |
 | `toolkit scout <url> --json` | Probe/estrazione di una fonte esterna |
 

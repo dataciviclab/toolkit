@@ -211,7 +211,7 @@ def _write_config_with_min_rows(path: Path, *, min_rows: int) -> None:
                 "dataset:",
                 '  name: "test_dataset"',
                 "  years: [2022]",
-                "raw: {}",
+                "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}",
                 "clean:",
                 '  sql: "sql/clean.sql"',
                 "  validate:",
@@ -394,7 +394,7 @@ def test_execute_pipeline_validates_via_context_not_direct_calls(
     # _execute_pipeline chiama run_preflight all'inizio — mockiamo per evitare
     # che validate_config fallisca su config minimale del test
     monkeypatch.setattr(
-        "toolkit.domain.preflight.run_preflight",
+        "toolkit.domain.preflight.run_preflight_loaded",
         lambda *args, **kwargs: {
             "config_check": {"ok": True, "errors": [], "warnings": [], "slug": "test"},
             "sources": [],
@@ -454,7 +454,7 @@ def test_readiness_computed_after_multi_year_mart(tmp_path: Path, monkeypatch) -
                 "dataset:",
                 '  name: "test_dataset"',
                 "  years: [2022, 2023]",
-                "raw: {}",
+                "raw: {sources: [{type: local_file, args: {path: unused.csv}}]}",
                 "clean:",
                 '  sql: "sql/clean.sql"',
                 "mart:",
@@ -486,7 +486,7 @@ def test_readiness_computed_after_multi_year_mart(tmp_path: Path, monkeypatch) -
         lambda *args, **kwargs: {"ok": True, "errors": [], "warnings": [], "slug": "test"},
     )
     monkeypatch.setattr(
-        "toolkit.domain.preflight.run_preflight",
+        "toolkit.domain.preflight.run_preflight_loaded",
         lambda *args, **kwargs: {
             "config_check": {"ok": True, "errors": [], "warnings": [], "slug": "test"},
             "sources": [],

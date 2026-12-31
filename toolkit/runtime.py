@@ -8,6 +8,7 @@ from typing import Any, Callable
 from toolkit.clean.run import run_clean
 from toolkit.clean.validate import run_clean_validation
 from toolkit.core.config import ensure_dict, load_config
+from toolkit.core.dataset_loader import format_issues, issue_message
 from toolkit.core.exceptions import RunContextError, ValidationGateError
 from toolkit.core.logging import bind_logger, get_logger
 from toolkit.core.paths import layer_dataset_dir
@@ -112,22 +113,27 @@ def _config_check_stage(
     results: dict[str, Any],
     *,
     log_error: bool,
+    config_report: dict[str, Any] | None = None,
 ) -> tuple[bool, str | None]:
-    from toolkit.domain.preflight import run_config_check
+    if config_report is None:
+        from toolkit.domain.preflight import run_config_check
 
-    config_check = run_config_check(cfg, config)
-    results["config_check"] = config_check
-    if not config_check.get("ok", False):
+        config_report = run_config_check(cfg, config)
+    results["config_check"] = config_report
+    for warn in config_report.get("warnings", []):
+        logger.warning("Config: %s", issue_message(warn))
+    if not config_report.get("ok", False):
         if log_error:
             logger.error("Config validation failed — aborting")
-        errors_text = "; ".join(str(e) for e in config_check.get("errors", [])) or "config failed"
+        errors = config_report.get("errors", [])
+        errors_text = format_issues(errors) or "config failed"
         pipeline.record_stage(
             "config_check",
             execution="SUCCESS",
             validation="FAILED",
             publication="NOT_APPLICABLE",
             error=errors_text,
-            validation_summary={"passed": False, "errors_count": 1},
+            validation_summary={"passed": False, "errors_count": len(errors) or 1},
         )
         pipeline.finish(status="FAILED", error=errors_text)
         results["status"] = "failed"
@@ -139,9 +145,43 @@ def _config_check_stage(
         validation="PASSED",
         publication="NOT_APPLICABLE",
     )
-    for warn in config_check.get("warnings", []):
-        logger.warning("Config: %s", warn)
     return True, None
+
+
+def _invalid_config_result(
+    config: str | None,
+    logger,
+    *,
+    root: Any,
+    config_report: dict[str, Any],
+    step: str,
+    smoke: bool,
+) -> dict[str, Any]:
+    dataset_name = config_report.get("slug") or "?"
+    results: dict[str, Any] = {
+        "config": config,
+        "dataset_name": dataset_name,
+        "years": [],
+        "steps": {},
+        "status": "failed",
+        "config_check": config_report,
+    }
+    if root is None:
+        errors_text = format_issues(config_report.get("errors")) or "config failed"
+        results["error"] = errors_text
+        return results
+    pipeline = PipelineRunContext(dataset_name, root=root, steps=[step], smoke=smoke)
+    results["pipeline_run_id"] = pipeline.pipeline_run_id
+    _config_check_stage(
+        pipeline,
+        None,
+        logger,
+        config,
+        results,
+        log_error=True,
+        config_report=config_report,
+    )
+    return results
 
 
 def _finalize_result(
@@ -657,8 +697,19 @@ def execute_step(
     config_path: str | None = None,
     echo: Callable[[str], None] | None = None,
     print_plan: Callable[..., None] | None = None,
+    config_report: dict[str, Any] | None = None,
+    root: Any = None,
 ) -> dict[str, Any]:
     echo_fn = echo or print
+    if cfg is None:
+        return _invalid_config_result(
+            config_path,
+            logger,
+            root=root,
+            config_report=config_report or {"ok": False, "errors": [], "warnings": [], "slug": "?"},
+            step=step,
+            smoke=smoke,
+        )
     validation_layers = validate_execution_plan(cfg, step)
     results: dict[str, Any] = {
         "config": config_path,
@@ -672,7 +723,13 @@ def execute_step(
     pipeline_error: str | None = None
     try:
         cfg_ok, _ = _config_check_stage(
-            pipeline, cfg, logger, config_path, results, log_error=False
+            pipeline,
+            cfg,
+            logger,
+            config_path,
+            results,
+            log_error=False,
+            config_report=config_report,
         )
         if not cfg_ok:
             return results
@@ -784,7 +841,17 @@ def run_full(
     dry_run: bool = False,
     refresh_support: bool = False,
     print_plan: Callable[..., None] | None = None,
+    config_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if cfg is None:
+        return _invalid_config_result(
+            config,
+            logger,
+            root=root,
+            config_report=config_report or {"ok": False, "errors": [], "warnings": [], "slug": "?"},
+            step=step,
+            smoke=smoke,
+        )
     results: dict[str, Any] = {
         "config": config,
         "dataset_name": cfg.dataset,
@@ -796,14 +863,24 @@ def run_full(
     results["pipeline_run_id"] = pipeline.pipeline_run_id
     pipeline_error: str | None = None
     try:
-        cfg_ok, _ = _config_check_stage(pipeline, cfg, logger, config, results, log_error=True)
+        cfg_ok, _ = _config_check_stage(
+            pipeline,
+            cfg,
+            logger,
+            config,
+            results,
+            log_error=True,
+            config_report=config_report,
+        )
         if not cfg_ok:
             return results
 
         if not dry_run:
-            from toolkit.domain.preflight import run_preflight as _run_preflight
+            from toolkit.domain.preflight import run_preflight_loaded
 
-            preflight = _run_preflight(config, years_arg=years_arg)
+            preflight = run_preflight_loaded(
+                cfg, results["config_check"], config_label=config, years_arg=years_arg
+            )
             results["preflight"] = {
                 "config_check": preflight["config_check"],
                 "sources": preflight["sources"],

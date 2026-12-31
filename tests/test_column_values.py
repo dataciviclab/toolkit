@@ -141,6 +141,7 @@ dataset:
   tags: [test]
   category: demo
   years: [2024]
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 """
         (ds_dir / "dataset.yml").write_text(yml, encoding="utf-8")
 
@@ -172,6 +173,7 @@ dataset:
   tags: [test]
   category: demo
   years: [2024]
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 """
             (ds_dir / "dataset.yml").write_text(yml, encoding="utf-8")
 
@@ -200,6 +202,7 @@ dataset:
   tags: [test]
   category: demo
   years: [2024]
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 """
         (ds_dir / "dataset.yml").write_text(yml, encoding="utf-8")
 
@@ -236,6 +239,7 @@ dataset:
   tags: [test]
   category: demo
   years: [2024]
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 """
         config_path = ds_dir / "dataset.yml"
         config_path.write_text(yml, encoding="utf-8")
@@ -268,6 +272,7 @@ dataset:
   tags: [test]
   category: demo
   years: [2024]
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 """
         config_path = ds_dir / "dataset.yml"
         config_path.write_text(yml, encoding="utf-8")
@@ -297,6 +302,7 @@ dataset:
   tags: [test]
   category: demo
   years: [2024]
+raw: {sources: [{type: local_file, args: {path: unused.csv}}]}
 """
         config_path = ds_dir / "dataset.yml"
         config_path.write_text(yml, encoding="utf-8")

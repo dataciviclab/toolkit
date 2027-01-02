@@ -12,6 +12,7 @@ i metadata e i run record ricevono sempre gli URL canonici/publici.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 from lab_connectors.gcs import CLEAN_BUCKET, clean_url
@@ -20,6 +21,7 @@ from toolkit.core.support import canonical_external_uri, external_uri_generation
 from toolkit.core.template import render_template
 
 ENV_CLEAN_SIGNING = "DCL_CLEAN_SIGNING"
+_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_.]*)\}")
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
@@ -51,17 +53,17 @@ def sign_clean_url(url: str, *, method: str = "GET") -> str:
     """
     if not signing_enabled():
         return url
-    if external_uri_generation(url) is not None:
-        raise ValueError(
-            "clean signing non supporta URL external con generation esplicita: "
-            "rimuovi generation o materializza l'oggetto"
-        )
     canonical = canonical_external_uri(url)
     if not canonical.startswith("gs://"):
         return url
     bucket, sep, _ = canonical[5:].partition("/")
     if not sep or bucket != CLEAN_BUCKET:
         return url
+    if external_uri_generation(url) is not None:
+        raise ValueError(
+            "clean signing non supporta URL external CLEAN con generation esplicita: "
+            "rimuovi generation dall'URL"
+        )
     return clean_url(canonical, method=method)
 
 
@@ -79,12 +81,40 @@ def _sign_value(value: Any, memo: dict[str, str]) -> Any:
     return value
 
 
-def signed_template_ctx(ctx: dict[str, Any]) -> dict[str, Any]:
-    """Copia il template context firmando solo gli URL CLEAN."""
+def signed_template_ctx(ctx: dict[str, Any], *, keys: set[str] | None = None) -> dict[str, Any]:
+    """Copia il template context firmando solo gli URL CLEAN.
+
+    Con ``keys`` limita la firma ai soli placeholder referenziati dal SQL:
+    evita di generare URL firmati per valori che il template non usa.
+    """
     if not signing_enabled():
         return ctx
     memo: dict[str, str] = {}
-    return {key: _sign_value(value, memo) for key, value in ctx.items()}
+    if keys is None:
+        return {key: _sign_value(value, memo) for key, value in ctx.items()}
+    out = dict(ctx)
+    for key in keys:
+        if key in out:
+            out[key] = _sign_value(ctx[key], memo)
+    return out
+
+
+def _resolve_year_placeholders(value: Any, year: str) -> Any:
+    """Sostituisce ``{year}`` nei valori del contesto prima di firmare.
+
+    Per un support external multi-anno ``{support.X.path}`` resta il template
+    ``{year}`` (vedi config-schema): la firma va calcolata sull'URL dell'anno
+    del run, non su ``%7Byear%7D``.
+    """
+    if isinstance(value, str):
+        return value.replace("{year}", year) if "{year}" in value else value
+    if isinstance(value, list):
+        return [_resolve_year_placeholders(item, year) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_resolve_year_placeholders(item, year) for item in value)
+    if isinstance(value, dict):
+        return {key: _resolve_year_placeholders(item, year) for key, item in value.items()}
+    return value
 
 
 def render_sql_pair(sql_template: str, template_ctx: dict[str, Any]) -> tuple[str, str]:
@@ -98,7 +128,16 @@ def render_sql_pair(sql_template: str, template_ctx: dict[str, Any]) -> tuple[st
     canonical_sql = render_template(sql_template, template_ctx)
     if not signing_enabled():
         return canonical_sql, canonical_sql
-    execution_ctx = signed_template_ctx(template_ctx)
-    if execution_ctx == template_ctx:
+    used_keys = set(_PLACEHOLDER_RE.findall(sql_template))
+    if not used_keys:
         return canonical_sql, canonical_sql
-    return canonical_sql, render_template(sql_template, execution_ctx)
+    execution_ctx = template_ctx
+    if "year" in template_ctx:
+        year = str(template_ctx["year"])
+        execution_ctx = {
+            key: _resolve_year_placeholders(value, year) for key, value in template_ctx.items()
+        }
+    signed_ctx = signed_template_ctx(execution_ctx, keys=used_keys)
+    if signed_ctx == execution_ctx:
+        return canonical_sql, canonical_sql
+    return canonical_sql, render_template(sql_template, signed_ctx)

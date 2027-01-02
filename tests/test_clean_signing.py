@@ -117,6 +117,8 @@ def test_signing_non_supporta_generation_esplicita(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("DCL_CLEAN_SIGNING", "on")
     with pytest.raises(ValueError, match="generation"):
         sign_clean_url(CLEAN_HTTPS + "?generation=7")
+    mart = "https://storage.googleapis.com/dataciviclab-mart/m.parquet?generation=7"
+    assert sign_clean_url(mart) == mart
 
 
 @pytest.mark.contract
@@ -158,14 +160,68 @@ def test_render_sql_pair_firma_solo_in_esecuzione(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.contract
+def test_render_sql_pair_risolve_year_prima_della_firma(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    def fake_clean_url(uri: str, *, method: str = "GET") -> str:
+        seen.append(uri)
+        return uri.replace("gs://dataciviclab-clean/", "https://signed.test/") + (
+            f"?X-Goog-Signature={SIGNATURE}"
+        )
+
+    monkeypatch.setattr("toolkit.core.clean_signing.clean_url", fake_clean_url)
+    monkeypatch.setenv("DCL_CLEAN_SIGNING", "on")
+    ctx = {
+        "year": 2026,
+        "support.src.path": (
+            "https://storage.googleapis.com/dataciviclab-clean/src/{year}/artifact_{year}.parquet"
+        ),
+    }
+    canonical, execution = render_sql_pair("SELECT * FROM read_parquet('{support.src.path}')", ctx)
+    assert seen == ["gs://dataciviclab-clean/src/2026/artifact_2026.parquet"]
+    assert "2026/artifact_2026.parquet" in canonical
+    assert SIGNATURE not in canonical
+    assert "https://signed.test/src/2026/artifact_2026.parquet" in execution
+    assert SIGNATURE in execution
+    assert "%7Byear%7D" not in execution
+    assert "{year}" not in execution
+
+
+@pytest.mark.contract
+def test_render_sql_pair_non_firma_placeholder_non_usati(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+    unused = "https://storage.googleapis.com/dataciviclab-clean/unused/2026/u.parquet"
+
+    def fake_clean_url(uri: str, *, method: str = "GET") -> str:
+        seen.append(uri)
+        return uri.replace("gs://dataciviclab-clean/", "https://signed.test/") + (
+            f"?X-Goog-Signature={SIGNATURE}"
+        )
+
+    monkeypatch.setattr("toolkit.core.clean_signing.clean_url", fake_clean_url)
+    monkeypatch.setenv("DCL_CLEAN_SIGNING", "on")
+    ctx = {"support.src.path": CLEAN_HTTPS, "support.unused.path": unused}
+    _, execution = render_sql_pair("SELECT * FROM read_parquet('{support.src.path}')", ctx)
+    assert seen == [CLEAN_URI]
+    assert SIGNATURE in execution
+    assert "unused" not in execution
+
+
+@pytest.mark.contract
 def test_materialize_firma_probe_e_download_ma_metadata_canonico(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     seen_probe: list[str] = []
     seen_download: list[str] = []
+    seen_methods: list[str] = []
 
     def fake_clean_url(uri: str, *, method: str = "GET") -> str:
         assert uri == CLEAN_URI
+        seen_methods.append(method)
         return f"{CLEAN_URI.replace('gs://', 'https://signed.test/')}?X-Goog-Signature={SIGNATURE}"
 
     def fake_probe(_stype, _client, args, **_kwargs):
@@ -196,6 +252,7 @@ def test_materialize_firma_probe_e_download_ma_metadata_canonico(
     state_text = external_cache_state_path(root, CLEAN_HTTPS).read_text(encoding="utf-8")
     state = json.loads(state_text)
 
+    assert seen_methods == ["HEAD", "GET"]
     assert seen_probe and "X-Goog-Signature" in seen_probe[0]
     assert seen_download and "X-Goog-Signature" in seen_download[0]
     assert targets[0].is_file()
@@ -323,6 +380,40 @@ def test_json_write_redige_url_firmati(tmp_path: Path) -> None:
     assert SIGNATURE not in text
     assert "X-Goog" not in text
     assert json.loads(text)["origin"] == CLEAN_URI
+
+
+@pytest.mark.policy
+def test_json_write_resta_valido_con_virgolette_e_preserva_non_firma(tmp_path: Path) -> None:
+    signed = f"{CLEAN_HTTPS}?X-Goog-Signature={SIGNATURE}&X-Goog-Expires=600&token=keep"
+    html = f'<a href="{signed}">x</a>'
+    plain = "https://api.example.it/d?format=csv&key=ABC"
+    html_plain = '<a href="https://h.it/p?id=3&token=9">x</a>'
+    path = tmp_path / "state.json"
+    write_json_atomic(path, {"html": html, "plain": plain, "html_plain": html_plain})
+    text = path.read_text(encoding="utf-8")
+    data = json.loads(text)
+    assert data["html"] == f'<a href="{CLEAN_HTTPS}?token=keep">x</a>'
+    assert data["plain"] == plain
+    assert data["html_plain"] == html_plain
+    assert SIGNATURE not in text
+    assert "X-Goog" not in text
+
+
+@pytest.mark.policy
+def test_run_record_resta_valido_con_virgolette_e_preserva_non_firma(tmp_path: Path) -> None:
+    signed = f"{CLEAN_HTTPS}?X-Goog-Signature={SIGNATURE}&X-Goog-Expires=600&token=keep"
+    payload = {
+        "status": "FAILED",
+        "error": f'download failed: <a href="{signed}">x</a>',
+        "url": "https://api.example.it/d?format=csv&key=ABC",
+    }
+    path = write_run_record(tmp_path, "run1", payload)
+    text = path.read_text(encoding="utf-8")
+    data = json.loads(text)
+    assert data["error"] == f'download failed: <a href="{CLEAN_HTTPS}?token=keep">x</a>'
+    assert data["url"] == payload["url"]
+    assert SIGNATURE not in text
+    assert "X-Goog" not in text
 
 
 @pytest.mark.policy

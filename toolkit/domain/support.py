@@ -173,7 +173,7 @@ def _materialize_external_url(
         previous_probe = None
     previous_bytes = previous.get("content_bytes")
 
-    probe_url = sign_clean_url(url)
+    probe_url = sign_clean_url(url, method="HEAD")
     probe = probe_fingerprint("http_file", entry.get("client"), {"url": probe_url})
     if probe:
         probe = dict(probe)
@@ -213,7 +213,7 @@ def _materialize_external_url(
     # Nome unico: due run concorrenti nella stessa cache non devono
     # sovrascriversi il tmp (poi replace è atomico sul target).
     tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-    sha256, size = _download_to_file(sign_clean_url(url), tmp)
+    sha256, size = _download_to_file(sign_clean_url(url, method="GET"), tmp)
     tmp.replace(target)
     state = build_state(
         status="fetched",

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from toolkit.core.redaction import redact_text
+from toolkit.core.redaction import redact_signature_payload
 
 
 def _json_safe_default(o: Any) -> Any:
@@ -55,7 +55,7 @@ def _preprocess_for_json(obj: Any) -> Any:
 def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
-    preprocessed = _preprocess_for_json(data)
+    preprocessed = redact_signature_payload(_preprocess_for_json(data))
     payload = json.dumps(
         preprocessed,
         ensure_ascii=False,
@@ -63,7 +63,7 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
         allow_nan=False,
         default=_json_safe_default,
     )
-    tmp.write_text(redact_text(payload), encoding="utf-8")
+    tmp.write_text(payload, encoding="utf-8")
     tmp.replace(path)
 
 

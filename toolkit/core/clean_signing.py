@@ -21,7 +21,11 @@ from toolkit.core.support import canonical_external_uri, external_uri_generation
 from toolkit.core.template import render_template
 
 ENV_CLEAN_SIGNING = "DCL_CLEAN_SIGNING"
-_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_.]*)\}")
+_CLEAN_URL_IN_SQL_RE = re.compile(r"(?:https?://|gs://)[^\s'\"<>)]+")
+_SIGNATURE_QUERY_RE = re.compile(
+    r"[?&](?:x-(?:goog|amz|ms)-[a-z0-9-]+|signature|sig|googleaccessid)=",
+    re.IGNORECASE,
+)
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
@@ -128,16 +132,32 @@ def render_sql_pair(sql_template: str, template_ctx: dict[str, Any]) -> tuple[st
     canonical_sql = render_template(sql_template, template_ctx)
     if not signing_enabled():
         return canonical_sql, canonical_sql
-    used_keys = set(_PLACEHOLDER_RE.findall(sql_template))
-    if not used_keys:
-        return canonical_sql, canonical_sql
-    execution_ctx = template_ctx
-    if "year" in template_ctx:
-        year = str(template_ctx["year"])
-        execution_ctx = {
-            key: _resolve_year_placeholders(value, year) for key, value in template_ctx.items()
-        }
-    signed_ctx = signed_template_ctx(execution_ctx, keys=used_keys)
-    if signed_ctx == execution_ctx:
-        return canonical_sql, canonical_sql
-    return canonical_sql, render_template(sql_template, signed_ctx)
+    used_keys = {key for key in template_ctx if "{" + key + "}" in sql_template}
+    execution_sql = canonical_sql
+    if used_keys:
+        execution_ctx = template_ctx
+        if "year" in template_ctx:
+            year = str(template_ctx["year"])
+            execution_ctx = {
+                key: _resolve_year_placeholders(value, year) for key, value in template_ctx.items()
+            }
+        signed_ctx = signed_template_ctx(execution_ctx, keys=used_keys)
+        if signed_ctx != execution_ctx:
+            execution_sql = render_template(sql_template, signed_ctx)
+    _reject_unsigned_clean_urls(execution_sql)
+    return canonical_sql, execution_sql
+
+
+def _reject_unsigned_clean_urls(sql: str) -> None:
+    """A firma attiva nessun URL CLEAN non firmato deve essere eseguito."""
+    for match in _CLEAN_URL_IN_SQL_RE.finditer(sql):
+        url = match.group(0)
+        canonical = canonical_external_uri(url)
+        if not canonical.startswith(f"gs://{CLEAN_BUCKET}/"):
+            continue
+        if _SIGNATURE_QUERY_RE.search(url):
+            continue
+        raise ValueError(
+            "URL CLEAN non firmato nell'SQL da eseguire: "
+            f"{canonical}. Attiva il signing per i support external o usa MART."
+        )

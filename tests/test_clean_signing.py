@@ -12,6 +12,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 import pytest
 
@@ -24,6 +25,7 @@ from toolkit.core.clean_signing import (
 )
 from toolkit.core.io import write_json_atomic
 from toolkit.core.logging import _RedactUrlsFilter
+from toolkit.core.redaction import redact_signature_payload
 from toolkit.core.run_records import write_run_record
 from toolkit.core.support import external_cache_state_path
 from toolkit.domain.support import materialize_external
@@ -456,3 +458,62 @@ def test_log_filter_redige_url_firmati() -> None:
     assert SIGNATURE not in message
     assert "X-Goog" not in message
     assert CLEAN_HTTPS in message
+
+
+@pytest.mark.policy
+def test_redazione_forme_codificate_e_amp() -> None:
+    base = f"{CLEAN_HTTPS}?X-Goog-Algorithm=G&X-Goog-Signature={SIGNATURE}&token=keep"
+    once = quote(base, safe="")
+    twice = quote(once, safe="")
+    nested = f"https://p.it/?u={once}"
+    amp = base.replace("&", "&amp;")
+
+    for value in (base, once, twice, nested, amp):
+        out = redact_signature_payload(value)
+        assert SIGNATURE not in out
+        assert "X-Goog" not in out
+        assert "X-Goog" not in unquote(unquote(out))
+        assert "token=keep" in unquote(unquote(out))
+
+
+@pytest.mark.contract
+def test_render_sql_pair_firma_support_con_trattino(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    def fake_clean_url(uri: str, *, method: str = "GET") -> str:
+        seen.append(uri)
+        return uri.replace("gs://dataciviclab-clean/", "https://signed.test/") + (
+            f"?X-Goog-Signature={SIGNATURE}"
+        )
+
+    monkeypatch.setattr("toolkit.core.clean_signing.clean_url", fake_clean_url)
+    monkeypatch.setenv("DCL_CLEAN_SIGNING", "on")
+    _, execution = render_sql_pair(
+        "SELECT * FROM read_parquet('{support.my-src.path}')",
+        {"support.my-src.path": CLEAN_HTTPS},
+    )
+    assert seen == [CLEAN_URI]
+    assert SIGNATURE in execution
+    assert "https://signed.test/src/2026/artifact.parquet" in execution
+
+
+@pytest.mark.policy
+@pytest.mark.parametrize(
+    "url",
+    [
+        CLEAN_HTTPS,
+        "gs://dataciviclab-clean/src/2026/artifact.parquet",
+    ],
+)
+def test_render_sql_pair_rifiuta_url_clean_non_firmato(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("DCL_CLEAN_SIGNING", "on")
+    sql = f"SELECT * FROM read_parquet('{url}')"
+    with pytest.raises(ValueError, match="non firmato"):
+        render_sql_pair(sql, {})
+    monkeypatch.setenv("DCL_CLEAN_SIGNING", "off")
+    canonical, execution = render_sql_pair(sql, {})
+    assert canonical == execution == sql

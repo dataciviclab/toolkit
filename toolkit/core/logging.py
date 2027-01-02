@@ -7,6 +7,7 @@ from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
+from toolkit.core.redaction import redact_text
 from rich.console import Console
 from rich.logging import RichHandler
 
@@ -67,7 +68,29 @@ class ContextAdapter(logging.LoggerAdapter):
         ]
         ctx = " ".join(ctx_parts)
         message = f"{ctx} | {msg}" if ctx else msg
-        return safe_console_text(message), kwargs
+        return redact_text(safe_console_text(message)), kwargs
+
+
+def _redact_log_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, BaseException):
+        return redact_text(str(value))
+    return value
+
+
+class _RedactUrlsFilter(logging.Filter):
+    """Ultima difesa: nessun URL firmato finisce nei log, anche via argomenti."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_text(record.msg)
+        if record.args:
+            if isinstance(record.args, dict):
+                record.args = {key: _redact_log_value(value) for key, value in record.args.items()}
+            elif isinstance(record.args, tuple):
+                record.args = tuple(_redact_log_value(value) for value in record.args)
+        return True
 
 
 def get_logger(
@@ -80,16 +103,16 @@ def get_logger(
     logger.handlers = []
     logger.propagate = False
 
-    logger.addHandler(
-        RichHandler(
-            console=Console(stderr=True),
-            rich_tracebacks=True,
-            show_path=False,
-            show_level=True,
-            show_time=True,
-            omit_repeated_times=True,
-        )
+    handler = RichHandler(
+        console=Console(stderr=True),
+        rich_tracebacks=True,
+        show_path=False,
+        show_level=True,
+        show_time=True,
+        omit_repeated_times=True,
     )
+    handler.addFilter(_RedactUrlsFilter())
+    logger.addHandler(handler)
 
     if log_file:
         p = Path(log_file)
@@ -97,6 +120,7 @@ def get_logger(
         fh = logging.FileHandler(p, encoding="utf-8")
         fh.setLevel(level)
         fh.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
+        fh.addFilter(_RedactUrlsFilter())
         logger.addHandler(fh)
 
     return logger

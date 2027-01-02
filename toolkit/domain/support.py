@@ -18,8 +18,11 @@ from typing import Any, cast
 from uuid import uuid4
 
 from lab_connectors.duckdb import safe_connect
-from lab_connectors.http import HttpClient, redact_urls
+from lab_connectors.http import HttpClient
 
+from toolkit.core.redaction import redact_text
+
+from toolkit.core.clean_signing import sign_clean_url, signing_enabled
 from toolkit.core.config import ensure_dict
 from toolkit.core.exceptions import DownloadError
 from toolkit.core.io import read_json_or_none, write_json_atomic
@@ -170,7 +173,8 @@ def _materialize_external_url(
         previous_probe = None
     previous_bytes = previous.get("content_bytes")
 
-    probe = probe_fingerprint("http_file", entry.get("client"), {"url": url})
+    probe_url = sign_clean_url(url)
+    probe = probe_fingerprint("http_file", entry.get("client"), {"url": probe_url})
     if probe:
         probe = dict(probe)
         probe["url"] = origin
@@ -209,7 +213,7 @@ def _materialize_external_url(
     # Nome unico: due run concorrenti nella stessa cache non devono
     # sovrascriversi il tmp (poi replace è atomico sul target).
     tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-    sha256, size = _download_to_file(url, tmp)
+    sha256, size = _download_to_file(sign_clean_url(url), tmp)
     tmp.replace(target)
     state = build_state(
         status="fetched",
@@ -261,7 +265,17 @@ def _download_to_file(url: str, target: Path) -> tuple[str, int]:
     response = result.response
     if not result.is_ok or response is None or response.status_code >= 400:
         status = response.status_code if response is not None else "no response"
-        raise DownloadError(f"external cache download failed ({status}): {redact_urls(url)}")
+        if status == 403:
+            detail = (
+                "403 Forbidden — firma scaduta o permessi IAM/signer insufficienti"
+                if signing_enabled()
+                else "403 Forbidden — CLEAN privato? attiva DCL_CLEAN_SIGNING=on e DCL_GCS_SIGNER"
+            )
+        elif status == 404:
+            detail = "404 Not Found — oggetto assente o path errato"
+        else:
+            detail = str(status)
+        raise DownloadError(f"external cache download failed ({detail}): {redact_text(url)}")
 
     hasher = hashlib.sha256()
     size = 0
@@ -279,7 +293,7 @@ def _download_to_file(url: str, target: Path) -> tuple[str, int]:
         raise
     if size == 0:
         target.unlink(missing_ok=True)
-        raise DownloadError(f"external cache download vuoto: {redact_urls(url)}")
+        raise DownloadError(f"external cache download vuoto: {redact_text(url)}")
     return hasher.hexdigest(), size
 
 

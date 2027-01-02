@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+
+from toolkit.core.redaction import redact_text
 from toolkit.core.run_record_portability import _load_run_record
 
 
@@ -41,10 +43,8 @@ def write_run_record(run_dir: Path, run_id: str, payload: dict) -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
     path = _run_record_path(run_dir, run_id)
     tmp = run_dir / f".{run_id}.json.tmp"
-    tmp.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    payload_text = json.dumps(payload, indent=2, ensure_ascii=False)
+    tmp.write_text(redact_text(payload_text), encoding="utf-8")
 
     last_error: PermissionError | None = None
     _RUN_RECORD_RENAME_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2)

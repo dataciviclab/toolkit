@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from toolkit.core.clean_signing import render_sql_pair
 from toolkit.core.constants import RAW_INPUT_DF_VIEW, RAW_INPUT_SOURCE_VIEW, RAW_INPUT_VIEW
 from toolkit.core.duckdb_read import SUPPORTED_INPUT_EXTS
 from toolkit.clean.read_config import resolve_clean_read_cfg
@@ -31,12 +32,12 @@ from toolkit.core.publication import (
     staged_from_dir,
 )
 from toolkit.core.logging import short_path
+from toolkit.core.redaction import redact_exception
 from toolkit.core.support import support_inputs_from_payloads
 from toolkit.core.template import (
     _strip_sql_comments,
     build_runtime_template_ctx,
     public_template_ctx,
-    render_template,
 )
 from toolkit.clean.sql_execute import _normalize_output_profile, _run_sql
 
@@ -91,7 +92,7 @@ def load_clean_sql(
     support_cfg: list[dict[str, Any]] | None = None,
     smoke: bool = False,
     strict_support: bool = False,
-) -> tuple[Path, str, dict[str, Any], list[dict[str, Any]]]:
+) -> tuple[Path, str, dict[str, Any], list[dict[str, Any]], str]:
     sql_ref = clean_cfg.get("sql")
     if not sql_ref:
         raise ValueError(
@@ -131,8 +132,8 @@ def load_clean_sql(
         base_dir=base_dir,
         support=support_ctx,
     )
-    sql = render_template(sql_path_obj.read_text(encoding="utf-8"), template_ctx)
-    return sql_path_obj, sql, template_ctx, support_payloads
+    sql, execution_sql = render_sql_pair(sql_path_obj.read_text(encoding="utf-8"), template_ctx)
+    return sql_path_obj, sql, template_ctx, support_payloads, execution_sql
 
 
 def _write_rendered_sql(
@@ -356,7 +357,7 @@ def _run_clean_impl(
             read_cfg,
             logger,
         )
-    sql_path_obj, sql, template_ctx, support_payloads = load_clean_sql(
+    sql_path_obj, sql, template_ctx, support_payloads, execution_sql = load_clean_sql(
         clean_cfg,
         dataset=dataset,
         year=year,
@@ -397,7 +398,7 @@ def _run_clean_impl(
     output_path = out_dir / f"{dataset}_{year}_clean.parquet"
     read_source_used, read_params_used, output_profile = _run_sql(
         rich_inputs,
-        sql,
+        execution_sql,
         output_path,
         read_cfg=relation_read_cfg,
         read_mode=read_mode,
@@ -493,6 +494,13 @@ def run_clean(
             work_dir=staged.stage_dir,
             logical_dir=staged.final_dir,
         )
+    except Exception as exc:
+        if own_staging:
+            discard_staging(staged)
+        safe_exc = redact_exception(exc)
+        if safe_exc is not exc:
+            raise safe_exc from None
+        raise
     except BaseException:
         if own_staging:
             discard_staging(staged)

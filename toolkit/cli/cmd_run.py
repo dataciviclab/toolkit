@@ -20,6 +20,7 @@ from toolkit.core.dataset_loader import format_issues, issue_message
 from toolkit.core.logging import get_logger
 from toolkit.core.exceptions import RunContextError, ValidationGateError
 from toolkit.core.paths import layer_year_dir
+from toolkit.core.redaction import safe_error_text
 from toolkit.domain.common import iter_selected_years
 from toolkit.mart.validate import run_mart_validation
 from toolkit.raw.validate import run_raw_validation
@@ -323,8 +324,9 @@ def _run_batch(
                 dataset_label = results.get("dataset_name") or dataset_label
             except Exception as exc:
                 status = "FAILED"
+                error_text = safe_error_text(exc)
                 failures.append(
-                    {"config": str(config_path), "dataset": dataset_label, "error": str(exc)}
+                    {"config": str(config_path), "dataset": dataset_label, "error": error_text}
                 )
             config_check = results.get("config_check") or {}
             config_warnings = [_issue_message(issue) for issue in config_check.get("warnings", [])]
@@ -556,7 +558,7 @@ def _run_preflight_batch(
                 dataset_label = results.get("dataset") or dataset_label
             except Exception as exc:
                 status = "FAILED"
-                error_msg = str(exc)
+                error_msg = safe_error_text(exc)
                 failures.append(
                     {"config": str(config_path), "dataset": dataset_label, "error": error_msg}
                 )

@@ -6,6 +6,7 @@ from typing import Any
 
 from lab_connectors.duckdb import safe_connect
 
+from toolkit.core.clean_signing import render_sql_pair
 from toolkit.core.constants import CLEAN_INPUT_VIEW
 from toolkit.core.config import ensure_dict
 from toolkit.core.layer_profile import (
@@ -26,6 +27,7 @@ from toolkit.core.paths import (
     resolve_sql_path,
     serialize_metadata_path,
 )
+from toolkit.core.redaction import redact_exception
 from toolkit.core.logging import short_path
 from toolkit.core.publication import (
     PUBLICATION_SCHEMA_VERSION,
@@ -41,7 +43,7 @@ from toolkit.core.support import (
     resolve_support_payloads,
     support_inputs_from_payloads,
 )
-from toolkit.core.template import build_runtime_template_ctx, public_template_ctx, render_template
+from toolkit.core.template import build_runtime_template_ctx, public_template_ctx
 
 
 _CLEAN_INPUT_TOKEN_RE = re.compile(rf"\b{CLEAN_INPUT_VIEW}\b", re.IGNORECASE)
@@ -226,15 +228,17 @@ def _run_mart_multi_year_impl(
             if not sql_path.exists():
                 raise FileNotFoundError(f"MART multi-year SQL file not found: {sql_path}")
 
-            sql = sql_path.read_text(encoding="utf-8")
-            sql = render_template(sql, base_ctx)
+            sql, execution_sql = render_sql_pair(sql_path.read_text(encoding="utf-8"), base_ctx)
 
             rendered_sql_path: Path | None = None
             if run_dir is not None:
                 rendered_sql_path = run_dir / f"{i:02d}_{name}_rendered.sql"
                 rendered_sql_path.write_text(sql, encoding="utf-8")
 
-            con.execute(f"CREATE OR REPLACE TABLE {name} AS {sql}")
+            try:
+                con.execute(f"CREATE OR REPLACE TABLE {name} AS {execution_sql}")
+            except Exception as exc:
+                raise redact_exception(exc) from None
             output_profile = profile_relation(con, name)
             row_count = int(output_profile.get("row_count") or 0)
             total_rows += row_count
@@ -619,8 +623,7 @@ def _run_mart_impl(
             if not sql_path.exists():
                 raise FileNotFoundError(f"MART SQL file not found: {sql_path}")
 
-            sql = sql_path.read_text(encoding="utf-8")
-            sql = render_template(sql, template_ctx)
+            sql, execution_sql = render_sql_pair(sql_path.read_text(encoding="utf-8"), template_ctx)
 
             if not clean_sql_configured and _CLEAN_INPUT_TOKEN_RE.search(sql):
                 raise ValueError(
@@ -634,7 +637,10 @@ def _run_mart_impl(
                 rendered_sql_path.write_text(sql, encoding="utf-8")
 
             # Create table and export
-            con.execute(f"CREATE OR REPLACE TABLE {name} AS {sql}")
+            try:
+                con.execute(f"CREATE OR REPLACE TABLE {name} AS {execution_sql}")
+            except Exception as exc:
+                raise redact_exception(exc) from None
             output_profile = profile_relation(con, name)
             row_count = int(output_profile.get("row_count") or 0)
             total_rows += row_count
@@ -769,6 +775,13 @@ def run_mart(
             work_dir=staged.stage_dir,
             logical_dir=staged.final_dir,
         )
+    except Exception as exc:
+        if own_staging:
+            discard_staging(staged)
+        safe_exc = redact_exception(exc)
+        if safe_exc is not exc:
+            raise safe_exc from None
+        raise
     except BaseException:
         if own_staging:
             discard_staging(staged)

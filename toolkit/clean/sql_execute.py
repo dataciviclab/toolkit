@@ -14,6 +14,7 @@ from lab_connectors.duckdb import safe_connect
 
 from toolkit.core.duckdb_read import read_raw_to_relation
 from toolkit.core.input_file import RawInputFile
+from toolkit.core.redaction import redact_exception
 from toolkit.core.sql_utils import sql_path
 
 _MACROS_PATH = Path(__file__).parent.parent / "sql" / "macros.sql"
@@ -138,11 +139,15 @@ def _run_sql(
         # Export in streaming: evitiamo di materializzare CLEAN_OUT in memoria.
         # Il profilo (righe + schema) viene letto dal parquet appena scritto.
         tmp_sql = sql_path(tmp_path)
-        con.execute(f"COPY (\n{stripped}\n) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD);")
-        described = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{tmp_sql}')").fetchall()
-        row_count = int(
-            con.execute(f"SELECT COUNT(*) FROM read_parquet('{tmp_sql}')").fetchone()[0]
-        )
+        try:
+            con.execute(f"COPY (\n{stripped}\n) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD);")
+            described = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{tmp_sql}')").fetchall()
+            row_count = int(
+                con.execute(f"SELECT COUNT(*) FROM read_parquet('{tmp_sql}')").fetchone()[0]
+            )
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise redact_exception(exc) from None
         output_profile = {
             "row_count": row_count,
             "columns": [{"name": row[0], "type": row[1]} for row in described],

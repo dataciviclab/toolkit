@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from toolkit.core.redaction import redact_text
 from toolkit.core.run_records import get_run_dir, write_run_record
 from toolkit.version import __version__ as _toolkit_version
 
@@ -202,7 +203,7 @@ class RunContext:
             info["started_at"] = now
         info["finished_at"] = now
         info["status"] = "FAILED"
-        self.error = error_msg
+        self.error = redact_text(error_msg)
         self.save()
 
     def set_validation(self, layer: str, summary: dict[str, Any]) -> None:
@@ -251,7 +252,7 @@ class RunContext:
     def fail_run(self, error_msg: str) -> None:
         self.finished_at = _now_iso()
         self.status = "FAILED"
-        self.error = error_msg
+        self.error = redact_text(error_msg)
         self.save()
 
     def abort_run(self, error_msg: str) -> None:
@@ -260,7 +261,7 @@ class RunContext:
             return
         self.finished_at = _now_iso()
         self.status = "ABORTED"
-        self.error = error_msg
+        self.error = redact_text(error_msg)
         self.save()
 
     def mark_dry_run(self) -> None:

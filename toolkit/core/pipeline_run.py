@@ -24,6 +24,7 @@ from typing import Any
 
 from toolkit.core.paths import to_root_relative
 from toolkit.core.run_context import _duration_seconds, _now_iso
+from toolkit.core.redaction import redact_text, safe_error_text
 from toolkit.core.run_records import read_run_record, write_run_record
 from toolkit.version import __version__
 
@@ -315,7 +316,7 @@ class PipelineRunContext:
             "failure_kind": effective_failure_kind,
         }
         if error is not None:
-            entry["error"] = error
+            entry["error"] = redact_text(error)
         if validation_summary is not None:
             entry["validation_summary"] = dict(validation_summary)
         self._upsert_entry("stages", entry, ("name",))
@@ -378,7 +379,7 @@ class PipelineRunContext:
         self.failure_kind = final_failure_kind
         self.finished_at = _now_iso()
         if error is not None:
-            self.error = error
+            self.error = redact_text(error)
         try:
             self.save()
         except Exception:
@@ -403,7 +404,7 @@ def finalize_pipeline_on_error(pipeline: PipelineRunContext, exc: BaseException)
     """Finalizza un padre ancora RUNNING senza mascherare l'eccezione originale."""
     if pipeline.status != "RUNNING":
         return
-    message = str(exc).strip() or type(exc).__name__
+    message = safe_error_text(exc)
     try:
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             pipeline.finish(status="ABORTED", error=message)

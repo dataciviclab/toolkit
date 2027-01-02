@@ -808,6 +808,23 @@ support:
 Senza validatori HTTP (la HEAD non risponde o non espone `ETag`/`Last-Modified`)
 il file si riscarica: la cache non indovina.
 
+**Supporti `external` CLEAN privati (signing).** Gli URL del bucket CLEAN possono
+essere firmati V4 tramite `lab-connectors[gcs]`. La firma è **spenta di default** e
+si attiva con `DCL_CLEAN_SIGNING=on`; `DCL_GCS_SIGNER` indica la service account
+da impersonare (ADC locale o WIF in CI), `DCL_GCS_SIGNED_URL_TTL` il TTL in
+secondi. Solo gli URL del bucket CLEAN vengono firmati: MART, GitHub raw e altre
+fonti restano invariati. Se il signing è attivo ma il signer manca, il run
+fallisce con errore esplicito invece di ripiegare su URL pubblici.
+
+La firma avviene solo al confine di esecuzione (HEAD/download per la cache
+`materialize` o SQL passato a DuckDB). SQL renderizzato persistito
+(`_run/*_rendered.sql`), metadata, run record, log ed eccezioni ricevono solo
+l'URL canonico/pubblico: nessun URL firmato viene scritto negli artefatti. In
+caso di 403/404 il messaggio distingue firma scaduta/permessi da oggetto
+assente. Per `materialize` la cache key resta l'URI canonico
+`gs://bucket/key` (+ `generation`), quindi URL firmati diversi dello stesso
+oggetto riusano lo stesso file.
+
 **Placeholder di path nel SQL.** Con `year` esplicito il support espone:
 - `{support.NOME.path}`: URL risolto. Con **un solo anno** è il file di
   quell'anno; con più anni resta il template `{year}`, che il render sostituisce

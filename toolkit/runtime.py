@@ -18,6 +18,7 @@ from toolkit.core.pipeline_run import (
     record_year_run_in_pipeline,
 )
 from toolkit.core.publication import discard_staging, prepare_staging, publish_staged
+from toolkit.core.redaction import redact_exception, redact_text, safe_error_text
 from toolkit.core.run_context import RunContext
 from toolkit.domain.common import layers_from_start, validate_execution_plan
 from toolkit.domain.preflight import check_step_prerequisites, run_probe
@@ -294,19 +295,21 @@ def execute_layer(
         return {"ok": True, "validations": layer_validations, "has_warnings": has_warnings}
     except Exception as exc:
         discard_staging(staged)
-        context.fail_layer(layer_name, str(exc))
+        safe_exc = redact_exception(exc)
+        error_text = safe_error_text(safe_exc)
+        context.fail_layer(layer_name, error_text)
         if fail_on_error:
-            context.fail_run(str(exc))
-            if isinstance(exc, ValidationGateError):
-                raise
-            raise RunContextError(str(exc), context) from exc
+            context.fail_run(error_text)
+            if isinstance(safe_exc, ValidationGateError):
+                raise safe_exc from None
+            raise RunContextError(error_text, context) from None
         has_warnings = True
         base_logger.warning(
             "SKIP %s layer for %s (%s) — source unreachable? %s",
             layer_name,
             cfg.dataset,
             year,
-            exc,
+            error_text,
         )
         return {"ok": False, "validations": layer_validations, "has_warnings": has_warnings}
 
@@ -377,10 +380,11 @@ def run_year(
         )
 
     def close_failed(exc: BaseException, dry: bool) -> None:
+        message = safe_error_text(exc)
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-            context.abort_run(str(exc) or type(exc).__name__)
+            context.abort_run(message)
         else:
-            context.fail_run(str(exc) or type(exc).__name__)
+            context.fail_run(message)
         record(dry)
 
     base_logger = bind_logger(logger, dataset=cfg.dataset, year=year, run_id=context.run_id)
@@ -524,10 +528,11 @@ def run_year(
             skip_mart_validation(cfg, year, context, validations)
             context.set_layers_status(["mart"], "NOT_RUN")
     except Exception as exc:
-        _run_error = exc
+        safe_exc = redact_exception(exc)
+        _run_error = safe_exc
         validations.update(context.validations)
         if context.status == "RUNNING":
-            context.fail_run(str(exc) or type(exc).__name__)
+            context.fail_run(safe_error_text(safe_exc))
     except BaseException as exc:
         active = [
             layer
@@ -535,14 +540,15 @@ def run_year(
             if context.layers[layer]["status"] == "PENDING"
             and context.layers[layer].get("started_at") is not None
         ]
+        message = safe_error_text(exc)
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             context.set_layers_status(active, "ABORTED")
             context.set_layers_status(requested_layers, "SKIPPED")
-            context.abort_run(str(exc) or type(exc).__name__)
+            context.abort_run(message)
         else:
             context.set_layers_status(active, "SKIPPED")
             context.set_layers_status(requested_layers, "SKIPPED")
-            context.fail_run(str(exc) or type(exc).__name__)
+            context.fail_run(message)
         record()
         raise
 
@@ -618,24 +624,33 @@ def maybe_run_multi_year_mart(
             pipeline_run_id=pid,
         )
     except ValidationGateError as exc:
-        stage("FAILED", "NOT_RUN", "NOT_PUBLISHED", failure_kind="blocking", error=str(exc))
-        raise
+        safe_gate = redact_exception(exc)
+        stage(
+            "FAILED",
+            "NOT_RUN",
+            "NOT_PUBLISHED",
+            failure_kind="blocking",
+            error=safe_error_text(safe_gate),
+        )
+        raise safe_gate from None
     except Exception as exc:
+        safe_exc = redact_exception(exc)
+        error_text = safe_error_text(safe_exc)
         stage(
             "FAILED",
             "NOT_RUN",
             "NOT_PUBLISHED",
             failure_kind="blocking" if fail_on_error else "non_blocking",
-            error=str(exc),
+            error=error_text,
         )
         if fail_on_error:
-            raise ValidationGateError(f"Multi-year MART failed: {exc}") from exc
-        logger.warning("Multi-year MART failed (non-fatal): %s", exc)
+            raise ValidationGateError(f"Multi-year MART failed: {error_text}") from None
+        logger.warning("Multi-year MART failed (non-fatal): %s", error_text)
         return False
 
     if not (result or {}).get("validation_passed", True):
         errors = (result or {}).get("validation_errors") or ["multi-year mart validation failed"]
-        error_text = "; ".join(str(e) for e in errors)
+        error_text = "; ".join(redact_text(str(e)) for e in errors)
         stage(
             "SUCCESS",
             "FAILED",
@@ -744,9 +759,11 @@ def execute_step(
                         logger=logger,
                     )
                 except Exception as exc:
-                    logger.error("Support external cache failed: %s", exc)
+                    safe_exc = redact_exception(exc)
+                    error_text = safe_error_text(safe_exc)
+                    logger.error("Support external cache failed: %s", error_text)
                     return _prereq_failed(
-                        pipeline, results, [f"support: {exc}"], [], record_stage=True
+                        pipeline, results, [f"support: {error_text}"], [], record_stage=True
                     )
             issues, waivers = check_step_prerequisites(
                 cfg,
@@ -938,8 +955,10 @@ def run_full(
                         print_plan=print_plan,
                     )
                 except Exception as exc:
-                    logger.error("Run %s year=%s fallito: %s", run_step, year, exc)
-                    failed_ctx = getattr(exc, "context", None)
+                    safe_exc = redact_exception(exc)
+                    error_text = safe_error_text(safe_exc)
+                    logger.error("Run %s year=%s fallito: %s", run_step, year, error_text)
+                    failed_ctx = getattr(safe_exc, "context", None)
                     if failed_ctx is not None:
                         _record_year_child(
                             pipeline,
@@ -951,17 +970,17 @@ def run_full(
                         )
                     failed_validations = (
                         failed_ctx.validations
-                        if isinstance(exc, RunContextError) and failed_ctx is not None
+                        if isinstance(safe_exc, RunContextError) and failed_ctx is not None
                         else {}
                     )
                     results["steps"][str(year)] = {
                         "run": "failed",
                         "validate": "failed",
-                        "error": str(exc),
+                        "error": error_text,
                         "validations": failed_validations,
                     }
                     results["status"] = "failed"
-                    pipeline_error = pipeline_error or str(exc)
+                    pipeline_error = pipeline_error or error_text
                     break
                 if ctx is not None:
                     _record_year_child(
@@ -1008,8 +1027,10 @@ def run_full(
                     )
                     results["multi_year_mart"] = "failed" if multi_ok is False else "ok"
                 except Exception as exc:
-                    results["multi_year_mart"] = f"failed: {exc}"
-                    pipeline_error = pipeline_error or str(exc)
+                    safe_exc = redact_exception(exc)
+                    error_text = safe_error_text(safe_exc)
+                    results["multi_year_mart"] = f"failed: {error_text}"
+                    pipeline_error = pipeline_error or error_text
                     if fail_on_error_flag:
                         results["status"] = "failed"
 

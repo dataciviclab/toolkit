@@ -8,11 +8,13 @@ from typing import Any
 import duckdb
 from lab_connectors.duckdb import safe_connect
 
+from toolkit.core.clean_signing import render_sql_pair
 from toolkit.core.constants import RAW_INPUT_VIEW, CLEAN_INPUT_VIEW
 from toolkit.clean.run import _reject_raw_input_reference, load_clean_sql
 from toolkit.clean.sql_execute import _load_standard_macros
 from toolkit.core.config import ensure_dict
 from toolkit.core.paths import resolve_sql_path as _resolve_mart_sql_path
+from toolkit.core.redaction import redact_exception, redact_text
 from toolkit.core.sql_utils import q_ident
 from toolkit.core.support import (
     check_support_path_drift,
@@ -22,7 +24,6 @@ from toolkit.core.support import (
 from toolkit.core.template import (
     _strip_sql_comments,
     build_runtime_template_ctx,
-    render_template,
 )
 
 _logger = logging.getLogger("toolkit.domain.sql_validation")
@@ -127,7 +128,7 @@ def _is_missing_support_file(exc: Exception, *, dry_run: bool, support_paths: li
     """Il fallimento riguarda un support non ancora materializzato?"""
     if not dry_run:
         return False
-    message = str(exc)
+    message = redact_text(str(exc))
     if "No files found that match the pattern" not in message:
         return False
     return bool(support_paths) and any(path in message for path in support_paths)
@@ -209,7 +210,7 @@ def _build_clean_preview(
         non sono note e il MART va saltato, non bocciato.
     """
     clean_cfg_ = ensure_dict(cfg.clean)
-    clean_sql_path, clean_sql, _, _ = load_clean_sql(
+    clean_sql_path, clean_sql, _, _, clean_exec_sql = load_clean_sql(
         clean_cfg_,
         dataset=cfg.dataset,
         year=year,
@@ -219,6 +220,7 @@ def _build_clean_preview(
     )
 
     clean_sql = _normalize_sql(clean_sql)
+    clean_exec_sql = _normalize_sql(clean_exec_sql)
     declared_types = _declared_columns(clean_cfg_)[1]
     columns = _placeholder_columns(clean_cfg_, clean_sql)
 
@@ -252,24 +254,26 @@ def _build_clean_preview(
         # solo i support; se lo cita, fallisce qui col messaggio del runtime.
         _reject_raw_input_reference(clean_sql)
         try:
-            con.execute(_clean_preview_ddl(clean_sql))
+            con.execute(_clean_preview_ddl(clean_exec_sql))
             return False
         except Exception as exc:
             if _is_missing_support_file(exc, dry_run=dry_run, support_paths=support_paths):
                 con.execute(_SUPPORT_PLACEHOLDER_DDL)
                 return True
-            raise ValueError(f"CLEAN SQL dry-run failed ({clean_sql_path}): {exc}") from exc
+            safe = redact_exception(exc)
+            raise ValueError(f"CLEAN SQL dry-run failed ({clean_sql_path}): {safe}") from None
 
     if raw_schema:
         _create_placeholder_raw_input_with_columns(con, list(raw_schema), types=raw_schema)
         try:
-            con.execute(_clean_preview_ddl(clean_sql))
+            con.execute(_clean_preview_ddl(clean_exec_sql))
             return False
         except Exception as exc:
             if _is_missing_support_file(exc, dry_run=dry_run, support_paths=support_paths):
                 con.execute(_SUPPORT_PLACEHOLDER_DDL)
                 return True
-            raise ValueError(f"CLEAN SQL dry-run failed ({clean_sql_path}): {exc}") from exc
+            safe = redact_exception(exc)
+            raise ValueError(f"CLEAN SQL dry-run failed ({clean_sql_path}): {safe}") from None
 
     # Fallback incrementale: se il clean.sql usa colonne raw non quotate e non
     # dichiarate in clean.read.columns, il binder di DuckDB ci dice il nome
@@ -287,7 +291,7 @@ def _build_clean_preview(
             else:
                 _create_placeholder_raw_input_with_columns(con, columns, type_name=pass_spec)
             try:
-                con.execute(_clean_preview_ddl(clean_sql))
+                con.execute(_clean_preview_ddl(clean_exec_sql))
                 return False
             except Exception as exc:
                 if _is_missing_support_file(exc, dry_run=dry_run, support_paths=support_paths):
@@ -301,13 +305,13 @@ def _build_clean_preview(
                     columns.append(missing)
                     continue
                 if first_error is None:
-                    first_error = exc
+                    first_error = redact_exception(exc)
                 break  # prova il prossimo typing
         else:
             if first_error is None:
                 first_error = RuntimeError("exceeded placeholder inference attempts")
 
-    raise ValueError(f"CLEAN SQL dry-run failed ({clean_sql_path}): {first_error}") from first_error
+    raise ValueError(f"CLEAN SQL dry-run failed ({clean_sql_path}): {first_error}") from None
 
 
 def _all_support_expected_paths(support_payloads: list[dict[str, Any]]) -> list[str]:
@@ -491,7 +495,9 @@ def _validate_mart_sql(
             )
             for w in drift_warnings:
                 _logger.warning("PATH DRIFT: %s", w)
-        sql = _normalize_sql(render_template(raw_sql_text, template_ctx))
+        sql, execution_sql = render_sql_pair(raw_sql_text, template_ctx)
+        sql = _normalize_sql(sql)
+        execution_sql = _normalize_sql(execution_sql)
         try:
             # Stessa forma del runtime (mart/run.py: CREATE OR REPLACE TABLE):
             # creare la tabella vuota permette ai mart successivi di leggere
@@ -500,10 +506,10 @@ def _validate_mart_sql(
             # commenterebbe la parentesi di chiusura.
             con.execute(
                 f"CREATE OR REPLACE TABLE {q_ident(name)} AS\n"
-                f"SELECT * FROM (\n{sql}\n) AS q LIMIT 0"
+                f"SELECT * FROM (\n{execution_sql}\n) AS q LIMIT 0"
             )
         except Exception as exc:
-            err_msg = str(exc)
+            err_msg = redact_text(str(exc))
             # In dry-run, DuckDB puo' fallire su read_parquet se il file support
             # non esiste ancora (placeholder {support.*.mart}). Verifichiamo che
             # l'errore riguardi un path support atteso, non un qualsiasi IO Error.
@@ -511,7 +517,8 @@ def _validate_mart_sql(
                 support_paths = _all_support_expected_paths(support_payloads)
                 if support_paths and any(sp in err_msg for sp in support_paths):
                     continue
-            raise ValueError(f"MART SQL dry-run failed ({name}, {sql_path}): {exc}") from exc
+            safe = redact_exception(exc)
+            raise ValueError(f"MART SQL dry-run failed ({name}, {sql_path}): {safe}") from None
 
 
 def validate_sql_dry_run(

@@ -13,6 +13,7 @@ from toolkit.core.config import ensure_dict, load_config, load_config_with_repor
 from toolkit.core.exceptions import RunContextError, ValidationGateError
 from toolkit.core.logging import get_logger
 from toolkit.core.publication import PublicationIntegrityError
+from toolkit.core.redaction import safe_error_text
 
 __all__ = [
     "cli_guard",
@@ -37,7 +38,7 @@ _EXPECTED_CLI_ERRORS = (
 
 def emit_cli_error(exc: BaseException, *, json_output: bool) -> None:
     """Formato unico errori CLI: JSON pulito con --json, messaggio senza traceback."""
-    message = str(exc).strip() or type(exc).__name__
+    message = safe_error_text(exc)
     if json_output:
         echo_json({"error": message, "error_type": type(exc).__name__})
     else:

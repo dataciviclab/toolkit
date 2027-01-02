@@ -467,8 +467,9 @@ def test_redazione_forme_codificate_e_amp() -> None:
     twice = quote(once, safe="")
     nested = f"https://p.it/?u={once}"
     amp = base.replace("&", "&amp;")
+    numeric = base.replace("&", "&#38;")
 
-    for value in (base, once, twice, nested, amp):
+    for value in (base, once, twice, nested, amp, numeric):
         out = redact_signature_payload(value)
         assert SIGNATURE not in out
         assert "X-Goog" not in out
@@ -517,3 +518,21 @@ def test_render_sql_pair_rifiuta_url_clean_non_firmato(
     monkeypatch.setenv("DCL_CLEAN_SIGNING", "off")
     canonical, execution = render_sql_pair(sql, {})
     assert canonical == execution == sql
+
+
+@pytest.mark.policy
+@pytest.mark.parametrize(
+    "text",
+    [
+        "X-Goog-Algorithm=G&X-Goog-Signature=SEGRETO&token=keep",
+        "X-Goog-Algorithm=G&amp;X-Goog-Signature=SEGRETO&amp;token=keep",
+        "X-Goog-Algorithm=G&#38;X-Goog-Signature=SEGRETO&#38;token=keep",
+        "X-Goog-Signature=SEGRETO",
+    ],
+)
+def test_redazione_parametri_isolati(text: str) -> None:
+    out = redact_signature_payload(text)
+    assert "SEGRETO" not in out
+    assert "X-Goog" not in out
+    if "token=keep" in text:
+        assert "token=keep" in out

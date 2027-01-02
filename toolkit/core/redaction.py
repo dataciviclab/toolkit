@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote
 
 from lab_connectors.http import redact_exception as _redact_exception
 from lab_connectors.http import redact_urls
@@ -17,7 +17,15 @@ _TRUNCATED_SIGNATURE_QUERY_RE = re.compile(
 )
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+|[A-Za-z0-9._~%/:-]+\?[^\s'\"<>]+")
 _ENCODED_URL_RE = re.compile(r"(?i)https(?:%25)*%?3A[^\s'\"<>]+")
-_QUERY_SPLIT_RE = re.compile(r"(&amp;|&)", re.IGNORECASE)
+_HTML_ENTITY_SEP = r"(?:&amp;|&#0*38;|&#x0*26;)"
+_QUERY_SPLIT_RE = re.compile(rf"({_HTML_ENTITY_SEP}|&)", re.IGNORECASE)
+_PARAM_PAIR = r"[A-Za-z0-9_.\-]+=[^\s&'\"<>]*"
+_PARAM_SEP = rf"(?:{_HTML_ENTITY_SEP}|&)"
+_PARAM_SEQ_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.\-]){_PARAM_PAIR}(?:{_PARAM_SEP}{_PARAM_PAIR})*",
+    re.IGNORECASE,
+)
+_FRAGMENT_RE = re.compile(r"#(?![0-9]+;|x[0-9a-f]+;)", re.IGNORECASE)
 _SIGNATURE_PREFIXES = ("x-goog-", "x-amz-", "x-ms-")
 _SIGNATURE_KEYS = frozenset({"signature", "sig", "googleaccessid", "x-goog", "x-amz", "x-ms"})
 
@@ -75,16 +83,24 @@ def _redact_encoded_url_spans(text: str) -> str:
 
 
 def _redact_plain_url(url: str) -> str:
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return url
-    if not parts.query:
-        return url
-    redacted_query = _redact_query(parts.query)
-    if redacted_query == parts.query:
-        return url
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, redacted_query, parts.fragment))
+    fragment = ""
+    frag_match = _FRAGMENT_RE.search(url)
+    if frag_match:
+        fragment = url[frag_match.start() :]
+        url = url[: frag_match.start()]
+    head, sep, query = url.partition("?")
+    if not sep:
+        return url + fragment
+    redacted_query = _redact_query(query)
+    if redacted_query == query:
+        return url + fragment
+    if redacted_query:
+        return f"{head}?{redacted_query}{fragment}"
+    return head + fragment
+
+
+def _redact_isolated_params(text: str) -> str:
+    return _PARAM_SEQ_RE.sub(lambda match: _redact_query(match.group(0)), text)
 
 
 def redact_signature_text(text: str) -> str:
@@ -93,10 +109,12 @@ def redact_signature_text(text: str) -> str:
     A differenza di ``redact_text`` non tocca ``key``/``token``/``auth``/
     ``expires`` generici: serve per i payload persistiti, dove a firma spenta
     il contenuto deve restare identico a prima. Copre URL normali, entità
-    ``&amp;``, URL percent-encoded e parametri annidati.
+    ``&amp;``/``&#38;``, parametri isolati, URL percent-encoded e parametri
+    annidati.
     """
     out = _URL_RE.sub(lambda match: _redact_plain_url(match.group(0)), text)
-    return _redact_encoded_url_spans(out)
+    out = _redact_encoded_url_spans(out)
+    return _redact_isolated_params(out)
 
 
 def redact_signature_payload(value: Any) -> Any:
